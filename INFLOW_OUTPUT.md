@@ -1,0 +1,137 @@
+# Inflow and snapshots for the 2D and 3D solvers
+
+All four executables use the same profile options. Run `make all` to rebuild.
+
+```sh
+./odw2d_gpu --dx 32e-6 --tend 5e-6 --snap 5e-6 \
+    --inflow_phi_y0 1.2 --inflow_phi_y1 0.6 \
+    --inflow_unsteady sin --inflow_freq 2e5 --inflow_p_amp 0.15 \
+    --out_fmt both --out /tmp/stratified
+```
+
+## Boundary conditions
+
+The initial interior stays at the uniform Wu Case 1 state. Profiles apply
+to the left and top of the 2D background and to all physical inflow faces
+in 3D. Heights use face centers in the grid frame, so a rigid ALE translation
+carries the profile with the mesh. Plot3D heights use the edge midpoints.
+Use global time stepping for physical transients.
+
+| Options | Default | Effect |
+| --- | --- | --- |
+| `--inflow_phi_y0`, `--inflow_phi_y1` | −1, −1 | H₂/air equivalence ratio, otherwise 1 |
+| `--inflow_T_y0`, `--inflow_T_y1` | −1, −1 | Temperature in K, otherwise 300 |
+| `--inflow_M_y0`, `--inflow_M_y1` | −1, −1 | Mach number, otherwise 7 |
+| `--inflow_bl_delta` | 0 | Layer thickness in m. Below this height multiply the velocity magnitude by `clamp(y/delta, 0.05, 1)^(1/7)` |
+| `--inflow_unsteady` | `none` | `sin`, `step`, or Gaussian `pulse` |
+| `--inflow_p_amp`, `--inflow_T_amp`, `--inflow_M_amp`, `--inflow_phi_amp` | 0 | Fractional changes, e.g. 0.15 for 15% |
+| `--inflow_freq` | 200000 Hz | Sine frequency |
+| `--inflow_t_step` | 2e-6 s | Step onset or pulse center |
+| `--inflow_t_width` | 1e-6 s | Pulse standard deviation, floored at 1e-12 s |
+| `--inflow_csv` | absent | Spatial or temporal table |
+
+Supply both endpoints of each linear profile. The interpolation fraction
+is `clamp(y/Ly,0,1)`. The default pressure is 101325 Pa. A CSV supplies the
+base values, then any explicit endpoint pair overrides its column. Each
+modulated variable is multiplied by `1 + amplitude * f(t)` before applying
+the velocity layer. The step is inclusive at its onset. The mixture uses
+mole proportions `2*phi H2 + O2 + 3.76 N2` and the original inflow angle.
+
+CSV input takes 1–1024 numeric rows with strictly increasing first column.
+Start the header with `y` for metres or `t` for seconds. The four value
+columns follow in the order shown below. Interpolation is linear and holds
+the nearest endpoint outside the sampled range.
+
+```csv
+t_s,p_Pa,T_K,Mach,phi
+0,101325,300,7,1
+0.000001,110000,350,6.8,0.9
+0.000002,101325,300,7,1
+```
+
+The 2D solver samples at step start and shares the boundary state between RK
+stages. The GPU updates the compact face buffer from device time inside the
+graph and polls at most every 20 steps for unsteady inflow. The 3D solver
+samples at both RK stage times, including retries. Static profiles are cached.
+Uniform runs use the original constant inlet state.
+
+## Snapshot formats
+
+Use `--out_fmt vtk` (default), `tecplot`, or `both`. The 2D probe CSV is
+independent of this setting. VTK keeps the existing filenames. Tecplot uses
+the background filename stem with extension `.dat`. Overset snapshots use
+two VTK files and one Tecplot file with zones `Background` and
+`Foreground_Overset`. Use `iblank` for value blanking where appropriate.
+
+The default `--full_out 1` writes the following fields.
+
+- `rho u v Mach p T Tv T_minus_Tv p_max_smokefoil schlieren`, plus `w` in 3D.
+  The 2D background retains the existing CFL-sampled smokefoil. Schlieren
+  is the norm of the spatial density gradient in physical coordinates.
+- `Y_H2 Y_H Y_O2 Y_O Y_OH Y_H2O Y_HO2 Y_H2O2 Y_N2`.
+- `k omega mu_t pasr_kappa`. Disabled closures yield zeros. SST viscosity
+  comes from the transport update. PaSR uses the snapshot chemistry time
+  and the mixing time from the solver, with a factor of one for cold cells.
+  The 2D foreground has no independent turbulence equations. Its four
+  diagnostics are bilinear samples of the background for visualization.
+  The 3D foreground uses its own transported fields.
+- `iblank` on both overset grids.
+
+Use `--full_out 0` for the compact set `T Tv p p_max_smokefoil Y_H2O Y_OH`,
+plus `Mach` in 3D and `iblank` on overset grids.
+
+Tecplot ordered 2D zones use cell centers, i-fastest, with point packing.
+3D zones use nodal coordinates, cell-centered field blocks and one-based
+connectivity. Pure tet zones use FETETRAHEDRON. FEBRICK zones repeat nodes
+for prisms, pyramids and tets. Standard OpenFOAM shapes are reconstructed
+from outward faces. Other polyhedra use a face fan and cell centroid with
+one copy of the parent values per subelement. This requires a valid positive
+volume subdivision. The writer rejects inverted or volume-inconsistent
+splits, which can occur in concave cells. VTK preserves the original polyhedra.
+
+Run `python3 tests/inflow_output_checks.py` with VTK and NumPy for CPU and
+CUDA cross-format checks. See [ODW3D.md](ODW3D.md) for the numerical tests.
+
+## Verification on the RTX 5060 Laptop
+
+A forced build of all four targets and `make all` succeeded with CUDA 13.3.73,
+`sm_120` and GCC 13.3.0. The runs below used NEQ. The first three enabled SST,
+no-slip and PaSR. All fields were finite. VTK 9.1 opened the VTK and Tecplot
+files. Its Tecplot reader ignores SOLUTIONTIME, so the Python checks parsed
+the headers independently and compared the fields at VTK precision. The
+maximum absolute cross-format difference at that precision was zero.
+
+| GPU case | Steps | Final time (s) | ms/step | Grid and fields per zone | Peak snapshot T (K) |
+| --- | ---: | ---: | ---: | --- | ---: |
+| 32 µm, φ 1.2 to 0.6, 200 kHz pressure sine, amplitude 0.15 | 1734 | 5e-6 | 0.99 | 188 × 94 POINT, 23 | 3541.919921875 |
+| 30 × 15 × 2 tet, φ 1.2 to 0.7, temperature pulse | 200 | 9.3849624142204795e-7 | 0.54969356 | 1488 nodes, 4500 FETETRAHEDRON, 24 | 2971.202976426786 |
+| 40 × 20 × 2 hex, 60 µm foreground at 15° | 150 | 1.6849264153970308e-6 | 1.12156742 | 2583 nodes / 1600 bricks and 2709 nodes / 1680 bricks, 25 each | 2962.749842669268 and 1869.6529014679104 |
+| 32 µm, five-row spatial CSV, laminar | 100 | 2.933214e-7 (probe precision) | 0.26 | 188 × 94 VTK, 23 | 1673.0537109375 |
+
+The tet pulse had amplitude 0.15, center 1 µs and width 0.5 µs. Both 3D runs
+had zero retries. Overset took 450 foreground substeps with 230 background
+receptors and 240 foreground fringe cells. The inlet column decreased in all
+93 adjacent pairs for both 2D tests. Its first and last VTK `Y_H2` values were
+0.03376366198062897 and 0.017341703176498413 for the sine case, and
+0.03389166668057442 and 0.017336636781692505 for the CSV. The CSV used
+101325 Pa, 300 K, Mach 7 and φ from 1.2 to 0.6 in decrements of 0.15
+at 0.75 mm intervals. All four disabled closure fields were exactly zero.
+
+### Uniform inflow timing
+
+Medians below use alternating old and rebuilt binaries. The 2D cases used
+1000 steps. The 3D cases ran to 5 µs on 100 × 50 × 4 hex cells. The 3D
+SST case follows the harmonic ALE benchmark in ODW3D.md. The SST cases
+include PaSR and no-slip. All six original 2D fields and seven original 3D
+fields matched exactly in the paired snapshot comparisons.
+
+| Case | Runs per version | Steps | Original ms/step | Rebuilt ms/step |
+| --- | ---: | ---: | ---: | ---: |
+| 2D 16 µm SST | 5 | 1000 | 1.69 | 1.68 |
+| 3D SST with ALE | 5 | 1635 | 1.242239708 | 1.233558155 |
+| 2D 16 µm default physics | 5 | 1000 | 1.09 | 1.07 |
+| 3D default physics | 10 | 1046 | 1.6755026245 | 1.672035089 |
+
+These timings exclude the final snapshot. Full output increases file size and
+writing time. Another GPU process was present during part of the benchmark,
+so small timing differences are within the observed run-to-run variation.

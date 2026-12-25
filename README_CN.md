@@ -1,0 +1,130 @@
+# 二维与三维氢气/空气反应流求解器
+
+在本目录用 Bash 执行 `make all`，生成 `odw2d_gpu`、`odw2d_cpu`、`odw3d_gpu` 和 `odw3d_cpu`。四个程序均支持 `--help` 和 `-h`。CPU 版使用 C++17 和 OpenMP，GPU 版默认使用 `CUDA_ARCH=-arch=native` 自动匹配本机显卡架构（也可通过 `make CUDA_ARCH=-arch=sm_89` 等参数显式指定），并默认调用 `PATH` 中的 `nvcc`（可通过 `NVCC=/path/to/nvcc` 覆盖）。
+
+## 来流倾角与二维斜坡
+
+四个程序均可用 `--theta DEG` 指定来流倾角，默认 `33.0`°。角度从 +x 向 −y 为正，`--theta 0` 表示水平来流。若已在 Plot3D 网格中画出 33° 斜坡，水平入射时应取 `--theta 0`。
+
+以下两项仅用于二维笛卡尔和 Plot3D 网格。
+
+- `--wedge_x X` 指定底壁起点（m）。沿底边从第一个面中点满足 `x >= X` 的单元开始执行 `--noslip` 设置。此前为无黏对称边界，保留法向速度反射，跳过壁面黏性通量、热通量和 SST 壁面 ω 赋值。默认 `-1e30`，取值 ≤ `-1e20` 时整段为壁面，若没有面满足条件则整段对称。
+- `--top_outflow 0|1` 默认为 `0`，顶边指定来流。设为 `1` 时，顶部虚单元取最后一行的状态，SST 仅在左边界固定入口湍流量。
+
+例如，已有斜坡从 x = 2 mm 开始的 `ramp.xyz` 时，可用以下命令对照两个后端。
+
+```bash
+for solver in odw2d_gpu odw2d_cpu; do
+    ./"$solver" --grid ramp.xyz --theta 0 --wedge_x 0.002 --top_outflow 1 \
+        --turb 2 --noslip 1 --pasr 1 --out_fmt tecplot --max_steps 1000 --out "ramp_$solver"
+done
+```
+
+## 八组短算例
+
+以下命令在同一个 Bash 终端运行。先建临时输出目录，避免覆盖已有结果。示例用于检查配置和输出，步数不足以判断流场是否收敛。
+
+```bash
+out=$(mktemp -d)
+echo "$out"
+
+# 1. Stage 1 层流滑移壁，对比 EQ 单温与 NEQ 双温
+for mode in eq neq; do
+    ./odw2d_gpu --dx 32e-6 --mode "$mode" --max_steps 20 --out "$out/stage1"
+done
+
+# 2. Stage 2 固定网格，启用 SST、无滑移壁和 PaSR
+OMP_NUM_THREADS=4 ./odw2d_cpu --dx 32e-6 --mode neq --turb 2 --noslip 1 \
+    --pasr 1 --max_steps 20 --out "$out/stage2"
+
+# 3. Stage 3 网格沿 y 方向正弦平移，速度幅值 3.14 m/s，频率 100 kHz
+./odw2d_gpu --dx 32e-6 --mode neq --turb 2 --noslip 1 --move_amp 3.14 \
+    --move_freq 1e5 --max_steps 100 --out "$out/stage3"
+
+# 4. 二维 Overset，入口当量比沿高度变化，叠加 10% 的正弦压力扰动
+./odw2d_gpu --dx 64e-6 --overset 1 --ov_dx 50e-6 --ov_alpha 15 \
+    --inflow_phi_y0 1.2 --inflow_phi_y1 0.6 --inflow_unsteady sin \
+    --inflow_freq 2e5 --inflow_p_amp 0.1 --max_steps 40 --out_fmt both --out "$out/ov2"
+
+# 5. 三维 Hex 背景加旋转前景，输出 Tecplot 双区域文件
+./odw3d_gpu --mesh_type hex --nx 30 --ny 15 --nz 2 --overset 1 \
+    --ov_dx 80e-6 --ov_alpha 15 --max_steps 20 --out_fmt tecplot --out "$out/ov3"
+
+# 6. 三维 Tet，每个六面体分块剖成 5 个四面体，共 2000 个单元
+./odw3d_gpu --mesh_type tet --nx 20 --ny 10 --nz 2 --max_steps 20 --out "$out/tet"
+
+# 7. 导入随附的 Gmsh 2.2 ASCII 混合单元网格
+OMP_NUM_THREADS=4 ./odw3d_cpu --msh tests/odw3d_mixed.msh --tend 1e-8 --out "$out/gmsh"
+
+# 8. 用上级 HFOAM 仓库的 Stage 2 模板生成网格，导入串行 ASCII polyMesh
+mkdir -p "$out/foam/constant" &&
+    cp -r ../stage2/system "$out/foam/" &&
+    (source ../env.sh && blockMesh -case "$out/foam") &&
+    ./odw3d_gpu --polymesh "$out/foam/constant/polyMesh" --max_steps 20 --out "$out/foam3"
+```
+
+- 只有第 8 组的建网步骤依赖上级仓库。已有 OpenFOAM 网格时，直接把 `--polymesh` 指向含 `points`、`faces`、`owner`、`neighbour` 和 `boundary` 的目录。导入坐标按米读取。
+- 长度用 m，时间用 s。`--max_steps` 为正时，二维只按步数停止，三维在步数或 `--tend` 先到时停止。按时间运行可省略步数，指定 `--tend 5e-6 --snap 1e-6`。二维 GPU 在批次结束时检查输出时刻。
+- 二维 `--grid 文件.xyz` 读取单块 Plot3D 曲线网格。二维 Overset 和独立 Fick 扩散只支持笛卡尔背景。
+- `--out` 指定文件名前缀，父目录需已存在。默认写完整 VTK，`--full_out 0` 只写基本场。Overset 的前景 VTK 文件名含 `_fg`，Tecplot 将两套网格写入同一份 `.dat`。
+- 来流表格式和输出字段见 [INFLOW_OUTPUT.md](INFLOW_OUTPUT.md)，三维网格与边界约定见 [ODW3D.md](ODW3D.md)。
+
+## 文件索引
+
+### 公共模型、来流和输出
+
+| 文件 | 用途 |
+|---|---|
+| `Makefile` | 定义四个可执行程序的编译参数和依赖。 |
+| `odw2d_common.hpp` | 定义工况、公共参数解析、中文帮助和 ALE 网格速度。 |
+| `mech_data.cuh` | 保存 9 组分、19 反应机理及振动弛豫参数。 |
+| `thermo_vt.cuh` | 恢复温度、压力和声速，建立并查询 V-T 弛豫表。 |
+| `chem_step_v4.cuh` | 积分振动弛豫和有限速率化学源项，求解六阶增量方程。 |
+| `pasr_tci.cuh` | 估算二维湍流混合时间，计算各维度共用的 PaSR 反应分数。 |
+| `inflow_profile.cuh` | 读取 CSV、叠加空间剖面和时间扰动，构造入口状态。 |
+| `tecplot_writer.hpp` | 统一字段顺序和有限值检查，写 Tecplot 文本文件。 |
+
+### 二维结构网格
+
+| 文件 | 用途 |
+|---|---|
+| `main_gpu_v4.cu` | 解析二维 GPU 参数，调度 CUDA 核、计算图、探针和快照。 |
+| `main_cpu_v4.cpp` | 组织 OpenMP 分块推进、湍流、化学和重叠网格交换。 |
+| `flux_hllc_fast.cuh` | 计算受限斜率和 ALE HLLC/HLL 混合通量。 |
+| `diffusion_fick.cuh` | 计算组分扩散及其携带的焓和振动能。 |
+| `turbulence_pysr_gpu.cuh` | 定义代数湍流模型、PySR 修正和黏性通量。 |
+| `k_omega_sst_gpu.cuh` | 实现 SST 单元更新，管理设备端湍流数组。 |
+| `turb_tiled_fast.cuh` | 在笛卡尔网格上分块计算黏性输运和 SST。 |
+| `curvilinear_grid.cuh` | 读 Plot3D、计算网格几何，提供曲线网格输运核。 |
+| `curvilinear_tiled_fast.cuh` | 在曲线网格上分块计算对流、黏性项和 SST。 |
+| `overset_2d.cuh` | 在 GPU 上标记覆盖区、双向插值并推进前景网格。 |
+| `snapshot_2d.hpp` | 恢复二维场量、计算纹影并写 VTK 和 Tecplot 区域。 |
+| `gen_plot3d_sample.py` | 生成并回读校验近壁加密的 Plot3D 示例网格。 |
+
+### 三维非结构网格
+
+| 文件 | 用途 |
+|---|---|
+| `main_3d_unstruct_gpu.cu` | 三维 CUDA 入口，调用公共驱动。 |
+| `main_3d_unstruct_cpu.cpp` | 三维 OpenMP 入口，调用公共驱动。 |
+| `solver_3d_unstruct.hpp` | 解析三维参数，初始化网格，执行 CPU 推进并管理两端快照。 |
+| `solver_3d_gpu.cuh` | 调度 GPU 计算图、RK2 重试、化学子步和前景同步。 |
+| `unstruct_mesh_3d.hpp` | 生成 Hex/Tet 或导入网格，建立面邻接表、求壁距并写 VTK。 |
+| `flux_hllc_3d_unstruct.cuh` | 定义三维状态、边界镜像、受限重构和 ALE HLLC 通量。 |
+| `flux_3d_gpu.cuh` | 在设备上恢复原始变量、计算梯度、稳定步长和面通量。 |
+| `turb_sst_3d_unstruct.cuh` | 计算三维 SST 源项、非正交面黏性通量和 PaSR 混合时间。 |
+| `overset_3d.cuh` | 构造旋转前景，搜索供体并执行双向插值。 |
+| `tecplot_mesh_3d.hpp` | 将混合单元和一般多面体转换为 Tecplot 连接表。 |
+
+### 验证与样例
+
+| 文件 | 用途 |
+|---|---|
+| `tests/inflow_output_checks.py` | 对照四个程序的入口剖面、VTK 和 Tecplot 数据。 |
+| `tests/odw3d_checks.cpp` | 检查网格几何、插值、ALE 通量与化学更新。 |
+| `tests/odw3d_gpu_checks.py` | 检查三维场量、连接关系、重叠区标记和批量输出。 |
+| `tests/odw3d_mixed.msh` | 提供含四面体、六面体、棱柱和棱锥的 Gmsh 测试网格。 |
+
+## 许可协议与商业授权
+
+本项目采用 **[PolyForm Noncommercial License 1.0.0](LICENSE)** 协议，仅供**非商业、学术研究、教学及个人学习**免费使用，**禁止未经授权的商业使用**。如需商业授权、企业级多卡/机理定制或工程技术合作，请通过 GitHub 联系作者。

@@ -1,0 +1,25 @@
+# Compiled binaries
+odw2d_gpu
+odw2d_cpu
+odw3d_gpu
+odw3d_cpu
+odw3d_checks
+*.o
+*.out
+
+# Simulation outputs & generated meshes
+*.vtk
+*.vtu
+*.csv
+*.dat
+*.plt
+*.xyz
+runs*/
+out*/
+
+# Python / OS / IDE
+__pycache__/
+*.pyc
+.DS_Store
+.vscode/
+.idea/

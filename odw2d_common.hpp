@@ -1,0 +1,181 @@
+// 二维算例配置，三维求解器也复用其中的来流、时间和输出选项。
+// 长度、时间和压力分别按 m、s 和 Pa 输入，来流倾角用度。
+// SimConfig 给出基准工况，各入口可在解析命令行前覆盖部分默认值。
+// ALE 接口按当前时刻返回网格沿 y 方向的速度。
+// 初场和均匀入口共用同一组守恒量，非均匀入口另按面采样。
+#pragma once
+#include "inflow_profile.cuh"
+#include "thermo_vt.cuh"
+
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace odw2d {
+
+// 帮助在读网格和初始化 CUDA 之前输出。只列出当前维度和后端可用的参数。
+inline int print_help(const char* program, bool three_d) {
+    std::cout << "用法  " << program << " [选项 值] ...    -h, --help 显示帮助\n"
+              << "单位  长度 m，时间 s，速度 m/s，频率 Hz，温度 K，角度 °\n\n";
+    if (three_d) {
+        std::cout << "三维非结构网格与输运\n"
+                     "  --mesh_type hex|tet   六面体或四面体，默认 hex\n"
+                     "  --nx N --ny N --nz N  各向分块数，默认 100×50×4\n"
+                     "  --Lx X --Ly Y --Lz Z  计算域尺寸，默认 0.006×0.003×0.0004\n"
+                     "  --msh 文件            Gmsh 2.2 ASCII\n"
+                     "  --polymesh 目录       OpenFOAM 串行 ASCII polyMesh\n"
+                     "  --order 1|2           一阶常值或二阶受限重构（默认 2）\n"
+                     "  --turb 0|2            0 层流，2 k-ω SST\n";
+#ifdef __CUDACC__
+        std::cout << "  --sync_batch N        每次同步前的图回放次数，0 自动选择\n";
+#endif
+    } else {
+        std::cout << "二维结构网格与输运\n"
+                     "  --dx H                笛卡尔网格间距，计算域 0.006×0.003\n"
+                     "  --grid 文件.xyz       导入单块 Plot3D 曲线网格，停用 Overset\n"
+                     "  --wedge_x X           底壁起点（m），此前为对称边界（默认 -1e30，全段为壁）\n"
+                     "  --top_outflow 0|1     顶边 0 指定来流（默认），1 零梯度出流\n"
+                     "  --diff 0|1 --le Le    笛卡尔网格 Fick 扩散，Le≤0 时按组分取值\n"
+                     "  --lts 0|1             局部时间步，供稳态计算使用\n"
+                     "  --turb 0|1|2          0 层流，1 代数模型，2 k-ω SST\n"
+                     "  --pysr 0|1            修正涡黏度，系数用 --pysr_c0 至 --pysr_c3\n"
+                     "  --prt Pr --sct Sc     湍流普朗特数和施密特数\n"
+                     "  --pasr_kmin K         PaSR 反应分数下限\n"
+                     "  --py1 Y --py2 Y       笛卡尔网格两条探针线的高度\n";
+#ifdef __CUDACC__
+        std::cout << "  --nograph 1           关闭 CUDA Graph\n";
+#else
+        std::cout << "  --sst_kin K --sst_win W   SST 入口湍动能和比耗散率\n";
+#endif
+    }
+    std::cout << "\n物理模型与时间推进\n"
+                 "  --theta DEG           来流倾角（°），从 +x 向 -y 为正，默认 33.0\n"
+                 "  --mode eq|neq         EQ 单温，NEQ 双温非平衡（默认）\n"
+                 "  --noslip 0|1          0 滑移壁，1 无滑移壁\n"
+                 "  --pasr 0|1 --pasr_cmix C   湍流下启用 PaSR，混合系数默认 0.1\n"
+                 "  --cfl C --tend T      CFL 数和终止时间\n"
+                 "  --max_steps N         0 按时间停止，正数时"
+              << (three_d ? "步数和时间先到即停\n" : "只按步数停止\n")
+              << "  --move_vy V --move_amp A --move_freq F   ALE 速度 vy = V + A sin(2πFt)\n"
+                 "\n重叠网格（Overset）\n"
+                 "  --overset 0|1 --ov_dx H --ov_alpha A    前景网格开关、间距和转角\n"
+                 "  --ov_x0 X --ov_y0 Y --ov_lx L --ov_ly W   前景原点和局部边长\n";
+    if (three_d)
+        std::cout << "  --ov_z0 Z --ov_lz L --ov_nz N    展向起点、长度和层数\n";
+    std::cout << "\n非均匀与非定常来流\n"
+                 "  --inflow_phi_y0 A --inflow_phi_y1 B   当量比沿 y 线性变化\n"
+                 "  --inflow_T_y0 A --inflow_T_y1 B       温度端点（成对设置）\n"
+                 "  --inflow_M_y0 A --inflow_M_y1 B       马赫数端点（成对设置）\n"
+                 "  --inflow_bl_delta D   入口边界层厚度\n"
+                 "  --inflow_csv 文件     首列 y_m 或 t_s，后接 p_Pa,T_K,Mach,phi\n"
+                 "  --inflow_unsteady none|sin|step|pulse   无扰动、正弦、阶跃或高斯脉冲\n"
+                 "  --inflow_p_amp A --inflow_T_amp A     压力、温度的相对幅值\n"
+                 "  --inflow_M_amp A --inflow_phi_amp A   马赫数、当量比的相对幅值\n"
+                 "  --inflow_freq F       正弦频率\n"
+                 "  --inflow_t_step T --inflow_t_width W  阶跃时刻或脉冲中心、脉宽\n"
+                 "\n结果输出\n"
+                 "  --out 前缀 --snap S   文件名前缀和快照间隔\n"
+                 "  --out_fmt vtk|tecplot|both   VTK（默认）、Tecplot 或两者都写\n"
+                 "  --full_out 0|1        0 基本场，1 完整场（默认）\n";
+    return 0;
+}
+
+// 二维 CPU 入口会重设 dx 和 t_end，三维入口另设网格尺寸和文件名前缀。
+struct SimConfig {
+    InflowOptions inflow;
+    bool vtk = true, tecplot = false, full_out = true;
+
+    static double finite_number(const std::string& key, const std::string& value) {
+        std::size_t used;
+        double x = std::stod(value, &used);
+        if (used != value.size() || !std::isfinite(x))
+            throw std::invalid_argument(key + " expects a finite number");
+        return x;
+    }
+
+    // 先解析四个程序共用的参数，返回 false 时由各自的入口继续匹配。
+    bool parse_shared(const std::string& key, const std::string& value) {
+        if (key == "--theta") {
+            theta_deg = finite_number(key, value);
+        } else if (key == "--out_fmt") {
+            vtk = value == "vtk" || value == "both";
+            tecplot = value == "tecplot" || value == "both";
+            if (!vtk && !tecplot) throw std::invalid_argument("Expected vtk, tecplot or both");
+        } else if (key == "--full_out") {
+            if (value != "0" && value != "1") throw std::invalid_argument("--full_out expects 0 or 1");
+            full_out = value == "1";
+        } else if (key.rfind("--inflow_", 0) == 0)
+            inflow.parse(key, value);
+        else
+            return false;
+        return true;
+    }
+
+    // 二维边界选项不用于三维网格。
+    bool parse_2d(const std::string& key, const std::string& value) {
+        if (key == "--wedge_x") {
+            wedge_x = finite_number(key, value);
+        } else if (key == "--top_outflow") {
+            if (value != "0" && value != "1") throw std::invalid_argument("--top_outflow expects 0 or 1");
+            top_outflow = value == "1";
+        } else
+            return parse_shared(key, value);
+        return true;
+    }
+
+    double wedge_x = -1e30;
+    bool top_outflow = false;
+    double Lx = 0.006;      // 6 mm (Wu et al. Fig. 2)
+    double Ly = 0.003;      // 3 mm
+    double dx = 4e-6;       // 4 um default (use 64e-6 for quick test, 2e-6 for fine)
+    double cfl = 0.45;
+    double t_end = 121e-6;  // 121 us
+    double snap_interval = 40e-6; // dump snapshots (e.g. 40, 80, 120, 121 us)
+    bool is_neq = true;
+    bool use_diffusion = false; // --diff 1 enables Fick species + enthalpy diffusion
+    double lewis_num = 0.0;     // <=0: H2/air species Lewis numbers; >0: uniform Le
+    // 局部时间步用于加快稳态收敛，各单元推进的物理时间不同。
+    // Local Time Stepping (LTS) for steady-state convergence acceleration
+    bool use_lts = false;       // --lts 1 enables per-cell local time step
+    int max_steps = 0;          // --max_steps N (0 = use t_end; >0 = stop at N steps)
+    // ALE Moving Mesh (rigid normal wall/grid motion, matching OpenFOAM stage3 hy2DyMFoam)
+    double move_vy = 0.0;       // --move_vy <m/s> constant y-normal mesh velocity
+    double move_amp = 0.0;      // --move_amp <m/s> harmonic wall velocity amplitude
+    double move_freq = 0.0;     // --move_freq <Hz> harmonic frequency
+    // Pointwise Plot3D structured curvilinear grid import
+    std::string grid_file = ""; // --grid <file.xyz>
+    // 2D Structured Overset (Chimera) foreground subgrid
+    bool use_overset = false;   // --overset 1
+    double ov_x0 = 0.0010;
+    double ov_y0 = 0.0002;
+    double ov_lx = 0.0025;
+    double ov_ly = 0.0012;
+    double ov_dx = 0.0;         // <=0 => 0.5 * dx (2x local refinement)
+    double ov_alpha = 0.0;      // foreground tilt angle in degrees
+    // Wu et al. Table 1 Case 1: Ma=7, T1=300 K, p1=101325 Pa, stoichiometric H2/air, theta=33 deg
+    double Ma1 = 7.0;
+    double T1 = 300.0;
+    double p1 = 101325.0;
+    double theta_deg = 33.0;
+    std::string out_prefix = "wu_case1";
+};
+
+// move_amp 是速度幅值，不能直接填入位移幅值。
+inline double eval_mesh_vy(const SimConfig& cfg, double t) {
+    constexpr double TWO_PI = 6.28318530717958647692;
+    return cfg.move_vy + cfg.move_amp * std::sin(TWO_PI * cfg.move_freq * t);
+}
+
+// 基准混合物的当量比为 1，剖面和时变扰动在此基础上施加。
+inline InflowValues base_inflow(const SimConfig& cfg) {
+    return {cfg.p1, cfg.T1, cfg.Ma1, 1.};
+}
+inline void compute_inflow_conserved(const MechParams& mp, const SimConfig& cfg, double U_in[NVAR]) {
+    inflow_conserved(mp, base_inflow(cfg), cfg.is_neq, cfg.theta_deg, U_in);
+}
+
+} // namespace odw2d

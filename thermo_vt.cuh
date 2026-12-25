@@ -1,0 +1,296 @@
+// 处理单温平衡和双温非平衡混合气的热力学状态。
+// 输入为机理参数、组分密度、动量、总能量和振动能。
+// 由能量约束求平动转动温度 T、振动温度 Tv、压力及声速。
+// 主机按 T 的负三分之一次方等距制表，供 CPU 和 GPU 查用。
+// 按各振动模态的弛豫率计算给定时间步内的振动能变化。
+#pragma once
+#include "mech_data.cuh"
+#include <algorithm>
+#include <vector>
+
+namespace odw2d {
+
+// L2-resident transposed [NS][16] degree-7 Taylor table for inverse V-T relaxation time:
+//   inv_tau_p(T) = 1 / (tau_{s,m,r} * p_atm) = exp(-C_{m,r} - D_{m,r} * T^(-1/3))
+// Tabulating the reciprocal directly eliminates division inside the hot loop.
+// 表内以碰撞组分为外层、振动模态为内层，顺序与机理中的系数表相反。
+struct WuVtTableMeta {
+    double negC_T[NS * 16]; // [r * 16 + mid]
+    double negD_T[NS * 16]; // [r * 16 + mid]
+    double lo, hi, step, invstep;
+    int intervals;
+    int n_modes;
+};
+
+// 主机保存各节点的弛豫率系数，设备端分别接收元数据和表体。
+struct WuVtTableHost {
+    WuVtTableMeta meta{};
+    std::vector<double> table; // (intervals + 1) * NS * 16
+
+    // 温度越高，变换后的坐标越小，因此下界由 Tmax 决定。
+    void build(const MechParams& mp, double Tmin = 200.0, double Tmax = 20000.0, double a = 0.08) {
+        meta.lo = 1.0 / std::cbrt(Tmax);
+        meta.hi = 1.0 / std::cbrt(Tmin);
+        meta.n_modes = mp.n_total_modes;
+        double maxD = 0.0;
+        for (int i = 0; i < NS * 16; ++i) { meta.negC_T[i] = 0.0; meta.negD_T[i] = 0.0; }
+        for (int mid = 0; mid < mp.n_total_modes; ++mid) {
+            for (int r = 0; r < NS; ++r) {
+                double c = -mp.vt_C[mid * NS + r];
+                double d = -mp.vt_D[mid * NS + r];
+                meta.negC_T[r * 16 + mid] = c;
+                meta.negD_T[r * 16 + mid] = d;
+                maxD = std::max(maxD, std::abs(d));
+            }
+        }
+        int cnt = std::max(1, static_cast<int>(std::ceil((meta.hi - meta.lo) * maxD / (2.0 * a))));
+        if (cnt > 4096) cnt = 4096;
+        meta.intervals = cnt;
+        meta.step = (meta.hi - meta.lo) / cnt;
+        meta.invstep = 1.0 / meta.step;
+        table.resize(static_cast<std::size_t>(cnt + 1) * NS * 16, 0.0);
+        for (int k = 0; k <= cnt; ++k) {
+            double z = meta.lo + k * meta.step;
+            double* row = table.data() + static_cast<std::size_t>(k) * NS * 16;
+            for (int r = 0; r < NS; ++r) {
+                for (int mid = 0; mid < mp.n_total_modes; ++mid) {
+                    int idx = r * 16 + mid;
+                    double ex = meta.negC_T[idx] + meta.negD_T[idx] * z;
+                    if (ex > 32.0) ex = 32.0;   // clamp tau_p >= ~1.2e-14
+                    if (ex < -300.0) ex = -300.0;
+                    row[idx] = std::exp(ex);
+                }
+            }
+        }
+    }
+
+    std::size_t bytes() const { return table.size() * sizeof(double); }
+};
+
+ODW_HD double safe_exp(double x) {
+    if (x > 80.0) x = 80.0;
+    if (x < -80.0) x = -80.0;
+#ifdef __CUDA_ARCH__
+    return static_cast<double>(__expf(static_cast<float>(x)));
+#else
+    return std::exp(x);
+#endif
+}
+
+// 单模态振动能按单位质量计算，g 为模态简并度。
+ODW_HD double species_ev_mode(double R, double theta, double g, double Tv) {
+    if (Tv < 50.0) Tv = 50.0;
+    double x = theta / Tv;
+    if (x > 80.0) return 0.0;
+    return g * R * theta / (safe_exp(x) - 1.0);
+}
+
+ODW_HD double species_ev(const SpeciesData& sp, double Tv) {
+    double ev = 0.0;
+    for (int m = 0; m < sp.n_modes; ++m)
+        ev += species_ev_mode(sp.R, sp.theta_v[m], sp.g_v[m], Tv);
+    return ev;
+}
+
+ODW_HD double species_cv_vib(const SpeciesData& sp, double Tv) {
+    if (Tv < 50.0) Tv = 50.0;
+    double cv = 0.0;
+    for (int m = 0; m < sp.n_modes; ++m) {
+        double x = sp.theta_v[m] / Tv;
+        if (x > 80.0) continue;
+        double ex = safe_exp(x);
+        double denom = ex - 1.0;
+        cv += sp.g_v[m] * sp.R * x * x * ex / (denom * denom);
+    }
+    return cv;
+}
+
+ODW_HD double mixture_ev(const MechParams& mp, const double Y[NS], double Tv) {
+    double ev = 0.0;
+    for (int s = 0; s < NS; ++s)
+        if (Y[s] > 0.0 && mp.sp[s].n_modes > 0) ev += Y[s] * species_ev(mp.sp[s], Tv);
+    return ev;
+}
+
+// 以已有 Tv 为初值，用混合物振动热容作导数反求温度。
+ODW_HD double invert_Tv(const MechParams& mp, const double Y[NS], double ev_target, double Tv_guess) {
+    if (ev_target <= 1e-9) return 200.0;
+    double Tv = (Tv_guess >= 150.0 && Tv_guess <= 25000.0) ? Tv_guess : 1000.0;
+    for (int it = 0; it < 8; ++it) {
+        double f = -ev_target;
+        double df = 0.0;
+        for (int s = 0; s < NS; ++s) {
+            if (Y[s] <= 0.0 || mp.sp[s].n_modes == 0) continue;
+            f += Y[s] * species_ev(mp.sp[s], Tv);
+            df += Y[s] * species_cv_vib(mp.sp[s], Tv);
+        }
+        if (df < 1e-12) break;
+        double dT = -f / df;
+        if (dT > 0.5 * Tv) dT = 0.5 * Tv;
+        if (dT < -0.5 * Tv) dT = -0.5 * Tv;
+        Tv += dT;
+        if (Tv < 100.0) Tv = 100.0;
+        if (Tv > 30000.0) Tv = 30000.0;
+        if ((dT < 0.0 ? -dT : dT) < 1e-5 * Tv) break;
+    }
+    return Tv;
+}
+
+// 先从总能量中扣除动能，再按热力学模型分配内能。
+ODW_HD void conserved_to_primitive(
+    const MechParams& mp,
+    const double U[NVAR],
+    bool is_neq,
+    double& rho,
+    double Y[NS],
+    double& u,
+    double& v,
+    double& p,
+    double& T,
+    double& Tv,
+    double& a) {
+    rho = 0.0;
+    for (int s = 0; s < NS; ++s) rho += (U[s] > 0.0 ? U[s] : 0.0);
+    if (rho < 1e-12) rho = 1e-12;
+    double inv_rho = 1.0 / rho;
+    for (int s = 0; s < NS; ++s) Y[s] = (U[s] > 0.0 ? U[s] : 0.0) * inv_rho;
+
+    u = U[9] * inv_rho;
+    v = U[10] * inv_rho;
+    double e_int = U[11] * inv_rho - 0.5 * (u * u + v * v);
+
+    double R_mix = 0.0, cv_tr_mix = 0.0, hf0_mix = 0.0;
+    for (int s = 0; s < NS; ++s) {
+        R_mix += Y[s] * mp.sp[s].R;
+        cv_tr_mix += Y[s] * mp.sp[s].cv_tr;
+        hf0_mix += Y[s] * mp.sp[s].hf0;
+    }
+
+    // 双温模式单独输运振动能，扣除该项后可直接解出 T。
+    if (is_neq) {
+        double ev = U[12] * inv_rho;
+        if (ev < 0.0) ev = 0.0;
+        T = (e_int - ev - hf0_mix) / cv_tr_mix;
+        if (T < 100.0) T = 100.0;
+        if (T > 30000.0) T = 30000.0;
+        Tv = invert_Tv(mp, Y, ev, Tv > 100.0 ? Tv : T);
+        double gamma_f = 1.0 + R_mix / cv_tr_mix;
+        p = rho * R_mix * T;
+        a = sqrt(gamma_f * R_mix * T);
+    } else {
+        // 单温模式令 Tv=T，迭代时需同时更新振动能及其温度导数。
+        double T_cur = (T >= 150.0 && T <= 25000.0) ? T : (e_int - hf0_mix) / cv_tr_mix;
+        if (T_cur < 150.0) T_cur = 150.0;
+        for (int it = 0; it < 8; ++it) {
+            double f = cv_tr_mix * T_cur + hf0_mix + mixture_ev(mp, Y, T_cur) - e_int;
+            double cv_tot = cv_tr_mix;
+            for (int s = 0; s < NS; ++s)
+                if (Y[s] > 0.0 && mp.sp[s].n_modes > 0) cv_tot += Y[s] * species_cv_vib(mp.sp[s], T_cur);
+            double dT = -f / cv_tot;
+            T_cur += dT;
+            if (T_cur < 100.0) T_cur = 100.0;
+            if (T_cur > 30000.0) T_cur = 30000.0;
+            if ((dT < 0.0 ? -dT : dT) < 1e-6 * T_cur) break;
+        }
+        T = T_cur; Tv = T_cur;
+        double cv_tot = cv_tr_mix;
+        for (int s = 0; s < NS; ++s)
+            if (Y[s] > 0.0 && mp.sp[s].n_modes > 0) cv_tot += Y[s] * species_cv_vib(mp.sp[s], T);
+        p = rho * R_mix * T;
+        a = sqrt((1.0 + R_mix / cv_tot) * R_mix * T);
+    }
+}
+
+// 用无量纲吉布斯自由能计算反应平衡常数所需的组分项。
+ODW_HD double species_g_over_RT(const SpeciesData& sp, double T) {
+    if (T < 200.0) T = 200.0;
+    if (T > 6000.0) T = 6000.0;
+    const double* a = (T < 1000.0) ? sp.nasa_lo : sp.nasa_hi;
+    double T2 = T * T, T3 = T2 * T, T4 = T2 * T2;
+    double h_RT = a[0] + a[1]*T/2.0 + a[2]*T2/3.0 + a[3]*T3/4.0 + a[4]*T4/5.0 + a[5]/T;
+    double s_R  = a[0]*log(T) + a[1]*T + a[2]*T2/2.0 + a[3]*T3/3.0 + a[4]*T4/4.0 + a[6];
+    return h_RT - s_R;
+}
+
+// Fast L2-resident table-accelerated Landau-Teller V-T exchange (eliminates 117 exp() calls per cell!).
+// 按碰撞组分的摩尔分数和压力加权，逐模态累加能量交换。
+ODW_HD double compute_Q_TV_table(
+    const MechParams& mp,
+    const WuVtTableMeta& vt,
+    const double* __restrict__ vt_table,
+    double rho,
+    const double Y[NS],
+    double p,
+    double T,
+    double Tv,
+    double dt) {
+    if (T < 350.0 && fabs(T - Tv) < 1.0) return 0.0;
+
+    double X[NS];
+    double sum_n = 0.0;
+    for (int s = 0; s < NS; ++s) { X[s] = Y[s] / mp.sp[s].W; sum_n += X[s]; }
+    double inv_n = 1.0 / (sum_n > 1e-30 ? sum_n : 1e-30);
+    for (int s = 0; s < NS; ++s) X[s] *= inv_n;
+
+    float p_atm = static_cast<float>(p / P_ATM);
+    if (p_atm < 1e-6f) p_atm = 1e-6f;
+    float T_clamped = static_cast<float>(T > 200.0 ? T : 200.0);
+    float z = 1.0f / cbrtf(T_clamped);
+
+    float inv_tau_mode[16];
+    #pragma unroll
+    for (int m = 0; m < 16; ++m) inv_tau_mode[m] = 0.0f;
+
+    // 表内取最近节点并用多项式修正偏差，表外直接计算指数。
+    if (z >= static_cast<float>(vt.lo) && z <= static_cast<float>(vt.hi)) {
+        int k = static_cast<int>((z - static_cast<float>(vt.lo)) * static_cast<float>(vt.invstep) + 0.5f);
+        if (k < 0) k = 0;
+        if (k > vt.intervals) k = vt.intervals;
+        float dz = z - (static_cast<float>(vt.lo) + k * static_cast<float>(vt.step));
+        const double* __restrict__ row = vt_table + static_cast<std::size_t>(k) * NS * 16;
+
+        for (int r = 0; r < NS; ++r) {
+            float xr = static_cast<float>(X[r]);
+            if (xr <= 0.0f) continue;
+            float xr_p = xr * p_atm;
+            const double* __restrict__ Dr = vt.negD_T + r * 16;
+            const double* __restrict__ Rr = row + r * 16;
+            for (int mid = 0; mid < vt.n_modes; ++mid) {
+                float x = static_cast<float>(Dr[mid]) * dz;
+                float poly = 1.0f + x * (1.0f + x * (0.5f + x * (
+                    0.16666667f + x * (0.041666668f + x * 0.008333334f))));
+#ifdef __CUDA_ARCH__
+                inv_tau_mode[mid] += xr_p * static_cast<float>(__ldg(&Rr[mid])) * poly;
+#else
+                inv_tau_mode[mid] += xr_p * static_cast<float>(Rr[mid]) * poly;
+#endif
+            }
+        }
+    } else {
+        for (int r = 0; r < NS; ++r) {
+            float xr = static_cast<float>(X[r]);
+            if (xr <= 0.0f) continue;
+            float xr_p = xr * p_atm;
+            for (int mid = 0; mid < vt.n_modes; ++mid) {
+                float ex = static_cast<float>(vt.negC_T[r * 16 + mid]) + static_cast<float>(vt.negD_T[r * 16 + mid]) * z;
+                if (ex > 32.0f) ex = 32.0f;
+                inv_tau_mode[mid] += xr_p * static_cast<float>(safe_exp(ex));
+            }
+        }
+    }
+
+    double d_rho_ev = 0.0;
+    float dt_f = static_cast<float>(dt);
+    for (int mid = 0; mid < vt.n_modes; ++mid) {
+        int s = mp.mode_sp[mid];
+        if (Y[s] <= 1e-15 || inv_tau_mode[mid] <= 0.0f) continue;
+        int m = mp.mode_local[mid];
+        double ev_eq  = species_ev_mode(mp.sp[s].R, mp.sp[s].theta_v[m], mp.sp[s].g_v[m], T);
+        double ev_cur = species_ev_mode(mp.sp[s].R, mp.sp[s].theta_v[m], mp.sp[s].g_v[m], Tv);
+        float alpha = -expm1f(-dt_f * inv_tau_mode[mid]);
+        d_rho_ev += (rho * Y[s]) * (ev_eq - ev_cur) * static_cast<double>(alpha);
+    }
+    return d_rho_ev;
+}
+
+} // namespace odw2d

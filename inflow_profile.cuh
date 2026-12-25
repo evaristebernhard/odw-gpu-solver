@@ -1,0 +1,236 @@
+// 按入口面中心的高度 y 和时刻 t 构造氢气与空气的来流状态。
+// 输入为基准工况、空间端点值、时间波形或一维 CSV 表。
+// 先插值再施加相对扰动，最后按边界层厚度修正马赫数。
+// 由当量比确定组分，用给定倾角分解速度，并令入口 Tv 等于 T。
+// 二维直接使用输出的守恒量，三维再补入展向分量。
+#pragma once
+#include "thermo_vt.cuh"
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace odw2d {
+
+// 入口的四个独立量依次为静压、静温、马赫数和当量比。
+struct InflowValues {
+    double p, T, Mach, phi;
+};
+// 同一张表的横坐标只能是高度（m）或时间（s）之一。
+struct InflowPoint {
+    double x;
+    InflowValues value;
+};
+enum class Wave { None, Sin, Step, Pulse };
+
+ODW_HD double interpolate(double a, double b, double f) {
+    return a + (b - a) * f;
+}
+
+// Trivially copyable. The caller substitutes device storage for the table on CUDA.
+// 剖面只保存表指针，拷到 GPU 前须将其换成设备地址。
+struct InflowProfile {
+    double phi0 = -1, phi1 = -1, T0 = -1, T1 = -1, M0 = -1, M1 = -1, delta = 0;
+    Wave wave = Wave::None;
+    InflowValues amp{};
+    double freq = 2e5, step = 2e-6, width = 1e-6;
+    bool time_series = false;
+    int count = 0;
+    const InflowPoint* points = nullptr;
+
+    bool unsteady() const { return time_series || wave != Wave::None; }
+    bool active() const { return count || unsteady() || delta > 0 || phi0 >= 0 || T0 >= 0 || M0 >= 0; }
+    // 区间内用二分查找和线性插值，超出范围时保持最近端点值。
+    ODW_HD InflowValues lookup(double x) const {
+        int lo = 0, hi = count - 1;
+        if (x <= points[lo].x) return points[lo].value;
+        if (x >= points[hi].x) return points[hi].value;
+        while (hi - lo > 1) {
+            int mid = (lo + hi) / 2;
+            if (x < points[mid].x)
+                hi = mid;
+            else
+                lo = mid;
+        }
+        double f = (x - points[lo].x) / (points[hi].x - points[lo].x);
+        auto a = points[lo].value, b = points[hi].value;
+        return {interpolate(a.p, b.p, f), interpolate(a.T, b.T, f), interpolate(a.Mach, b.Mach, f),
+                interpolate(a.phi, b.phi, f)};
+    }
+    // 显式指定的端点只覆盖对应物理量，其他量保留查表值或基准值。
+    ODW_HD InflowValues sample(double y, double t, double Ly, InflowValues base) const {
+        if (count) base = lookup(time_series ? t : y);
+        double r = fmin(1., fmax(0., y / Ly));
+        if (phi0 >= 0) base.phi = interpolate(phi0, phi1, r);
+        if (T0 >= 0) base.T = interpolate(T0, T1, r);
+        if (M0 >= 0) base.Mach = interpolate(M0, M1, r);
+        double f = 0;
+        // 阶跃从 step 开始，高斯脉冲以 step 为中心、width 为标准差。
+        if (wave == Wave::Sin) f = sin(6.28318530717958647692 * freq * t);
+        if (wave == Wave::Step) f = t >= step ? 1. : 0.;
+        if (wave == Wave::Pulse) {
+            double z = (t - step) / fmax(width, 1e-12);
+            f = exp(-0.5 * z * z);
+        }
+        base.p *= 1 + amp.p * f;
+        base.T *= 1 + amp.T * f;
+        base.Mach *= 1 + amp.Mach * f;
+        base.phi *= 1 + amp.phi * f;
+        if (delta > 0 && y < delta) base.Mach *= pow(fmin(1., fmax(0.05, y / delta)), 1. / 7.);
+        return base;
+    }
+};
+
+// 主机端持有表数据，view() 返回供各面共用的只读视图。
+struct InflowOptions {
+    InflowProfile profile;
+    std::vector<InflowPoint> table;
+    InflowProfile view() const {
+        auto v = profile;
+        v.points = table.data();
+        return v;
+    }
+    // 首列决定按 y 还是 t 查表，数据行按首列严格递增。
+    void read_csv(const std::string& path) {
+        std::ifstream in(path);
+        std::string line;
+        if (!std::getline(in, line)) throw std::runtime_error("Cannot read inflow CSV " + path);
+        if (line.compare(0, 3, "\xef\xbb\xbf") == 0) line.erase(0, 3);
+        auto first = line.find_first_not_of(" \t");
+        if (first == std::string::npos || (line[first] != 'y' && line[first] != 't'))
+            throw std::invalid_argument("Expected y_m or t_s in first CSV column");
+        profile.time_series = line[first] == 't';
+        table.clear();
+        while (std::getline(in, line)) {
+            if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+            std::istringstream row(line);
+            char a, b, c, d;
+            InflowPoint pt;
+            auto& v = pt.value;
+            if (!(row >> pt.x >> a >> v.p >> b >> v.T >> c >> v.Mach >> d >> v.phi) || a != ',' ||
+                b != ',' || c != ',' || d != ',' || !(row >> std::ws).eof() || !std::isfinite(pt.x) ||
+                !(v.p > 0 && v.T > 0 && v.Mach >= 0 && v.phi >= 0) ||
+                (!table.empty() && pt.x <= table.back().x))
+                throw std::invalid_argument("Invalid inflow CSV row " +
+                                            std::to_string(table.size() + 2));
+            if (table.size() == 1024) throw std::invalid_argument("Inflow CSV exceeds 1024 points");
+            table.push_back(pt);
+        }
+        if (table.empty() || in.bad()) throw std::invalid_argument("Empty or unreadable inflow CSV");
+        profile.count = int(table.size());
+    }
+    // 先处理文件和波形名称，再把剩余参数解析为有限数值。
+    void parse(const std::string& key, const std::string& value) {
+        auto& p = profile;
+        if (key == "--inflow_csv") return read_csv(value);
+        if (key == "--inflow_unsteady") {
+            if (value == "none")
+                p.wave = Wave::None;
+            else if (value == "sin")
+                p.wave = Wave::Sin;
+            else if (value == "step")
+                p.wave = Wave::Step;
+            else if (value == "pulse")
+                p.wave = Wave::Pulse;
+            else
+                throw std::invalid_argument("Expected none, sin, step or pulse");
+            return;
+        }
+        size_t used;
+        double x = std::stod(value, &used);
+        if (!std::isfinite(x) || used != value.size()) throw std::invalid_argument(key + " " + value);
+        if (key == "--inflow_phi_y0")
+            p.phi0 = x;
+        else if (key == "--inflow_phi_y1")
+            p.phi1 = x;
+        else if (key == "--inflow_T_y0")
+            p.T0 = x;
+        else if (key == "--inflow_T_y1")
+            p.T1 = x;
+        else if (key == "--inflow_M_y0")
+            p.M0 = x;
+        else if (key == "--inflow_M_y1")
+            p.M1 = x;
+        else if (key == "--inflow_bl_delta")
+            p.delta = x;
+        else if (key == "--inflow_p_amp")
+            p.amp.p = x;
+        else if (key == "--inflow_T_amp")
+            p.amp.T = x;
+        else if (key == "--inflow_M_amp")
+            p.amp.Mach = x;
+        else if (key == "--inflow_phi_amp")
+            p.amp.phi = x;
+        else if (key == "--inflow_freq")
+            p.freq = x;
+        else if (key == "--inflow_t_step")
+            p.step = x;
+        else if (key == "--inflow_t_width")
+            p.width = x;
+        else
+            throw std::invalid_argument("Unknown option " + key);
+    }
+    // 检查端点是否成对给出，并用扰动下限排除非物理状态。
+    void validate() const {
+        const auto& p = profile;
+        auto pair = [](double a, double b) { return (a == -1 && b == -1) || (a >= 0 && b >= 0); };
+        if (!pair(p.phi0, p.phi1) || !pair(p.T0, p.T1) || !pair(p.M0, p.M1) || p.T0 == 0 || p.T1 == 0 ||
+            p.delta < 0 || p.freq < 0)
+            throw std::invalid_argument(
+                "Specify each inflow endpoint pair together with physical values");
+        auto minimum = [&](double amp) { return p.wave == Wave::Sin ? -fabs(amp) : amp; };
+        if (p.wave != Wave::None && (minimum(p.amp.p) <= -1 || minimum(p.amp.T) <= -1 ||
+                                     minimum(p.amp.Mach) < -1 || minimum(p.amp.phi) < -1))
+            throw std::invalid_argument("Unphysical inflow amplitude");
+    }
+};
+
+// 氢氧摩尔比为 2φ，归一化后按分子量换算质量分数。
+ODW_HD void inflow_conserved(const MechParams& mp, InflowValues q, bool neq, double theta_deg,
+                             double U_in[NVAR]) {
+    // H2/air: 2 phi H2 + 1 O2 + 3.76 N2
+    double X[NS] = {2.0 * q.phi, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.76};
+    double sum_x = 0.0;
+    for (int s = 0; s < NS; ++s)
+        sum_x += X[s];
+    for (int s = 0; s < NS; ++s)
+        X[s] /= sum_x;
+
+    double W_mix = 0.0;
+    for (int s = 0; s < NS; ++s)
+        W_mix += X[s] * mp.sp[s].W;
+    double Y[NS];
+    for (int s = 0; s < NS; ++s)
+        Y[s] = X[s] * mp.sp[s].W / W_mix;
+
+    double R_mix = RU / W_mix;
+    double rho = q.p / (R_mix * q.T);
+
+    double cv_tr = 0.0, hf0 = 0.0, cv_vib = 0.0;
+    for (int s = 0; s < NS; ++s) {
+        cv_tr += Y[s] * mp.sp[s].cv_tr;
+        hf0 += Y[s] * mp.sp[s].hf0;
+        if (mp.sp[s].n_modes > 0) cv_vib += Y[s] * species_cv_vib(mp.sp[s], q.T);
+    }
+    // 双温来流用冻结声速，单温来流的热容还要计入振动贡献。
+    double gamma = 1.0 + R_mix / (neq ? cv_tr : (cv_tr + cv_vib));
+    double a1 = sqrt(gamma * R_mix * q.T);
+    double U_mag = q.Mach * a1;
+    double rad = theta_deg * 3.14159265358979323846 / 180.0;
+    double u1 = U_mag * cos(rad);
+    double v1 = -U_mag * sin(rad);
+
+    double ev1 = mixture_ev(mp, Y, q.T);
+    double e_int = cv_tr * q.T + hf0 + ev1;
+    double E1 = e_int + 0.5 * (u1 * u1 + v1 * v1);
+
+    for (int s = 0; s < NS; ++s)
+        U_in[s] = rho * Y[s];
+    U_in[9] = rho * u1;
+    U_in[10] = rho * v1;
+    U_in[11] = rho * E1;
+    U_in[12] = rho * ev1;
+}
+
+} // namespace odw2d
