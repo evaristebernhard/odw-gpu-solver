@@ -7,6 +7,7 @@
 #include "curvilinear_grid.cuh"
 #include "k_omega_sst_gpu.cuh"
 #include "snapshot_2d.hpp"
+#include "options_2d.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,6 +18,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -38,6 +40,10 @@ struct Mesh {
     double dx;
     CurvilinearGridHost grid;
     std::vector<Face> fi, fj;
+
+    TransportFrame frame;
+    Mesh(int x, int y, double h, TransportFrame axes)
+        : nx(x), ny(y), n(size_t(x)*y), dx(h), frame(axes) {}
 
     explicit Mesh(const SimConfig& cfg) : dx(cfg.dx) {
         if (!cfg.grid_file.empty()) {
@@ -71,7 +77,7 @@ struct Mesh {
     }
     bool curved() const { return !fi.empty(); }
     double h(size_t p) const { return curved() ? grid.h_min[p] : dx; }
-    float wall(size_t p) const { return curved() ? grid.y_wall[p] : (p/nx+0.5)*dx; }
+    float wall(size_t p) const { return !grid.y_wall.empty() ? grid.y_wall[p] : (p/nx+0.5)*dx; }
 };
 
 // local 为空时所有单元共用同一步长。
@@ -301,6 +307,7 @@ static inline Gradient gradient(const std::vector<Cell>& cells, const Neighbors&
 static inline float algebraic(float rho, float lam, float h, float y,
                               const Gradient& g, float a,
                               const GpuTurbConfig& cfg) {
+    if (!cfg.enabled) return 0;
     const float S=g.strain();
     if (S==0) return 0;
     const float yp=y*std::sqrt(rho*S/lam);
@@ -386,9 +393,12 @@ struct SST {
                 const float k=k_arr[p], w=w_arr[p], rho=c.q.rho;
                 const float u=c.q.u, v=c.q.v, dt=c.dt;
                 // 入口固定湍流量，无滑移底壁按局部壁距设置 ω。
-                const bool inlet=cfg.sst_inlet(i,j,ny);
+                const bool inlet=!m.frame.mask && cfg.sst_inlet(i,j,ny);
                 float kn,wn;
-                if (inlet) {
+                if (m.frame.receptor(p)) {
+                    kn=k;
+                    wn=w;
+                } else if (inlet) {
                     kn=kin;
                     wn=win;
                 } else if (!j && cfg.noslip_at(i)) {
@@ -473,6 +483,7 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
     for (size_t p=0; p<n; ++p) {
         auto& c=cells[p];
         c.q=gas_at<float>(mp,U,n,p,neq,Tv[p],c.Y);
+        m.frame.local(c.q.u,c.q.v);
         c.lam=viscosity(Curved ? std::clamp(c.q.T,200.f,8000.f):c.q.T);
         c.dt=dt[p];
         c.h=m.h(p);
@@ -513,6 +524,10 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
         for (int i=0; i<nx; ++i) {
             const size_t p=size_t(j)*nx+i;
             const auto& c=cells[p];
+            if (m.frame.receptor(p)) {
+                for (int k=0; k<NVAR; ++k) out[k*n+p]=U[k*n+p];
+                continue;
+            }
             const float mu=c.lam+c.mut, K=c.conductivity, rho=c.q.rho;
             const float u=c.q.u, v=c.q.v;
             const float mass=Curved ? float(m.grid.area[p])*rho:rho;
@@ -606,6 +621,7 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
             }
             const double scale=sum>1e-30 ? old/sum:1.;
             for (int s=0; s<NS; ++s) out[s*n+p]=ds[s]*scale;
+            m.frame.world(mx,my);
             out[IDX_RHOU*n+p]=U[IDX_RHOU*n+p]+fac*mx;
             out[IDX_RHOV*n+p]=U[IDX_RHOV*n+p]+fac*my;
             out[IDX_RHOE*n+p]=U[IDX_RHOE*n+p]+fac*(Curved ? E+ev:E);
@@ -837,8 +853,8 @@ static void report(const MechParams& mp, bool neq, const Plane& U, const Plane& 
         maxY=std::max(maxY,Y[report_species]);
     }
     double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
-    std::cout << "step=" << step << std::fixed << std::setprecision(3) << " t=" << t*1e6
-              << " us dt=" << dt*1e9 << " ns active=" << 100.*sources.active/n
+    std::cout << "step=" << step << std::defaultfloat << std::setprecision(12) << " t=" << t*1e6
+              << " us dt=" << std::fixed << std::setprecision(3) << dt*1e9 << " ns active=" << 100.*sources.active/n
               << "% stiff=" << 100.*sources.stiff/n << "% maxT=" << maxT
               << " K max(T-Tv)=" << maxDiff << " K maxY_" << SPECIES_NAMES[report_species]
               << "=" << std::setprecision(6) << maxY
@@ -865,6 +881,11 @@ struct Overset {
     Plane U,U1,Tv,pmax;
     Sources sources;
     Face fi{},fj{};
+    std::optional<Mesh> transport;
+    SST sst;
+    std::vector<Cell> cells;
+    std::vector<float> tau_m;
+    GpuTurbConfig tcfg;
 
     static Stencil stencil(size_t dst, double x, double y, double h, int nx, int ny) {
         const double a=std::clamp(x/h-0.5,0.,nx-1.), b=std::clamp(y/h-0.5,0.,ny-1.);
@@ -890,11 +911,11 @@ struct Overset {
     }
 
     static void exchange(const std::vector<Stencil>& list, const Plane& src, const Plane& tv,
-                         Plane& dst, Plane& hint) {
+                         Plane& dst, Plane& hint, const SST& from, SST& to) {
         #pragma omp parallel for schedule(static)
         for (size_t a=0; a<list.size(); ++a) {
             const auto& st=list[a];
-            auto sample=[&](const double* data) {
+            auto sample=[&](const auto* data) {
                 double v=0;
                 for (int d=0; d<4; ++d)
                     if (st.w[d]>0) v+=data[st.src[d]]*st.w[d];
@@ -903,12 +924,17 @@ struct Overset {
             for (int k=0; k<NVAR; ++k)
                 dst[k*hint.size()+st.dst]=sample(src.data()+k*tv.size());
             hint[st.dst]=sample(tv.data());
+            if (!from.k_arr.empty()) {
+                to.k_arr[st.dst]=sample(from.k_arr.data());
+                to.w_arr[st.dst]=sample(from.w_arr.data());
+            }
             repair(dst,hint.size(),st.dst);
         }
     }
 
     // 初始化时建立双向插值关系，洞区另存一份仅在输出前使用的映射。
-    void init(const Mesh& bg, const SimConfig& cfg, const double* initial) {
+    void init(const Mesh& bg, const SimConfig& cfg, const double* initial,
+              const SST& background, GpuTurbConfig model, const PaSRConfig& pasr) {
         dx=cfg.ov_dx>0 ? cfg.ov_dx:0.5*bg.dx;
         const int nx=grid.nx=Mesh::dimension(cfg.ov_lx/dx);
         const int ny=grid.ny=Mesh::dimension(cfg.ov_ly/dx);
@@ -950,6 +976,18 @@ struct Overset {
             for (auto& w:st.w) w/=sum;
             donors.push_back(st);
         }
+        if (!background.k_arr.empty()) {
+            sst.kin=background.kin;
+            sst.win=background.win;
+            sst.init(n);
+            tcfg=model;
+            tcfg.i_wedge=wedge_start(nx,dx,grid,cfg.wedge_x);
+            transport.emplace(nx,ny,dx,TransportFrame{fg_mask.data(),fi.x,fi.y});
+            transport->grid.y_wall=grid.yc;
+            for (double& y:transport->grid.y_wall) y=std::max(y,0.5*dx);
+            cells.resize(n);
+            if (pasr.enabled) tau_m.resize(n);
+        }
         U.resize(n*NVAR);
         U1.resize(n*NVAR);
         Tv.assign(n,cfg.T1);
@@ -958,13 +996,13 @@ struct Overset {
     }
 
     void advance(const MechParams& mp, const WuVtTableHost& vt, bool neq, float wy,
-                 double global, Plane& bg, Plane& hint) {
+                 double global, Plane& bg, Plane& hint, SST& background, const PaSRConfig& pasr) {
         const size_t n=Tv.size();
         const int nx=grid.nx,ny=grid.ny;
         const double dt=global/substeps;
         // 每个子步先接收背景数据，RK2 只推进前景计算区。
         for (int sub=0; sub<substeps; ++sub) {
-            exchange(donors,bg,hint,U,Tv);
+            exchange(donors,bg,hint,U,Tv,background,sst);
             for (int stage=1; stage<=2; ++stage) {
                 const Plane& src=stage==1 ? U:U1;
                 Plane& dst=stage==1 ? U1:U;
@@ -1004,10 +1042,16 @@ struct Overset {
                     }
                 }
             }
+            if (transport) {
+                turbulent_step<false>(*transport,{dt,nullptr},wy,mp,neq,tcfg,sst,cells,Tv,U,U1);
+                U.swap(U1);
+            }
             sources.filter(mp,neq,U,fg_mask);
-            sources.advance(mp,vt,neq,{dt,nullptr},U,Tv,{},0.05f);
+            if (!tau_m.empty())
+                sources.mixing_times(*transport,mp,neq,U,Tv,tcfg,pasr,sst,tau_m);
+            sources.advance(mp,vt,neq,{dt,nullptr},U,Tv,tau_m,pasr.kappa_min);
         }
-        exchange(receivers,U,Tv,bg,hint);
+        exchange(receivers,U,Tv,bg,hint,sst,background);
     }
 
 };
@@ -1015,74 +1059,14 @@ struct Overset {
 int main(int argc, char** argv) try {
     if (argc > 1 && (std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h"))
         return odw2d::print_help(argv[0], false);
-    SimConfig cfg;
-    GpuTurbConfig tcfg;
-    PaSRConfig pasr;
+    auto options = parse_options_2d(argc, argv);
+    auto& cfg = options.cfg;
+    auto& tcfg = options.tcfg;
+    const auto& pasr = options.pasr;
+    const int mode = options.mode;
     SST sst;
-    int mode=0;
-    double py1=0.00155,py2=0.00245;
-    // CPU 默认网格较粗、终止时间较短，跨后端对比时请显式给出两项。
-    cfg.dx=64e-6;
-    cfg.t_end=5e-6;
-    // 按选项和值成对解析，来流和输出格式先交给公共配置。
-    for (int a = 1; a < argc; ++a) {
-        const std::string arg=argv[a];
-        if (++a==argc) throw std::invalid_argument("Missing value for "+arg);
-        const std::string value=argv[a];
-        if (cfg.parse_2d(arg, value)) continue;
-        if (arg == "--dx") cfg.dx = std::stod(value);
-        else if (arg == "--tend") cfg.t_end = std::stod(value);
-        else if (arg == "--cfl") cfg.cfl = std::stod(value);
-        else if (arg == "--mode") {
-            if (value!="neq" && value!="eq") throw std::invalid_argument("Expected eq or neq");
-            cfg.is_neq=(value=="neq");
-        }
-        else if (arg == "--diff" || arg == "--diffusion") cfg.use_diffusion = (std::stoi(value) != 0);
-        else if (arg == "--le" || arg == "--lewis") cfg.lewis_num = std::stod(value);
-        else if (arg == "--lts") cfg.use_lts = (std::stoi(value) != 0);
-        else if (arg == "--max_steps") cfg.max_steps = std::stoi(value);
-        // 沿 y 方向的网格速度由常量和正弦分量叠加。
-        else if (arg == "--move_vy") cfg.move_vy = std::stod(value);
-        else if (arg == "--move_amp") cfg.move_amp = std::stod(value);
-        else if (arg == "--move_freq") cfg.move_freq = std::stod(value);
-        else if (arg == "--turb") mode=std::stoi(value);
-        else if (arg == "--pysr") tcfg.use_pysr = (std::stoi(value) != 0);
-        else if (arg == "--noslip") tcfg.noslip_wall = (std::stoi(value) != 0);
-        else if (arg == "--pysr_c0") tcfg.c0 = std::stod(value);
-        else if (arg == "--pysr_c1") tcfg.c1 = std::stod(value);
-        else if (arg == "--pysr_c2") tcfg.c2 = std::stod(value);
-        else if (arg == "--pysr_c3") tcfg.c3 = std::stod(value);
-        else if (arg=="--grid") cfg.grid_file=value;
-        else if (arg=="--out") cfg.out_prefix=value;
-        else if (arg=="--snap") cfg.snap_interval=std::stod(value);
-        else if (arg=="--py1") py1=std::stod(value);
-        else if (arg=="--py2") py2=std::stod(value);
-        else if (arg=="--prt") tcfg.Pr_t=std::stod(value);
-        else if (arg=="--sct") tcfg.Sc_t=std::stod(value);
-        // 入口湍流量和 PaSR 混合参数在此设置。
-        else if (arg=="--sst_kin") sst.kin=std::stod(value);
-        else if (arg=="--sst_win") sst.win=std::stod(value);
-        else if (arg=="--pasr") pasr.enabled=std::stoi(value)!=0;
-        else if (arg=="--pasr_cmix") pasr.C_mix=std::stof(value);
-        else if (arg=="--pasr_kmin") pasr.kappa_min=std::stof(value);
-        // 这里指定局部前景网格的位置、尺寸、间距和转角。
-        else if (arg=="--overset") cfg.use_overset=std::stoi(value)!=0;
-        else if (arg=="--ov_x0") cfg.ov_x0=std::stod(value);
-        else if (arg=="--ov_y0") cfg.ov_y0=std::stod(value);
-        else if (arg=="--ov_lx") cfg.ov_lx=std::stod(value);
-        else if (arg=="--ov_ly") cfg.ov_ly=std::stod(value);
-        else if (arg=="--ov_dx") cfg.ov_dx=std::stod(value);
-        else if (arg=="--ov_alpha") cfg.ov_alpha=std::stod(value);
-        else if (arg=="--nograph") continue; // No CUDA graph on the host.
-        else throw std::invalid_argument("Unknown option "+arg);
-    }
-    cfg.inflow.validate();
-    if (mode<0 || mode>2 || cfg.max_steps<0 || !(cfg.dx>0 && cfg.cfl>0 && cfg.t_end>=0)
-        || !(tcfg.Pr_t>0 && tcfg.Sc_t>0 && sst.kin>0 && sst.win>0)
-        || !(pasr.C_mix>=0 && pasr.kappa_min>=0 && pasr.kappa_min<=1))
-        throw std::invalid_argument("Invalid simulation parameters");
-    tcfg.enabled=mode!=0;
-    pasr.enabled=pasr.enabled && tcfg.enabled;
+    sst.kin = options.kin;
+    sst.win = options.win;
     const Mesh mesh(cfg);
     tcfg.i_wedge=wedge_start(mesh.nx, cfg.dx, mesh.grid, cfg.wedge_x);
     tcfg.top_outflow=cfg.top_outflow;
@@ -1109,9 +1093,9 @@ int main(int argc, char** argv) try {
         std::cerr << "Disabling overset on a Plot3D background.\n";
         cfg.use_overset=false;
     }
-    if (cfg.use_overset) ov.init(mesh,cfg,initial);
     if (mode==2) sst.init(n);
-    std::vector<Cell> cells(tcfg.enabled ? n:0);
+    if (cfg.use_overset) ov.init(mesh,cfg,initial,sst,tcfg,pasr);
+    std::vector<Cell> cells(tcfg.enabled || tcfg.noslip_wall ? n:0);
     std::vector<float> tau_m(pasr.enabled ? n:0);
     Sources sources;
     const bool moving=cfg.move_vy!=0 || cfg.move_amp!=0;
@@ -1135,16 +1119,17 @@ int main(int argc, char** argv) try {
     double next_snap=cfg.snap_interval>0 ? cfg.snap_interval:std::numeric_limits<double>::infinity();
     int step=0,snap=0;
     const auto start=std::chrono::steady_clock::now();
-    // 指定正步数后按步数停止，否则按物理时间停止。
-    auto running=[&] { return cfg.max_steps ? step<cfg.max_steps:t<cfg.t_end; };
+    auto running=[&] { return t<cfg.t_end && (!cfg.max_steps || step<cfg.max_steps); };
     // 每步先确定网格速度和步长，再推进输运、网格交换和化学源项。
     while (running()) {
         const double wy=eval_mesh_vy(cfg,t);
         // Use the GPU's ten-step CFL cadence except when mesh speed varies.
         if (step%10==0 || cfg.move_amp!=0)
             cfl_dt=cfl_step(mesh,cfg,mp,wy,U,Tv,pmax,local);
-        double global=cfl_dt;
-        if (!cfg.max_steps && !cfg.use_lts) global=std::min(global,cfg.t_end-t);
+        const double remaining=cfg.t_end-t;
+        const double global=std::min(cfl_dt,remaining);
+        if (cfg.use_lts)
+            for (auto& h:local) h=std::min(h,remaining);
         if (!(global>0 && std::isfinite(global) && t+global>t))
             throw std::runtime_error("Invalid CFL time step");
         const TimeStep dt{global,cfg.use_lts ? local.data():nullptr};
@@ -1164,7 +1149,7 @@ int main(int argc, char** argv) try {
             convection<false>(mesh, dt, wy, mp, cfg.is_neq, inflow, U, U1,
                               faces.empty() ? nullptr : faces.data(), cfg.top_outflow);
         // 黏性和独立扩散均写入另一套数组，计算完成后交换指针。
-        if (tcfg.enabled) {
+        if (tcfg.enabled || tcfg.noslip_wall) {
             if (mesh.curved()) turbulent_step<true>(mesh,dt,wy,mp,cfg.is_neq,tcfg,sst,cells,Tv,U,U1);
             else turbulent_step<false>(mesh,dt,wy,mp,cfg.is_neq,tcfg,sst,cells,Tv,U,U1);
             U.swap(U1);
@@ -1174,41 +1159,46 @@ int main(int argc, char** argv) try {
                                   mp,cfg.is_neq,cfg.lewis_num,Tv,U,U1);
             U.swap(U1);
         }
-        if (cfg.use_overset) ov.advance(mp,vt,cfg.is_neq,wy,global,U,Tv);
+        if (cfg.use_overset) ov.advance(mp,vt,cfg.is_neq,wy,global,U,Tv,sst,pasr);
         // 背景先接收前景插值，再筛选本步需要积分的活动单元。
         sources.filter(mp,cfg.is_neq,U,ov.bg_mask);
         if (pasr.enabled) sources.mixing_times(mesh,mp,cfg.is_neq,U,Tv,tcfg,pasr,sst,tau_m);
         sources.advance(mp,vt,cfg.is_neq,dt,U,Tv,tau_m,pasr.kappa_min);
-        t+=global;
+        t=global>=remaining ? cfg.t_end:t+global;
         y_wall+=wy*global;
         ++step;
         const bool done=!running(), output=done || t>=next_snap;
         // 只在写快照前补齐背景洞区，避免输出被遮盖的旧状态。
-        if (output && cfg.use_overset) ov.exchange(ov.holes,ov.U,ov.Tv,U,Tv);
+        if (output && cfg.use_overset) ov.exchange(ov.holes,ov.U,ov.Tv,U,Tv,ov.sst,sst);
         if (step%200==0 || output) {
             report(mp,cfg.is_neq,U,Tv,pmax,sst,tau_m,sources,step,t,global,y_wall,start);
             if (!mesh.curved()) {
                 probes << std::setprecision(8) << t*1e6;
-                probe(probes,mesh,py1,mp,cfg.is_neq,U,Tv);
-                probe(probes,mesh,py2,mp,cfg.is_neq,U,Tv);
+                probe(probes,mesh,options.py1,mp,cfg.is_neq,U,Tv);
+                probe(probes,mesh,options.py2,mp,cfg.is_neq,U,Tv);
                 probes << '\n';
             }
         }
-        // 先输出背景并缓存湍流诊断量，再输出旋转后的前景。
+        // 先输出背景，再输出旋转后的前景。
         if (output) {
             const auto suffix = "_snap" + std::to_string(++snap);
             output::Tecplot dat(cfg.tecplot, prefix + suffix, t);
-            output::OversetDiagnostics mapped{mesh.nx, mesh.ny, cfg.dx, {}};
             auto diagnostics = [&](size_t i) -> output::Turbulence {
                 if (mode != 2) return {};
                 return {sst.k_arr[i], sst.w_arr[i], cells[i].mut};
             };
             output::zone2d(dat, prefix + suffix, false, cfg, mp, mesh.nx, mesh.ny, mesh.grid, y_wall, U,
-                           pmax, ov.bg_mask, mapped, diagnostics, pasr.enabled ? tau_m.data() : nullptr,
+                           pmax, ov.bg_mask, diagnostics, pasr.enabled ? tau_m.data() : nullptr,
                            pasr.kappa_min);
-            if (cfg.use_overset)
+            if (cfg.use_overset) {
+                auto foreground = [&](size_t i) -> output::Turbulence {
+                    if (!ov.transport) return {};
+                    return {ov.sst.k_arr[i], ov.sst.w_arr[i], ov.cells[i].mut};
+                };
                 output::zone2d(dat, prefix + "_fg" + suffix, true, cfg, mp, ov.grid.nx, ov.grid.ny,
-                               ov.grid, y_wall, ov.U, ov.pmax, ov.fg_mask, mapped);
+                               ov.grid, y_wall, ov.U, ov.pmax, ov.fg_mask, foreground,
+                               ov.tau_m.empty() ? nullptr : ov.tau_m.data(), pasr.kappa_min);
+            }
             dat.close();
             if (cfg.tecplot) std::cout << "  -> Wrote " << prefix + suffix << ".dat\n";
             if (cfg.snap_interval>0) next_snap=(std::floor(t/cfg.snap_interval)+1)*cfg.snap_interval;

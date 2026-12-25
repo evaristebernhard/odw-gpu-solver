@@ -11,6 +11,27 @@
 
 namespace odw2d {
 
+// Foreground stencils use local axes. Stored momentum stays in world axes.
+struct TransportFrame {
+    const int* mask = nullptr;
+    float c = 1, s = 0;
+
+    ODW_HD bool receptor(std::size_t p) const { return mask && mask[p] != 1; }
+    ODW_HD void local(float& u, float& v) const {
+        if (!mask) return;
+        float x = c*u + s*v;
+        v = c*v - s*u;
+        u = x;
+    }
+    template<class T>
+    ODW_HD void world(T& x, T& y) const {
+        if (!mask) return;
+        T u = c*x - s*y;
+        y = s*x + c*y;
+        x = u;
+    }
+};
+
 // Pr_t 和 Sc_t 分别控制湍流热扩散和组分扩散，c0 至 c3 用于 PySR。
 struct GpuTurbConfig {
     bool enabled = false;     // --turb 1

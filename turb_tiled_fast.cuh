@@ -123,7 +123,7 @@ void turbulent_viscous_step_tiled_kernel(
     const double* __restrict__ d_Tv,
     const double* __restrict__ d_mut_ext_opt,
     const double* __restrict__ U_in,
-    double* __restrict__ U_out) {
+    double* __restrict__ U_out, TransportFrame frame = {}) {
     // 20x20 halo tile of basic primitive fields (6 * 400 * 4 = 9,600 B)
     __shared__ float s_rho[TBY + 4][TBX + 4];
     __shared__ float s_u  [TBY + 4][TBX + 4];
@@ -178,6 +178,7 @@ void turbulent_viscous_step_tiled_kernel(
         const float inv_rho = 1.0f / rho;
         float u = static_cast<float>(U_in[IDX_RHOU * n + id]) * inv_rho;
         float v = static_cast<float>(U_in[IDX_RHOV * n + id]) * inv_rho;
+        frame.local(u, v);
         const float cv_tr = fmaxf(cv_r * inv_rho, 1.0f);
         const float hf0 = hf0_r * inv_rho;
         const float e_int = static_cast<float>(U_in[IDX_RHOE * n + id]) * inv_rho - 0.5f * (u * u + v * v);
@@ -250,6 +251,10 @@ void turbulent_viscous_step_tiled_kernel(
     if (i >= nx || j >= ny) return;
     const std::size_t idx = static_cast<std::size_t>(j) * nx + i;
 
+    if (frame.receptor(idx)) {
+        for (int k = 0; k < NVAR; ++k) U_out[k*n + idx] = U_in[k*n + idx];
+        return;
+    }
     const int sx = tx + 2, sy = ty + 2;
     const int gx = tx + 1, gy = ty + 1;
     const float rhoC = s_rho[sy][sx];
@@ -365,6 +370,7 @@ void turbulent_viscous_step_tiled_kernel(
     for (int s = 0; s < NS; ++s) {
         U_out[static_cast<std::size_t>(s) * n + idx] = Un[s] * scale;
     }
+    frame.world(dMx, dMy);
     U_out[IDX_RHOU  * n + idx] = U_in[IDX_RHOU  * n + idx] + fac * static_cast<double>(dMx);
     U_out[IDX_RHOV * n + idx] = U_in[IDX_RHOV * n + idx] + fac * static_cast<double>(dMy);
     U_out[IDX_RHOE * n + idx] = U_in[IDX_RHOE * n + idx] + fac * static_cast<double>(dE);
@@ -394,7 +400,7 @@ void sst_step_cartesian_tiled_kernel(
     const double* __restrict__ w_in_arr,
     double* __restrict__ k_out,
     double* __restrict__ w_out,
-    double* __restrict__ d_mut) {
+    double* __restrict__ d_mut, TransportFrame frame = {}) {
     __shared__ float s_rho[TBY + 2][TBX + 2];
     __shared__ float s_u  [TBY + 2][TBX + 2];
     __shared__ float s_v  [TBY + 2][TBX + 2];
@@ -434,6 +440,7 @@ void sst_step_cartesian_tiled_kernel(
         float u = static_cast<float>(U[IDX_RHOU * n + id]) * inv_rho;
         float v = static_cast<float>(U[IDX_RHOV * n + id]) * inv_rho;
         const float R_mix = R_r * inv_rho;
+        frame.local(u, v);
         const float cv_tr = fmaxf(cv_r * inv_rho, 1.0f);
         const float hf0   = hf0_r * inv_rho;
         const float e_int = static_cast<float>(U[IDX_RHOE * n + id]) * inv_rho - 0.5f * (u * u + v * v);
@@ -479,7 +486,7 @@ void sst_step_cartesian_tiled_kernel(
     const float cap = static_cast<float>(tcfg.mu_t_ratio_cap);
 
     // 仅在来流边界固定湍流量。
-    if (tcfg.sst_inlet(i, j, ny)) {
+    if (!frame.mask && tcfg.sst_inlet(i, j, ny)) {
         k_out[idx] = k_in;
         w_out[idx] = omega_in;
         d_mut[idx] = fmin(static_cast<double>(rho) * k_in / fmax(omega_in, 1e-6), tcfg.mu_t_ratio_cap * static_cast<double>(mul));
@@ -558,7 +565,10 @@ void sst_step_cartesian_tiled_kernel(
     float w_new = fmaxf((rwC + dt_loc * (conv_w + diff_w + prod_w + cross_w)) / (rho * (1.0f + dt_loc * beta * wC)), 1e-6f);
 
     // 无滑移壁抑制湍动能，按运动黏度和壁距计算比耗散率。
-    if (j == 0 && tcfg.noslip_at(i)) {
+    if (frame.receptor(idx)) {
+        k_new = kC;
+        w_new = wC;
+    } else if (j == 0 && tcfg.noslip_at(i)) {
         k_new = 1e-12f;
         w_new = fminf(60.0f * nu_l * inv_y2 * (1.0f / b1), 1e12f);
     }

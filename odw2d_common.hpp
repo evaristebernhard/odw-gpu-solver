@@ -64,8 +64,7 @@ inline int print_help(const char* program, bool three_d) {
                  "  --noslip 0|1          0 滑移壁，1 无滑移壁\n"
                  "  --pasr 0|1 --pasr_cmix C   湍流下启用 PaSR，混合系数默认 0.1\n"
                  "  --cfl C --tend T      CFL 数和终止时间\n"
-                 "  --max_steps N         0 按时间停止，正数时"
-              << (three_d ? "步数和时间先到即停\n" : "只按步数停止\n")
+                 "  --max_steps N         0 按时间停止，正数时步数和时间先到即停\n"
               << "  --move_vy V --move_amp A --move_freq F   ALE 速度 vy = V + A sin(2πFt)\n"
                  "\n重叠网格（Overset）\n"
                  "  --overset 0|1 --ov_dx H --ov_alpha A    前景网格开关、间距和转角\n"
@@ -116,7 +115,17 @@ struct SimConfig {
 
     // 先解析四个程序共用的参数，返回 false 时由各自的入口继续匹配。
     bool parse_shared(const std::string& key, const std::string& value) {
-        if (key == "--T1") {
+        if (value.empty() || value.rfind("--", 0) == 0)
+            throw std::invalid_argument("Missing value for " + key);
+        if (key == "--mode") {
+            if (value != "eq" && value != "neq")
+                throw std::invalid_argument("--mode expects eq or neq, got " + value);
+            is_neq = value == "neq";
+        } else if (key == "--tend" || key == "--cfl") {
+            const double x = finite_number(key, value);
+            if (x <= 0) throw std::invalid_argument(key + " must be positive");
+            (key == "--tend" ? t_end : cfl) = x;
+        } else if (key == "--T1") {
             T1 = finite_number(key, value);
             if (T1 <= 0) throw std::invalid_argument("--T1 must be positive");
         } else if (key == "--phi" && ODW_USE_REDUCED_H2_SOLVER) {
@@ -127,7 +136,7 @@ struct SimConfig {
         } else if (key == "--out_fmt") {
             vtk = value == "vtk" || value == "both";
             tecplot = value == "tecplot" || value == "both";
-            if (!vtk && !tecplot) throw std::invalid_argument("Expected vtk, tecplot or both");
+            if (!vtk && !tecplot) throw std::invalid_argument("--out_fmt expects vtk, tecplot or both");
         } else if (key == "--full_out") {
             if (value != "0" && value != "1") throw std::invalid_argument("--full_out expects 0 or 1");
             full_out = value == "1";
@@ -140,7 +149,10 @@ struct SimConfig {
 
     // 二维边界选项不用于三维网格。
     bool parse_2d(const std::string& key, const std::string& value) {
-        if (key == "--wedge_x") {
+        if (key == "--dx") {
+            dx = finite_number(key, value);
+            if (dx <= 0) throw std::invalid_argument("--dx must be positive");
+        } else if (key == "--wedge_x") {
             wedge_x = finite_number(key, value);
         } else if (key == "--top_outflow") {
             if (value != "0" && value != "1") throw std::invalid_argument("--top_outflow expects 0 or 1");
@@ -164,7 +176,7 @@ struct SimConfig {
     // 局部时间步用于加快稳态收敛，各单元推进的物理时间不同。
     // Local Time Stepping (LTS) for steady-state convergence acceleration
     bool use_lts = false;       // --lts 1 enables per-cell local time step
-    int max_steps = 0;          // --max_steps N (0 = use t_end; >0 = stop at N steps)
+    int max_steps = 0;          // --max_steps N (0 = use t_end; >0 = cap at N steps)
     // ALE Moving Mesh (rigid normal wall/grid motion, matching OpenFOAM stage3 hy2DyMFoam)
     double move_vy = 0.0;       // --move_vy <m/s> constant y-normal mesh velocity
     double move_amp = 0.0;      // --move_amp <m/s> harmonic wall velocity amplitude

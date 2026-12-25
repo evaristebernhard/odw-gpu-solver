@@ -188,7 +188,7 @@ __global__ void __launch_bounds__(256) gradients_3d_kernel(const Control* ctl, b
             for (int k = 0; k < width; ++k) {
                 float delta = dot(raw[k], dx);
                 float bound = delta > 0 ? hi[k] : lo[k];
-                if (first + k >= Y0 && delta > 0)
+                if (first + k >= Ev && delta > 0)
                     bound = fminf(bound, 2.f * a[k]);
                 if (delta != 0)
                     phi[k] = fminf(phi[k], __fdividef(bound - a[k], delta));
@@ -340,10 +340,9 @@ __device__ inline Side reconstruct_fp32(const Step& d, int i, F3 dx, bool second
             sum += a.q[v];
         }
         if (a.q[Rho] > 0 && a.q[P] > 0 && a.q[Ev] >= 0 && sum > 0) {
-            float inv = __fdividef(1.f, sum);
 #pragma unroll
             for (int v = Y0; v < Temp; ++v)
-                a.q[v] *= inv;
+                a.q[v] = bounded_fraction(a.q[v], d.at(v, i), sum);
             face_eos(a, d.neq);
             return a;
         }

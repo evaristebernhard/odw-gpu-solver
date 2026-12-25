@@ -21,7 +21,7 @@ odw2d_cpu: main_cpu_v4.cpp mech_data.cuh thermo_vt.cuh chem_step_v4.cuh flux_hll
 	$(CXX) $(MECH_FLAGS) $(CXXFLAGS) -Wno-unknown-pragmas main_cpu_v4.cpp -o odw2d_cpu
 
 clean:
-	rm -f odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu *.vtk *.csv *.xyz .odw-mech
+	rm -f odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu odw3d_checks *.o .odw-mech
 
 .PHONY: all
 all: odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu
@@ -37,7 +37,7 @@ odw3d_cpu: main_3d_unstruct_cpu.cpp $(ODW3D_HEADERS)
 	$(CXX) $(MECH_FLAGS) -O3 -std=c++17 -fopenmp -o $@ $<
 
 odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu: inflow_profile.cuh tecplot_writer.hpp
-odw2d_gpu odw2d_cpu: snapshot_2d.hpp
+odw2d_gpu odw2d_cpu: snapshot_2d.hpp options_2d.hpp
 odw3d_gpu odw3d_cpu: tecplot_mesh_3d.hpp
 
 # Rebuild when switching headers, including switching back to the built-in mechanism.

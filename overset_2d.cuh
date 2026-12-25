@@ -1,7 +1,7 @@
 // 二维 CUDA 重叠网格，背景为笛卡尔网格，前景可旋转和局部加密。
 // 由两套网格的间距、前景原点及转角构造坐标变换和单元标记。
 // 标记 0 为洞区，1 为计算区，2 为接收插值的边缘区。
-// 双向交换守恒量和 Tv，插值时动量始终按全局方向存储。
+// 双向交换守恒量、Tv 和 SST 变量，插值时动量始终按全局方向存储。
 // 前景在局部坐标中计算 HLLC 通量，用 RK2 完成对流子步。
 #pragma once
 
@@ -272,7 +272,7 @@ static __global__ void overset_classify_fg_kernel(OversetGeometry grid, int* fg_
 static __global__ void overset_interp_bg_to_fg_kernel(
     OversetGeometry grid, const int* bg_iblank, const int* fg_iblank,
     const double* U_bg, const double* Tv_bg, double* U_fg, double* Tv_fg,
-    bool init_all = false) {
+    bool init_all, const double* k_bg, const double* w_bg, double* k_fg, double* w_fg) {
     using namespace overset_detail;
     const std::size_t idx = thread_index();
     if (idx >= grid.fg_size() || (!init_all && fg_iblank[idx] != fringe)) return;
@@ -291,13 +291,17 @@ static __global__ void overset_interp_bg_to_fg_kernel(
         for (int d = 0; d < 4; ++d) stencil.weight[d] /= total;
     }
     interpolate(stencil, grid.bg_size(), U_bg, Tv_bg, grid.fg_size(), idx, U_fg, Tv_fg);
+    if (k_fg) {
+        k_fg[idx] = sample(k_bg, stencil);
+        w_fg[idx] = sample(w_bg, stencil);
+    }
 }
 
 // 通常只回填背景接收带，输出快照时还可填充洞区。
 static __global__ void overset_interp_fg_to_bg_kernel(
     OversetGeometry grid, const int* bg_iblank,
     const double* U_fg, const double* Tv_fg, double* U_bg, double* Tv_bg,
-    bool fill_holes = false) {
+    bool fill_holes, const double* k_fg, const double* w_fg, double* k_bg, double* w_bg) {
     using namespace overset_detail;
     const std::size_t idx = thread_index();
     if (idx >= grid.bg_size()) return;
@@ -308,6 +312,10 @@ static __global__ void overset_interp_fg_to_bg_kernel(
     grid.to_local((i + 0.5) * grid.bg_dx, (j + 0.5) * grid.bg_dx, xi, eta);
     const Bilinear stencil = bilinear(xi, eta, grid.fg_dx, grid.fg_nx, grid.fg_ny);
     interpolate(stencil, grid.fg_size(), U_fg, Tv_fg, grid.bg_size(), idx, U_bg, Tv_bg);
+    if (k_bg) {
+        k_bg[idx] = sample(k_fg, stencil);
+        w_bg[idx] = sample(w_fg, stencil);
+    }
 }
 
 namespace overset_detail {

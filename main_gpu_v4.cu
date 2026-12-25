@@ -13,6 +13,7 @@
 #include "curvilinear_tiled_fast.cuh"
 #include "k_omega_sst_gpu.cuh"
 #include "snapshot_2d.hpp"
+#include "options_2d.hpp"
 #include <type_traits>
 
 #include <cuda_runtime.h>
@@ -41,12 +42,10 @@ ODW_MECH_STORAGE WuVtTableMeta d_vt_meta;
 __constant__ double d_U_in[NVAR];
 
 // One compact allocation for left[ny][NVAR] followed by top[nx][NVAR].
-// 按设备时钟计算左侧及顶部入口状态，必要时将末步截到终止时刻。
+// 按设备时钟计算左侧及顶部入口状态。
 __global__ void update_inlet(int count, const double* y, const double* time, InflowProfile profile,
-                             InflowValues base, double Ly, bool neq, double theta, double* faces,
-                             double* dt, double stop) {
+                             InflowValues base, double Ly, bool neq, double theta, double* faces) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i == 0 && stop > 0) *dt = fmin(*dt, fmax(0., stop - *time));
     if (i < count)
         inflow_conserved(d_mp, profile.sample(y[i], *time, Ly, base), neq, theta, faces + i * NVAR);
 }
@@ -634,7 +633,15 @@ __global__ void scale_dt_kernel(const double* d_dt, double factor, double* d_dt_
     if (threadIdx.x == 0 && blockIdx.x == 0) *d_dt_out = (*d_dt) * factor;
 }
 
-// 在流中更新设备时间，下一次入口采样无需等待主机同步。
+// Bound every local step by the same remaining time as the global step.
+__global__ void clip_step_kernel(double* dt, double* local, size_t count,
+                                 const double* time, double stop) {
+    size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    double remaining = stop - *time;
+    if (!i) *dt = fmin(*dt, remaining);
+    if (local && i < count) local[i] = fmin(local[i], remaining);
+}
+
 __global__ void add_time_device_kernel(const double* d_dt, double* d_time) {
     if (threadIdx.x == 0 && blockIdx.x == 0) *d_time += *d_dt;
 }
@@ -692,63 +699,13 @@ __global__ void init_field_kernel(std::size_t n, double T1, double p1,
 int main(int argc, char** argv) try {
     if (argc > 1 && (std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h"))
         return odw2d::print_help(argv[0], false);
-    SimConfig cfg;
-    GpuTurbConfig tcfg;
-    PaSRConfig pcfg;
-    int turb_mode = 0; // 0=Laminar, 1=Algebraic(+PySR), 2=2-Eq kOmegaSST(+PySR)
-    bool use_graph = true;
-    double probe_y1 = 0.00155, probe_y2 = 0.00245;
+    auto options = parse_options_2d(argc, argv);
+    auto& cfg = options.cfg;
+    auto& tcfg = options.tcfg;
+    const auto& pcfg = options.pasr;
+    const int turb_mode = options.mode;
+    bool use_graph = options.graph;
     int sync_batch = 200;
-    // 先处理共用的来流与输出选项，其他参数按二维模型逐项读取。
-    for (int a = 1; a < argc; ++a) {
-        std::string arg = argv[a];
-        if (a + 1 == argc) throw std::invalid_argument("Missing value for " + arg);
-        if (cfg.parse_2d(arg, argv[a + 1])) {
-            ++a;
-            continue;
-        }
-        if (arg == "--dx" && a + 1 < argc) cfg.dx = std::stod(argv[++a]);
-        else if (arg == "--tend" && a + 1 < argc) cfg.t_end = std::stod(argv[++a]);
-        else if (arg == "--cfl" && a + 1 < argc) cfg.cfl = std::stod(argv[++a]);
-        else if (arg == "--snap" && a + 1 < argc) cfg.snap_interval = std::stod(argv[++a]);
-        else if (arg == "--mode" && a + 1 < argc) cfg.is_neq = (std::string(argv[++a]) == "neq");
-        else if (arg == "--out" && a + 1 < argc) cfg.out_prefix = argv[++a];
-        else if (arg == "--py1" && a + 1 < argc) probe_y1 = std::stod(argv[++a]);
-        else if (arg == "--py2" && a + 1 < argc) probe_y2 = std::stod(argv[++a]);
-        else if (arg == "--diff" && a + 1 < argc) cfg.use_diffusion = (std::stoi(argv[++a]) != 0);
-        else if (arg == "--le" && a + 1 < argc) cfg.lewis_num = std::stod(argv[++a]);
-        else if (arg == "--lts" && a + 1 < argc) cfg.use_lts = (std::stoi(argv[++a]) != 0);
-        else if (arg == "--max_steps" && a + 1 < argc) cfg.max_steps = std::stoi(argv[++a]);
-        // ALE 运动参数和网格选择相互独立，速度沿全局 y 方向。
-        else if (arg == "--move_vy" && a + 1 < argc) cfg.move_vy = std::stod(argv[++a]);
-        else if (arg == "--move_amp" && a + 1 < argc) cfg.move_amp = std::stod(argv[++a]);
-        else if (arg == "--move_freq" && a + 1 < argc) cfg.move_freq = std::stod(argv[++a]);
-        else if (arg == "--grid" && a + 1 < argc) cfg.grid_file = argv[++a];
-        // 前景位置和尺寸均用米，转角用度。
-        else if (arg == "--overset" && a + 1 < argc) cfg.use_overset = (std::stoi(argv[++a]) != 0);
-        else if (arg == "--ov_x0" && a + 1 < argc) cfg.ov_x0 = std::stod(argv[++a]);
-        else if (arg == "--ov_y0" && a + 1 < argc) cfg.ov_y0 = std::stod(argv[++a]);
-        else if (arg == "--ov_lx" && a + 1 < argc) cfg.ov_lx = std::stod(argv[++a]);
-        else if (arg == "--ov_ly" && a + 1 < argc) cfg.ov_ly = std::stod(argv[++a]);
-        else if (arg == "--ov_dx" && a + 1 < argc) cfg.ov_dx = std::stod(argv[++a]);
-        else if (arg == "--ov_alpha" && a + 1 < argc) cfg.ov_alpha = std::stod(argv[++a]);
-        // 湍流模型编号决定是否分配 SST 数组，PaSR 还需要开启湍流。
-        else if (arg == "--turb" && a + 1 < argc) { turb_mode = std::stoi(argv[++a]); tcfg.enabled = (turb_mode > 0); }
-        else if (arg == "--pysr" && a + 1 < argc) tcfg.use_pysr = (std::stoi(argv[++a]) != 0);
-        else if (arg == "--noslip" && a + 1 < argc) tcfg.noslip_wall = (std::stoi(argv[++a]) != 0);
-        else if (arg == "--pysr_c0" && a + 1 < argc) tcfg.c0 = std::stod(argv[++a]);
-        else if (arg == "--pysr_c1" && a + 1 < argc) tcfg.c1 = std::stod(argv[++a]);
-        else if (arg == "--pysr_c2" && a + 1 < argc) tcfg.c2 = std::stod(argv[++a]);
-        else if (arg == "--pysr_c3" && a + 1 < argc) tcfg.c3 = std::stod(argv[++a]);
-        else if (arg == "--prt" && a + 1 < argc) tcfg.Pr_t = std::stod(argv[++a]);
-        else if (arg == "--sct" && a + 1 < argc) tcfg.Sc_t = std::stod(argv[++a]);
-        else if (arg == "--nograph" && a + 1 < argc) use_graph = (std::stoi(argv[++a]) == 0);
-        else if (arg == "--pasr" && a + 1 < argc) pcfg.enabled = (std::stoi(argv[++a]) != 0);
-        else if (arg == "--pasr_cmix" && a + 1 < argc) pcfg.C_mix = std::stof(argv[++a]);
-        else if (arg == "--pasr_kmin" && a + 1 < argc) pcfg.kappa_min = std::stof(argv[++a]);
-    }
-
-    cfg.inflow.validate();
     auto profile = cfg.inflow.view();
     if (profile.unsteady()) sync_batch = 20;
     cudaDeviceProp prop{};
@@ -772,6 +729,8 @@ int main(int argc, char** argv) try {
             cfg.use_overset = false;
         }
     } else {
+        if (std::round(cfg.Lx / cfg.dx) > INT_MAX-32 || std::round(cfg.Ly / cfg.dx) < 1)
+            throw std::invalid_argument("Invalid grid dimension for --dx");
         nx = static_cast<int>(std::round(cfg.Lx / cfg.dx));
         ny = static_cast<int>(std::round(cfg.Ly / cfg.dx));
     }
@@ -853,6 +812,9 @@ int main(int argc, char** argv) try {
 
     // Optional Overset foreground subgrid setup
     OversetDevice ov;
+    SSTDevice fg_sst;
+    GpuTurbConfig fg_tcfg = tcfg;
+    float* d_fg_taum = nullptr;
     int ov_substeps = 1;
     int *d_fg_act_idx = nullptr, *d_fg_stiff_idx = nullptr;
     double *d_fg_stiff_trem = nullptr;
@@ -868,6 +830,24 @@ int main(int argc, char** argv) try {
         ov_cfg.alpha_deg = cfg.ov_alpha;
         ov_cfg.vy_fg = cfg.move_vy;
         CK(ov.allocate(nx, ny, cfg.dx, ov_cfg));
+        if (turb_mode == 2) {
+            std::vector<double> wall(ov.fg_size());
+            for (int j = 0; j < ov.fg_ny; ++j)
+                for (int i = 0; i < ov.fg_nx; ++i) {
+                    double x, y;
+                    ov.fg_center(i, j, x, y);
+                    wall[size_t(j)*ov.fg_nx+i] = std::max(y, 0.5*ov.fg_dx);
+                }
+            fg_tcfg.i_wedge = 0;
+            while (fg_tcfg.i_wedge < ov.fg_nx &&
+                   ov.x0 + (fg_tcfg.i_wedge + 0.5)*ov.fg_dx*ov.cos_a < cfg.wedge_x)
+                ++fg_tcfg.i_wedge;
+            fg_sst.allocate(ov.fg_nx, ov.fg_ny, ov.fg_dx, wall.data());
+            if (pcfg.enabled) {
+                CK(cudaMalloc(&d_fg_taum, ov.fg_size() * sizeof(float)));
+                CK(cudaMemset(d_fg_taum, 0, ov.fg_size() * sizeof(float)));
+            }
+        }
         ov_substeps = std::max(1, static_cast<int>(std::ceil(cfg.dx / ov.fg_dx)));
         CK(cudaMalloc(&d_fg_act_idx,    ov.fg_size() * sizeof(int)));
         CK(cudaMalloc(&d_fg_stiff_idx,  ov.fg_size() * sizeof(int)));
@@ -878,11 +858,10 @@ int main(int argc, char** argv) try {
     CK(cudaStreamCreate(&stream));
 
     init_field_kernel<<<cfl_blocks, 256, 0, stream>>>(n, cfg.T1, cfg.p1, d_U, d_Tv, d_pmax, d_time);
-    const bool clip_end = profile.unsteady() && !cfg.max_steps && !cfg.use_lts;
     auto refresh_faces = [&]() {
         update_inlet<<<(nx + ny + 127) / 128, 128, 0, stream>>>(
             nx + ny, d_face_y, d_time, profile, base_inflow(cfg), cfg.Ly, cfg.is_neq, cfg.theta_deg,
-            d_faces, d_dt, clip_end ? cfg.t_end : 0.);
+            d_faces);
     };
     if (profile.active() && !profile.unsteady()) refresh_faces();
     if (cfg.use_overset) {
@@ -890,16 +869,21 @@ int main(int argc, char** argv) try {
         overset_classify_iblank_kernel<<<cfl_blocks, 256, 0, stream>>>(ov.geometry(), ov.d_bg_iblank);
         overset_classify_fg_kernel<<<fg_blocks, 256, 0, stream>>>(ov.geometry(), ov.d_fg_iblank);
         overset_interp_bg_to_fg_kernel<<<fg_blocks, 256, 0, stream>>>(
-            ov.geometry(), nullptr, ov.d_fg_iblank, d_U, d_Tv, ov.d_U_fg, ov.d_Tv_fg, true);
+            ov.geometry(), nullptr, ov.d_fg_iblank, d_U, d_Tv, ov.d_U_fg, ov.d_Tv_fg, true,
+            sst.d_k, sst.d_omega, fg_sst.d_k, fg_sst.d_omega);
     }
 
-    double wy0 = moving ? eval_mesh_vy(cfg, 0.0) : 0.0;
-    cfl_and_smokefoil_kernel<<<cfl_blocks, 256, 0, stream>>>(
-        n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dx, wy0,
-        use_curv ? curv_dev.d_hmin : nullptr,
-        d_U, d_Tv, d_pmax, d_dt_cell, d_bdt, d_bT, d_bdT);
-    update_dt_device_kernel<<<1, 256, 0, stream>>>(cfl_blocks, d_bdt, d_bT, d_bdT, d_dt, d_stats3);
-    CK(cudaStreamSynchronize(stream));
+    auto update_cfl = [&](double wy) {
+        cfl_and_smokefoil_kernel<<<cfl_blocks, 256, 0, stream>>>(
+            n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dx, wy,
+            use_curv ? curv_dev.d_hmin : nullptr,
+            d_U, d_Tv, d_pmax, d_dt_cell, d_bdt, d_bT, d_bdT);
+        update_dt_device_kernel<<<1, 256, 0, stream>>>(cfl_blocks, d_bdt, d_bT, d_bdT, d_dt, d_stats3);
+    };
+    auto clip_step = [&]() {
+        clip_step_kernel<<<cfg.use_lts ? cfl_blocks : 1, 256, 0, stream>>>(
+            d_dt, cfg.use_lts ? d_dt_cell : nullptr, n, d_time, cfg.t_end);
+    };
 
     const char* turb_tag = (turb_mode == 2) ? (tcfg.use_pysr ? ", kOmegaSST+PySR" : ", kOmegaSST")
                          : (turb_mode == 1) ? (tcfg.use_pysr ? ", AlgTurb+PySR" : ", AlgTurb")
@@ -912,7 +896,8 @@ int main(int argc, char** argv) try {
     double vram_mb = (2.0 * n * NVAR * 8 + 4.0 * n * 8 + 2.0 * n * 4 + vt.bytes() + (turb_mode == 2 ? 6.0 * n * 8 : 0.0)) / (1024.0 * 1024.0);
     std::cout << "GPU: " << prop.name << " (SM " << prop.major << "." << prop.minor << ", " << prop.multiProcessorCount << " SMs)\n"
               << "ODW2D GPU V4-OPT (" << (cfg.is_neq ? "NEQ" : "EQ")
-              << (cfg.use_diffusion ? ", Fick-Diff" : ", Inviscid")
+              << (cfg.use_diffusion ? ", Fick-Diff" : "")
+              << (turb_mode == 0 ? (tcfg.noslip_wall ? ", Laminar no-slip" : ", Inviscid") : "")
               << (cfg.use_lts ? ", LTS" : "")
               << (moving ? ", ALE-Moving" : "")
               << (use_curv ? ", Plot3D-Curvilinear" : "")
@@ -934,8 +919,8 @@ int main(int argc, char** argv) try {
     dim3 grd_conv((nx + BX - 1) / BX, (ny + BY - 1) / BY);
     int persistent_blocks = prop.multiProcessorCount * 8;
 
-    int row1 = std::max(1, std::min(ny - 2, static_cast<int>(std::round(probe_y1 / cfg.dx))));
-    int row2 = std::max(1, std::min(ny - 2, static_cast<int>(std::round(probe_y2 / cfg.dx))));
+    int row1 = std::max(1, std::min(ny - 2, static_cast<int>(std::round(options.py1 / cfg.dx))));
+    int row2 = std::max(1, std::min(ny - 2, static_cast<int>(std::round(options.py2 / cfg.dx))));
     std::ofstream fprobe(cfg.out_prefix + "_" + (cfg.is_neq ? "neq" : "eq") + "_probes.csv");
     output::probe_header(fprobe);
 
@@ -943,18 +928,19 @@ int main(int argc, char** argv) try {
     auto enqueue_source = [&](double dt_scale, std::size_t n_cells, bool use_lts_loc,
                               const double* dt_ptr, const double* dt_cell_ptr,
                               const int* iblank_ptr, int* act_idx, int* st_idx, double* st_trem,
-                              double* U_ptr, double* Tv_ptr, const float* taum_ptr = nullptr) {
+                              double* U_ptr, double* Tv_ptr, float* taum_ptr = nullptr,
+                              bool foreground = false) {
         int blks = static_cast<int>((n_cells + 255) / 256);
         reset_counters_kernel<<<1, 1, 0, stream>>>(d_active_cnt, d_stiff_cnt);
         build_active_list_kernel<<<blks, 256, 0, stream>>>(n_cells, cfg.is_neq, U_ptr, iblank_ptr, act_idx, d_active_cnt);
-        if (taum_ptr && d_taum) {
+        if (taum_ptr) {
+            const SSTDevice& model = foreground ? fg_sst : sst;
             compute_pasr_taum_kernel<<<persistent_blocks, 256, 0, stream>>>(
-                nx, ny, inv_dx, cfg.is_neq, turb_mode, tcfg, pcfg,
-                d_active_cnt, act_idx,
-                use_curv ? curv_dev.d_hmin : nullptr,
-                use_curv ? curv_dev.d_ywall : (turb_mode == 2 ? sst.d_ywall : nullptr),
-                U_ptr, (turb_mode == 2 ? sst.d_k : nullptr), (turb_mode == 2 ? sst.d_omega : nullptr),
-                d_taum);
+                foreground ? ov.fg_nx : nx, foreground ? ov.fg_ny : ny,
+                foreground ? 1.0/ov.fg_dx : inv_dx, cfg.is_neq, turb_mode, tcfg, pcfg,
+                d_active_cnt, act_idx, use_curv ? curv_dev.d_hmin : nullptr,
+                use_curv ? curv_dev.d_ywall : model.d_ywall,
+                U_ptr, model.d_k, model.d_omega, taum_ptr);
         }
         if (cfg.is_neq) {
             chem_tier1_gridstride_kernel<true><<<persistent_blocks, 128, 0, stream>>>(
@@ -971,15 +957,8 @@ int main(int argc, char** argv) try {
 
     // Enqueues 1 full timestep with ZERO-COPY pointer swaps!
     // 一个完整时间步包含对流、可选输运、网格交换和源项，每十步重算 CFL。
-    auto enqueue_one_step = [&](int local_step, double wy_now, float wy_f) {
-        if (local_step % 10 == 0) {
-            cfl_and_smokefoil_kernel<<<cfl_blocks, 256, 0, stream>>>(
-                n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dx, wy_now,
-                use_curv ? curv_dev.d_hmin : nullptr,
-                d_U, d_Tv, d_pmax, d_dt_cell, d_bdt, d_bT, d_bdT);
-            update_dt_device_kernel<<<1, 256, 0, stream>>>(cfl_blocks, d_bdt, d_bT, d_bdT, d_dt, d_stats3);
-        }
-
+    auto enqueue_one_step = [&](float wy_f) {
+        clip_step();
         // Replay reads the actual device clock even inside a ten-step graph.
         // 非定常入口每步刷新一次，两次 RK 计算共用同一组面值。
         if (profile.unsteady()) refresh_faces();
@@ -1024,7 +1003,7 @@ int main(int argc, char** argv) try {
         }
 
         // Viscous + Turbulent (+ PySR) step with ZERO-COPY pointer swap!
-        if (turb_mode >= 1) {
+        if (tcfg.enabled || tcfg.noslip_wall) {
             if (use_curv) {
                 turbulent_viscous_curvilinear_tiled_kernel<<<grd_conv, blk_conv, 0, stream>>>(
                     nx, ny, cfg.is_neq, tcfg, cfg.use_lts, d_dt, d_dt_cell,
@@ -1051,17 +1030,34 @@ int main(int argc, char** argv) try {
             scale_dt_kernel<<<1, 1, 0, stream>>>(d_dt, 1.0 / ov_substeps, d_dt_fg);
             for (int sub = 0; sub < ov_substeps; ++sub) {
                 overset_interp_bg_to_fg_kernel<<<fg_blocks, 256, 0, stream>>>(
-                    ov.geometry(), ov.d_bg_iblank, ov.d_fg_iblank, d_U, d_Tv, ov.d_U_fg, ov.d_Tv_fg, false);
+                    ov.geometry(), ov.d_bg_iblank, ov.d_fg_iblank, d_U, d_Tv, ov.d_U_fg, ov.d_Tv_fg, false,
+                    sst.d_k, sst.d_omega, fg_sst.d_k, fg_sst.d_omega);
                 overset_fg_step_rk2_kernel<1><<<fg_blocks, 256, 0, stream>>>(
                     ov.geometry(), d_mp_dev, cfg.is_neq, d_dt_fg, ov.d_fg_iblank, ov.d_U_fg, ov.d_U1_fg, ov.d_pmax_fg);
                 overset_fg_step_rk2_kernel<2><<<fg_blocks, 256, 0, stream>>>(
                     ov.geometry(), d_mp_dev, cfg.is_neq, d_dt_fg, ov.d_fg_iblank, ov.d_U_fg, ov.d_U1_fg, ov.d_pmax_fg);
+                if (turb_mode == 2) {
+                    const int fx = ov.fg_nx, fy = ov.fg_ny;
+                    const dim3 blocks((fx+BX-1)/BX, (fy+BY-1)/BY);
+                    const TransportFrame frame{ov.d_fg_iblank, float(ov.cos_a), float(ov.sin_a)};
+                    sst_step_cartesian_tiled_kernel<<<blocks, blk_conv, 0, stream>>>(
+                        fx, fy, 1.0/ov.fg_dx, cfg.is_neq, fg_tcfg, false, d_dt_fg, nullptr,
+                        d_mp_dev, ov.d_U_fg, fg_sst.d_ywall, fg_sst.k_in, fg_sst.omega_in,
+                        fg_sst.d_k, fg_sst.d_omega, fg_sst.d_k1, fg_sst.d_omega1, fg_sst.d_mut, frame);
+                    std::swap(fg_sst.d_k, fg_sst.d_k1);
+                    std::swap(fg_sst.d_omega, fg_sst.d_omega1);
+                    turbulent_viscous_step_tiled_kernel<<<blocks, blk_conv, 0, stream>>>(
+                        fx, fy, 1.0/ov.fg_dx, cfg.is_neq, fg_tcfg, false, d_dt_fg, nullptr,
+                        d_mp_dev, ov.d_Tv_fg, fg_sst.d_mut, ov.d_U_fg, ov.d_U1_fg, frame);
+                    std::swap(ov.d_U_fg, ov.d_U1_fg);
+                }
                 enqueue_source(1.0, ov.fg_size(), false, d_dt_fg, nullptr,
                                ov.d_fg_iblank, d_fg_act_idx, d_fg_stiff_idx, d_fg_stiff_trem,
-                               ov.d_U_fg, ov.d_Tv_fg);
+                               ov.d_U_fg, ov.d_Tv_fg, d_fg_taum, true);
             }
             overset_interp_fg_to_bg_kernel<<<cfl_blocks, 256, 0, stream>>>(
-                ov.geometry(), ov.d_bg_iblank, ov.d_U_fg, ov.d_Tv_fg, d_U, d_Tv, false);
+                ov.geometry(), ov.d_bg_iblank, ov.d_U_fg, ov.d_Tv_fg, d_U, d_Tv, false,
+                fg_sst.d_k, fg_sst.d_omega, sst.d_k, sst.d_omega);
         }
 
         enqueue_source(1.0, n, cfg.use_lts, d_dt, d_dt_cell,
@@ -1072,10 +1068,13 @@ int main(int argc, char** argv) try {
 
     // Preserve the legacy initial half-step (zero for cold H2/air).
     // Custom mixtures can react immediately. Match the CPU's one source update per step.
-    if constexpr (ODW_USE_REDUCED_H2_SOLVER)
+    if constexpr (ODW_USE_REDUCED_H2_SOLVER) {
+        update_cfl(eval_mesh_vy(cfg, 0.));
+        clip_step();
         enqueue_source(0.5, n, cfg.use_lts, d_dt, d_dt_cell,
                        cfg.use_overset ? ov.d_bg_iblank : nullptr,
                        d_active_idx, d_stiff_idx, d_stiff_trem, d_U, d_Tv);
+    }
     CK(cudaStreamSynchronize(stream));
 
     // 捕获偶数步，使流场和湍流数组交换后回到原来的指针顺序。
@@ -1086,60 +1085,61 @@ int main(int argc, char** argv) try {
         double wy_const = moving ? cfg.move_vy : 0.0;
         CK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
         for (int s10 = 0; s10 < 10; ++s10) {
-            enqueue_one_step(s10, wy_const, static_cast<float>(wy_const));
+            enqueue_one_step(static_cast<float>(wy_const));
         }
         CK(cudaStreamEndCapture(stream, &step10_graph));
         CK(cudaGraphInstantiate(&step10_exec, step10_graph, nullptr, nullptr, 0));
     }
 
-    double h_time = 0.0, y_wall = 0.0, next_snap = cfg.snap_interval;
+    double h_time = 0.0, y_wall = 0.0, next_snap = cfg.snap_interval > 0 ? cfg.snap_interval : cfg.t_end;
     double h_stats3[3]{}, h_probe[2 * output::probe_width]{};
     int h_act = 0, h_stiff = 0, step = 0, snap_id = 0;
-    if (clip_end) CK(cudaMemcpy(h_stats3, d_stats3, 3 * sizeof(double), cudaMemcpyDeviceToHost));
     auto wall0 = std::chrono::steady_clock::now();
 
     auto should_continue = [&]() {
-        if (cfg.max_steps > 0) return step < cfg.max_steps;
-        return h_time < cfg.t_end;
+        return h_time < cfg.t_end && (!cfg.max_steps || step < cfg.max_steps);
     };
 
-    // 按批次推进，正的 max_steps 优先于终止时间，末批按剩余步数缩短。
+    // The CFL step is constant for ten updates. Read the new reduction before
+    // replay, so an increase in dt cannot leave extra steps in the graph.
     while (should_continue()) {
-        // Complete a short final interval outside graph replay. Once the
-        // ping-pong buffers change parity, do not resume the captured graph.
-        if (clip_end && cfg.t_end - h_time <= 1.25 * sync_batch * h_stats3[0]) sync_batch = 1;
-        int batch = sync_batch;
-        if (cfg.max_steps > 0) batch = std::min(batch, cfg.max_steps - step);
         double wy_now = moving ? eval_mesh_vy(cfg, h_time) : 0.0;
-        float wy_f = static_cast<float>(wy_now);
-
-        // 整十步可回放计算图，其余批次直接提交各步核函数。
-        if (use_graph && batch >= 10 && (batch % 10 == 0)) {
-            int n_graphs = batch / 10;
-            for (int g = 0; g < n_graphs; ++g) {
-                CK(cudaGraphLaunch(step10_exec, stream));
-            }
-            step += batch;
-        } else {
-            for (int b = 0; b < batch; ++b) {
-                enqueue_one_step(step, wy_now, wy_f);
-                ++step;
-            }
+        update_cfl(wy_now);
+        CK(cudaMemcpyAsync(h_stats3, d_stats3, sizeof(h_stats3), cudaMemcpyDeviceToHost, stream));
+        CK(cudaStreamSynchronize(stream));
+        double dt = h_stats3[0];
+        if (!(std::isfinite(dt) && h_time + dt > h_time))
+            throw std::runtime_error("Invalid CFL time step");
+        // Count only the steps that fit. Match the stream's sequence of
+        // double additions, including the shortened last step. A partial
+        // graph would change ping-pong parity, so submit its tail directly.
+        const double prev_time = h_time;
+        const int limit = cfg.max_steps ? std::min(10, cfg.max_steps - step) : 10;
+        int batch = 0;
+        double last_dt = dt;
+        while (batch < limit && h_time < cfg.t_end) {
+            last_dt = std::min(dt, cfg.t_end - h_time);
+            h_time += last_dt;
+            ++batch;
         }
+        if (use_graph && batch == 10)
+            CK(cudaGraphLaunch(step10_exec, stream));
+        else
+            for (int b = 0; b < batch; ++b)
+                enqueue_one_step(static_cast<float>(wy_now));
+        step += batch;
+        y_wall += wy_now * (h_time - prev_time);
+        if (should_continue() && step % sync_batch && h_time < next_snap) continue;
 
-        double prev_time = h_time;
         if (!use_curv) {
             probe_row_kernel<<<1, 1, 0, stream>>>(nx, ny, row1, 0.5 * inv_dx, cfg.is_neq, d_U, d_Tv, d_probe);
             probe_row_kernel<<<1, 1, 0, stream>>>(nx, ny, row2, 0.5 * inv_dx, cfg.is_neq, d_U, d_Tv, d_probe + output::probe_width);
             CK(cudaMemcpyAsync(h_probe, d_probe, 2 * output::probe_width * sizeof(double), cudaMemcpyDeviceToHost, stream));
         }
-        CK(cudaMemcpyAsync(&h_time,  d_time,       sizeof(double),     cudaMemcpyDeviceToHost, stream));
-        CK(cudaMemcpyAsync(h_stats3, d_stats3,     3 * sizeof(double), cudaMemcpyDeviceToHost, stream));
+        CK(cudaMemcpyAsync(&h_time, d_time, sizeof(double), cudaMemcpyDeviceToHost, stream));
         CK(cudaMemcpyAsync(&h_act,   d_active_cnt, sizeof(int),        cudaMemcpyDeviceToHost, stream));
         CK(cudaMemcpyAsync(&h_stiff, d_stiff_cnt,  sizeof(int),        cudaMemcpyDeviceToHost, stream));
         CK(cudaStreamSynchronize(stream));
-        y_wall += wy_now * (h_time - prev_time);
-
         if (!use_curv) {
             fprobe << std::setprecision(8) << h_time * 1e6;
             for (double v : h_probe) fprobe << ',' << v;
@@ -1148,8 +1148,8 @@ int main(int argc, char** argv) try {
 
         double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
         double ms_step = elapsed * 1e3 / step;
-        std::cout << "step=" << step << " t=" << std::fixed << std::setprecision(3) << h_time * 1e6
-                  << " us dt_min=" << h_stats3[0] * 1e9 << " ns active=" << (100.0 * h_act / n)
+        std::cout << "step=" << step << " t=" << std::defaultfloat << std::setprecision(12) << h_time * 1e6
+                  << " us dt_min=" << std::fixed << std::setprecision(3) << last_dt * 1e9 << " ns active=" << (100.0 * h_act / n)
                   << "% stiff=" << (100.0 * h_stiff / n) << "% maxT=" << std::setprecision(1) << h_stats3[1]
                   << " K max(T-Tv)=" << h_stats3[2] << " K"
                   << (moving ? (" y_wall=" + std::to_string(y_wall * 1e6) + "um") : "")
@@ -1160,32 +1160,38 @@ int main(int argc, char** argv) try {
         if (h_time >= next_snap || done) {
             if (cfg.use_overset) {
                 overset_interp_fg_to_bg_kernel<<<cfl_blocks, 256, 0, stream>>>(
-                    ov.geometry(), ov.d_bg_iblank, ov.d_U_fg, ov.d_Tv_fg, d_U, d_Tv, true);
+                    ov.geometry(), ov.d_bg_iblank, ov.d_U_fg, ov.d_Tv_fg, d_U, d_Tv, true,
+                    fg_sst.d_k, fg_sst.d_omega, sst.d_k, sst.d_omega);
                 CK(cudaStreamSynchronize(stream));
             }
             const auto prefix = cfg.out_prefix + (cfg.is_neq ? "_neq" : "_eq");
             const auto suffix = "_snap" + std::to_string(++snap_id);
             output::Tecplot dat(cfg.tecplot, prefix + suffix, h_time);
-            output::OversetDiagnostics mapped{nx, ny, cfg.dx, {}};
             auto download = [](auto* dev, size_t count) {
                 std::vector<std::remove_pointer_t<decltype(dev)>> host(dev ? count : 0);
                 if (dev) CK(cudaMemcpy(host.data(), dev, count * sizeof(*dev), cudaMemcpyDeviceToHost));
                 return host;
             };
-            {
+            auto write_zone = [&](bool fg, const CurvilinearGridHost& grid) {
                 const bool turbulence = cfg.full_out && turb_mode == 2;
-                auto k = download(turbulence ? sst.d_k : nullptr, n);
-                auto w = download(turbulence ? sst.d_omega : nullptr, n);
-                auto mut = download(turbulence ? sst.d_mut : nullptr, n);
-                auto tau = download(cfg.full_out ? d_taum : nullptr, n);
+                const SSTDevice& model = fg ? fg_sst : sst;
+                const size_t count = fg ? ov.fg_size() : n;
+                auto k = download(turbulence ? model.d_k : nullptr, count);
+                auto w = download(turbulence ? model.d_omega : nullptr, count);
+                auto mut = download(turbulence ? model.d_mut : nullptr, count);
+                auto tau = download(cfg.full_out ? (fg ? d_fg_taum : d_taum) : nullptr, count);
                 auto diagnostics = [&](size_t i) -> output::Turbulence {
                     if (!turbulence) return {};
                     return {k[i], w[i], mut[i]};
                 };
-                output::zone2d(dat, prefix + suffix, false, cfg, mp, nx, ny, curv_host, y_wall,
-                               download(d_U, n * NVAR), download(d_pmax, n), download(ov.d_bg_iblank, n),
-                               mapped, diagnostics, tau.empty() ? nullptr : tau.data(), pcfg.kappa_min);
-            }
+                output::zone2d(dat, prefix + (fg ? "_fg" : "") + suffix, fg, cfg, mp,
+                               fg ? grid.nx : nx, fg ? grid.ny : ny, grid, y_wall,
+                               download(fg ? ov.d_U_fg : d_U, count * NVAR),
+                               download(fg ? ov.d_pmax_fg : d_pmax, count),
+                               download(fg ? ov.d_fg_iblank : ov.d_bg_iblank, count),
+                               diagnostics, tau.empty() ? nullptr : tau.data(), pcfg.kappa_min);
+            };
+            write_zone(false, curv_host);
             if (cfg.use_overset) {
                 CurvilinearGridHost grid;
                 grid.nx = ov.fg_nx;
@@ -1199,14 +1205,11 @@ int main(int argc, char** argv) try {
                     }
                 if (!curvilinear_detail::compute_metrics(grid, "overset"))
                     throw std::runtime_error("Invalid foreground grid");
-                size_t nf = ov.fg_size();
-                output::zone2d(dat, prefix + "_fg" + suffix, true, cfg, mp, grid.nx, grid.ny, grid,
-                               y_wall, download(ov.d_U_fg, nf * NVAR), download(ov.d_pmax_fg, nf),
-                               download(ov.d_fg_iblank, nf), mapped);
+                write_zone(true, grid);
             }
             dat.close();
             if (cfg.tecplot) std::cout << "  -> Wrote " << prefix + suffix << ".dat\n";
-            next_snap += cfg.snap_interval;
+            if (cfg.snap_interval > 0) next_snap = (std::floor(h_time / cfg.snap_interval) + 1) * cfg.snap_interval;
         }
     }
 
@@ -1216,6 +1219,7 @@ int main(int argc, char** argv) try {
     curv_dev.free_dev();
     sst.free_dev();
     if (cfg.use_overset) {
+        cudaFree(d_fg_taum);
         cudaFree(d_fg_act_idx); cudaFree(d_fg_stiff_idx); cudaFree(d_fg_stiff_trem);
     }
     cudaFree(d_csv);

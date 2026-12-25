@@ -166,15 +166,23 @@ ODW_HD void gradients(int c, Grid g, const Primitive* q, const Primitive& inlet,
             double delta = dot(grad.raw[j], dx);
             if (delta != 0.) {
                 double bound = delta > 0 ? hi[j] : lo[j];
-                // A trace species can differ by orders of magnitude across
-                // neighbours. Bound outgoing enrichment by the local amount
-                // so one skew face cannot exhaust the donor's inventory.
-                if (j >= Y0 && delta > 0)
+                // Limit enrichment of all positive advected scalars, including
+                // vibrational energy behind a cold/hot interface.
+                if (j >= Ev && delta > 0)
                     bound = fmin(bound, 2. * a.q[j]);
                 grad.phi[j] = fmin(grad.phi[j], (bound - a.q[j]) / delta);
             }
         }
     }
+}
+
+// Dividing by a sum below one can undo the donor limit (Y_face <= 2 Y_cell).
+// Instead distribute the deficit in proportion to each species' unused
+// allowance, (2 Y_cell - Y_face). The allowances sum to 2 - sum.
+template<class Real>
+ODW_HD Real bounded_fraction(Real face, Real cell, Real sum) {
+    if (sum >= Real(1)) return face / sum;
+    return face + (Real(1) - sum) / (Real(2) - sum) * (Real(2) * cell - face);
 }
 
 // 从单元中心外推到面心，对组分质量分数进行约束。
@@ -195,7 +203,7 @@ ODW_HD Primitive reconstruct(int c, Vec x, Grid g, const Primitive* q, const Gra
     if (!(sum > 0))
         return q[c];
     for (int s = 0; s < NS; ++s)
-        a.q[Y0 + s] /= sum;
+        a.q[Y0 + s] = bounded_fraction(a.q[Y0 + s], q[c].q[Y0 + s], sum);
     return a;
 }
 

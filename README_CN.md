@@ -80,7 +80,7 @@ mkdir -p "$out/foam/constant" &&
 ```
 
 - 只有第 8 组的建网步骤依赖上级仓库。已有 OpenFOAM 网格时，直接把 `--polymesh` 指向含 `points`、`faces`、`owner`、`neighbour` 和 `boundary` 的目录。导入坐标按米读取。
-- 长度用 m，时间用 s。`--max_steps` 为正时，二维只按步数停止，三维在步数或 `--tend` 先到时停止。按时间运行可省略步数，指定 `--tend 5e-6 --snap 1e-6`。二维 GPU 在批次结束时检查输出时刻。
+- 长度用 m，时间用 s。`--max_steps` 为正时，二维和三维均在步数或 `--tend` 先到时停止。按时间运行可省略步数，指定 `--tend 5e-6 --snap 1e-6`。二维 GPU 在批次结束时检查输出时刻。
 - 二维 `--grid 文件.xyz` 读取单块 Plot3D 曲线网格。二维 Overset 和独立 Fick 扩散只支持笛卡尔背景。
 - `--out` 指定文件名前缀，父目录需已存在。默认写完整 VTK，`--full_out 0` 只写基本场。Overset 的前景 VTK 文件名含 `_fg`，Tecplot 将两套网格写入同一份 `.dat`。
 - 来流表格式和输出字段见 [INFLOW_OUTPUT.md](INFLOW_OUTPUT.md)，三维网格与边界约定见 [ODW3D.md](ODW3D.md)。

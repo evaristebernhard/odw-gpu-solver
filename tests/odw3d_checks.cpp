@@ -228,7 +228,25 @@ static void physics() {
     for (int j = IDX3_RHOU; j <= IDX3_RHOE; ++j)
         assert(state.u[j] == old.u[j]);
 }
+static void donor_limit() {
+    Cell cell{};
+    Grid grid{};
+    grid.cell = &cell;
+    Primitive q{};
+    q.q[Rho] = q.q[P] = 1.;
+    q.q[Y0] = 0.01;
+    q.q[Y0 + 1] = 0.99;
+    Grad grad{};
+    grad.phi[Y0] = grad.phi[Y0 + 1] = 1.;
+    grad.raw[Y0].x = 0.01;
+    grad.raw[Y0 + 1].x = -0.2;
+    auto face = reconstruct(0, {1., 0., 0.}, grid, &q, &grad, true);
+    close_enough(face.q[Y0], 0.02);
+    close_enough(face.q[Y0] + face.q[Y0 + 1], 1.);
+}
+
 int main() {
+    donor_limit();
     profiles();
     geometry();
     overset();

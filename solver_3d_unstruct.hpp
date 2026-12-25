@@ -82,10 +82,6 @@ inline Options parse(int argc, char** argv) {
         else if (key == "--Lz")
             o.Lz = number();
         // 快照间隔和终止时间均用秒，sync_batch 仅控制 GPU 回读频率。
-        else if (key == "--cfl")
-            s.cfl = number();
-        else if (key == "--tend")
-            s.t_end = number();
         else if (key == "--snap")
             s.snap_interval = number();
 #ifdef __CUDACC__
@@ -104,8 +100,6 @@ inline Options parse(int argc, char** argv) {
         else if (key == "--move_vy")
             s.move_vy = number();
         // 三维支持单温或双温、两种重构阶数，以及层流或 SST。
-        else if (key == "--mode" && (value == "neq" || value == "eq"))
-            s.is_neq = value == "neq";
         else if (key == "--order")
             o.order = integer();
         else if (key == "--turb")

@@ -73,6 +73,15 @@ OMP_NUM_THREADS=4 ./odw2d_cpu --dx 32e-6 --mode neq --turb 2 --noslip 1 --pasr 1
 OMP_NUM_THREADS=4 ./odw3d_cpu --msh tests/odw3d_mixed.msh --tend 1e-8 --out "$out/odw3d_gmsh"
 ```
 
+All four programs stop at `--tend` or a positive `--max_steps`, whichever
+comes first. In 2D, `--turb 0 --noslip 1` enables molecular viscous stresses
+and heat conduction with an adiabatic wall. For 2D overset runs,
+`--turb 2 --pasr 1` advances SST and uses local mixing times on both grids.
+
+After building all four programs, run `python3 tests/v01_bug_regression.py`
+with NumPy and VTK installed. The suite includes full 192 × 96 × 2 CPU and
+GPU runs in both modes. It checks `make clean` in a temporary directory.
+
 ## Reference Benchmark
 
 Default baseline case parameters follow the supersonic stoichiometric H₂/air oblique detonation wave benchmark (Ma = 7, T₁ = 300 K, p₁ = 101325 Pa, wedge angle θ = 33°):

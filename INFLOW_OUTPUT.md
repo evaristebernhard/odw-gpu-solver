@@ -51,7 +51,7 @@ t_s,p_Pa,T_K,Mach,phi
 
 The 2D solver samples at step start and shares the boundary state between RK
 stages. The GPU updates the compact face buffer from device time inside the
-graph and polls at most every 20 steps for unsteady inflow. The 3D solver
+graph and checks the CFL step before each ten-step replay. The 3D solver
 samples at both RK stage times, including retries. Static profiles are cached.
 Uniform runs use the original constant inlet state.
 
@@ -72,9 +72,9 @@ The default `--full_out 1` writes the following fields.
 - `k omega mu_t pasr_kappa`. Disabled closures yield zeros. SST viscosity
   comes from the transport update. PaSR uses the snapshot chemistry time
   and the mixing time from the solver, with a factor of one for cold cells.
-  The 2D foreground has no independent turbulence equations. Its four
-  diagnostics are bilinear samples of the background for visualization.
-  The 3D foreground uses its own transported fields.
+  Both foreground grids advance their own SST fields and exchange k and
+  omega at the fringe. With SST and PaSR enabled, foreground chemistry
+  uses the local mixing time at each substep.
 - `iblank` on both overset grids.
 
 Use `--full_out 0` for the compact set `T Tv p p_max_smokefoil Y_H2O Y_OH`,
