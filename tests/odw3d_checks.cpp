@@ -166,14 +166,14 @@ static void physics() {
     double inlet[NVAR];
     compute_inflow_conserved(mp, s, inlet);
     State state{};
-    std::copy_n(inlet, 11, state.u);
-    state.u[11] = 0.75 * inlet[10];
-    state.u[10] = 0.5 * inlet[10];
+    std::copy_n(inlet, IDX_RHOE, state.u);
+    state.u[IDX3_RHOW] = 0.75 * inlet[IDX_RHOV];
+    state.u[IDX3_RHOV] = 0.5 * inlet[IDX_RHOV];
     double rho = std::accumulate(inlet, inlet + NS, 0.);
-    state.u[12] =
-        inlet[11] +
-        (state.u[11] * state.u[11] + state.u[10] * state.u[10] - inlet[10] * inlet[10]) / (2 * rho);
-    state.u[13] = inlet[12];
+    state.u[IDX3_RHOE] =
+        inlet[IDX_RHOE] +
+        (state.u[IDX3_RHOW] * state.u[IDX3_RHOW] + state.u[IDX3_RHOV] * state.u[IDX3_RHOV] - inlet[IDX_RHOV] * inlet[IDX_RHOV]) / (2 * rho);
+    state.u[IDX3_RHOEV] = inlet[IDX_RHOEV];
     double tv = s.T1, a;
     auto q = decode(mp, state, {}, true, tv, a);
     close_enough(q.q[Temp], s.T1);
@@ -185,9 +185,9 @@ static void physics() {
     close_enough(mass, rho * rel);
     for (int j = 0; j < NVAR3D; ++j) {
         double f = state.u[j] * rel;
-        if (j >= 9 && j <= 11)
-            f += s.p1 * n.axis(j - 9);
-        if (j == 12)
+        if (j >= IDX3_RHOU && j <= IDX3_RHOW)
+            f += s.p1 * n.axis(j - IDX3_RHOU);
+        if (j == IDX3_RHOE)
             f += s.p1 * dot(q.velocity(), n);
         close_enough(flux.u[j], f);
     }
@@ -224,8 +224,8 @@ static void physics() {
     assert(!bad);
     for (int j = 0; j < NS; ++j)
         assert(state.u[j] == u[j]);
-    assert(state.u[13] == u[12]);
-    for (int j = 9; j <= 12; ++j)
+    assert(state.u[IDX3_RHOEV] == u[IDX_RHOEV]);
+    for (int j = IDX3_RHOU; j <= IDX3_RHOE; ++j)
         assert(state.u[j] == old.u[j]);
 }
 int main() {

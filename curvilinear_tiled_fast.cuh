@@ -1,6 +1,6 @@
 // 二维曲线网格的分块 CUDA 推进，包含对流、SST 和黏性输运。
 // 从网格几何数组读取面矢量、面积、壁距和最小尺度。
-// 每块计算 16×16 个单元，按重构或求梯度所需的层数装入邻居。
+// 每块计算的单元数由机理规模确定，按重构或求梯度所需的层数装入邻居。
 // 对流按面法向求 ALE 通量，黏性项在物理坐标中求梯度。
 // 流场和湍流量分别写回对应时间层，缓冲区由主程序切换。
 #pragma once
@@ -9,8 +9,8 @@
 
 namespace odw2d {
 
-constexpr int CTBX = 16;
-constexpr int CTBY = 16;
+constexpr int CTBX = TILE_SIZE;
+constexpr int CTBY = TILE_SIZE;
 
 #ifdef __CUDACC__
 namespace curv_tile {
@@ -41,8 +41,7 @@ __global__ __launch_bounds__(CTBX* CTBY) void convective_rk2_curvilinear_tiled_k
     const std::size_t n = std::size_t(nx) * ny, id = std::size_t(j) * nx + i;
     const double* src = STAGE == 1 ? U : U1;
 
-    // Stage the original FP64 values alongside sU. Keeping all 13 doubles
-    // live across HLLC spills registers on sm_120. The two tiles total 47,424 B.
+    // Stage FP64 values alongside sU to avoid register spills across HLLC.
     // 末块不足整块时，块内越界行与外侧邻层使用相同的顶部条件。
     const int row = top_row(j, ny, top_outflow);
     const std::size_t src_id = std::size_t(row) * nx + i;
@@ -57,9 +56,9 @@ __global__ __launch_bounds__(CTBX* CTBY) void convective_rk2_curvilinear_tiled_k
     }
     // 只补齐沿 i、j 两个方向的邻层，轴向重构不访问对角单元。
     // Two rows/columns on each side. No diagonal stencil touches the corners.
-    if (tid < 128) {
-        const int line = tid / 16, pos = tid % 16;
-        const int edge = (line & 1) + ((line & 2) ? 18 : 0);
+    for (int h = tid; h < 8 * CTBX; h += threads) {
+        const int line = h / CTBX, pos = h % CTBX;
+        const int edge = (line & 1) + ((line & 2) ? inner : 0);
         const int x = line < 4 ? pos + 2 : edge, y = line < 4 ? edge : pos + 2;
         const int gi = x0 + x - 2, gj = top_row(y0 + y - 2, ny, top_outflow);
         if (gi < nx && gj >= 0) {
@@ -89,10 +88,10 @@ __global__ __launch_bounds__(CTBX* CTBY) void convective_rk2_curvilinear_tiled_k
                 if (k < NS) rho += fmaxf(q, 0.0f);
             }
             const float wn = wy_mesh * ay;
-            const float jump = 2.0f * (rho*wn - (ax*sU[9][2][x] + ay*sU[10][2][x]));
-            sU[9][1][x] += jump * ax;
-            sU[10][1][x] += jump * ay;
-            sU[11][1][x] += jump * wn;
+            const float jump = 2.0f * (rho*wn - (ax*sU[IDX_RHOU][2][x] + ay*sU[IDX_RHOV][2][x]));
+            sU[IDX_RHOU][1][x] += jump * ax;
+            sU[IDX_RHOV][1][x] += jump * ay;
+            sU[IDX_RHOE][1][x] += jump * wn;
         }
         __syncthreads();
     }
@@ -122,23 +121,23 @@ __global__ __launch_bounds__(CTBX* CTBY) void convective_rk2_curvilinear_tiled_k
             R[k] = wall ? r : r - 0.5f * minmod(r-l, p-r);
             if (k < NS) { rl += L[k]; rr += R[k]; }
         }
-        const bool resetL = !(rl > 1e-10f && L[11] > 0.0f);
-        const bool resetR = !(rr > 1e-10f && R[11] > 0.0f);
+        const bool resetL = !(rl > 1e-10f && L[IDX_RHOE] > 0.0f);
+        const bool resetR = !(rr > 1e-10f && R[IDX_RHOE] > 0.0f);
         #pragma unroll
         for (int k = 0; k < NVAR; ++k) {
             if (resetL) L[k] = sU[k][y-dj][x-di];
             if (resetR) R[k] = sU[k][y][xr];
         }
         hllc_flux_2d_f32(*d_mp_ptr, L, R, ax, ay, is_neq, F, wn);
-        if (!is_neq) F[12] = 0.0f;
+        if (!is_neq) F[IDX_RHOEV] = 0.0f;
         // 壁面去掉穿透通量，保留压力及其对移动壁所做的功。
         if (wall) {
-            const float pressure = F[9]*ax + F[10]*ay;
+            const float pressure = F[IDX_RHOU]*ax + F[IDX_RHOV]*ay;
             #pragma unroll
             for (int k = 0; k < NVAR; ++k) F[k] = 0.0f;
-            F[9] = pressure*ax;
-            F[10] = pressure*ay;
-            F[11] = pressure*wn;
+            F[IDX_RHOU] = pressure*ax;
+            F[IDX_RHOV] = pressure*ay;
+            F[IDX_RHOE] = pressure*wn;
         }
         const double dl = up ? len : -len;
         #pragma unroll
@@ -244,7 +243,7 @@ __global__ __launch_bounds__(CTBX * CTBY) void sst_step_curvilinear_tiled_kernel
             }
         }
         rho = fmaxf(rho, 1e-12f);
-        const float inv = 1.0f/rho, u = float(U[9*n+id])*inv, v = float(U[10*n+id])*inv;
+        const float inv = 1.0f/rho, u = float(U[IDX_RHOU*n+id])*inv, v = float(U[IDX_RHOV*n+id])*inv;
         q.rho[p] = rho;
         q.u[p] = u;
         q.v[p] = v;
@@ -252,8 +251,8 @@ __global__ __launch_bounds__(CTBX * CTBY) void sst_step_curvilinear_tiled_kernel
         sw[p] = float(w_in_arr[id]);
         if (!core) continue;
         cv = fmaxf(cv, 1e-20f);
-        const float e = float(U[11*n+id]) - 0.5f*rho*(u*u+v*v) - hf;
-        const float ev = is_neq ? fmaxf(float(U[12*n+id]), 0.0f) : 0.0f;
+        const float e = float(U[IDX_RHOE*n+id]) - 0.5f*rho*(u*u+v*v) - hf;
+        const float ev = is_neq ? fmaxf(float(U[IDX_RHOEV*n+id]), 0.0f) : 0.0f;
         float T = fminf(30000.0f, fmaxf(100.0f, (e-ev)/cv)), ct = cv;
         if (!is_neq) {
             #pragma unroll 1
@@ -285,15 +284,15 @@ __global__ __launch_bounds__(CTBX * CTBY) void sst_step_curvilinear_tiled_kernel
     }
     __syncthreads();
 
-    // Retain the owner's source terms in registers. The first 68 threads
-    // additionally cover the 18x18 perimeter, always using the old time level.
+    // Cover the perimeter before the owner so its source terms stay in registers.
     const int center = (ty+1)*inner + tx+1;
     SSTLocal local{};
     float dt = 0.0f, ywall = 0.0f, mut = 0.0f;
     #pragma unroll 1
-    for (int pass = tid < cells-threads ? 1 : 0; pass >= 0; --pass) {
-        const int edge = tid < 2*inner ? (tid < inner ? tid : cells-2*inner+tid)
-                                      : (1+(tid-2*inner)/2)*inner + (tid&1)*(inner-1);
+    for (int pass = (cells-1-tid)/threads; pass >= 0; --pass) {
+        const int t = tid + (pass-1)*threads;
+        const int edge = t < 2*inner ? (t < inner ? t : cells-2*inner+t)
+                                    : (1+(t-2*inner)/2)*inner + (t&1)*(inner-1);
         const int c = pass ? edge : center, p = padded(c);
         const int i = x0+c%inner-1, j = y0+c/inner-1;
         if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
@@ -487,16 +486,16 @@ __global__ __launch_bounds__(CTBX * CTBY) void turbulent_viscous_curvilinear_til
             }
         }
         const float inv = 1.0f/fmaxf(rho, 1e-30f);
-        const float u = float(U_in[9*n+id])*inv, v = float(U_in[10*n+id])*inv;
+        const float u = float(U_in[IDX_RHOU*n+id])*inv, v = float(U_in[IDX_RHOV*n+id])*inv;
         q.rho[p] = rho;
         q.u[p] = u;
         q.v[p] = v;
         if (!core) continue;
         #pragma unroll
         for (int k = 0; k < NS; ++k) s.Y[k][c] *= inv;
-        if (is_neq) ev = float(U_in[12*n+id]);
+        if (is_neq) ev = float(U_in[IDX_RHOEV*n+id]);
         cv = fmaxf(cv*inv, 1e-12f);
-        const float e = (float(U_in[11*n+id])-hf-ev)*inv - 0.5f*(u*u+v*v);
+        const float e = (float(U_in[IDX_RHOE*n+id])-hf-ev)*inv - 0.5f*(u*u+v*v);
         const float T = fminf(12000.0f, fmaxf(150.0f, e/cv));
         s.T[c] = T;
         s.cv[c] = cv;
@@ -626,10 +625,10 @@ __global__ __launch_bounds__(CTBX * CTBY) void turbulent_viscous_curvilinear_til
     const double scale = sum > 0.0 ? rho/sum : 1.0;
     #pragma unroll
     for (int k = 0; k < NS; ++k) U_out[k*n+id] = ds[k]*scale;
-    U_out[9*n+id] = U_in[9*n+id] + inv_area*mx;
-    U_out[10*n+id] = U_in[10*n+id] + inv_area*my;
-    U_out[11*n+id] = U_in[11*n+id] + inv_area*(E+ev);
-    U_out[12*n+id] = is_neq ? fmax(0.0, U_in[12*n+id]+inv_area*ev) : U_in[12*n+id];
+    U_out[IDX_RHOU*n+id] = U_in[IDX_RHOU*n+id] + inv_area*mx;
+    U_out[IDX_RHOV*n+id] = U_in[IDX_RHOV*n+id] + inv_area*my;
+    U_out[IDX_RHOE*n+id] = U_in[IDX_RHOE*n+id] + inv_area*(E+ev);
+    U_out[IDX_RHOEV*n+id] = is_neq ? fmax(0.0, U_in[IDX_RHOEV*n+id]+inv_area*ev) : U_in[IDX_RHOEV*n+id];
 }
 
 #endif // __CUDACC__

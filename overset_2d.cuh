@@ -167,9 +167,8 @@ struct OversetDevice : OversetGeometry {
 namespace overset_detail {
 
 constexpr int hole = 0, field = 1, fringe = 2;
-constexpr int nitrogen = 8, momentum_x = 9, momentum_y = 10, energy = 11, vib_energy = 12;
+constexpr int momentum_x = IDX_RHOU, momentum_y = IDX_RHOV, energy = IDX_RHOE, vib_energy = IDX_RHOEV;
 constexpr double min_density = 1e-10;
-static_assert(NS == 9 && NVAR == 13, "Unexpected overset state layout");
 
 __device__ __forceinline__ std::size_t thread_index() {
     return static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -188,7 +187,7 @@ __device__ __forceinline__ void repair_state(double state[NVAR]) {
     }
     const double target = fmax(rho, min_density);
     if (positive == 0.0) {
-        state[nitrogen] = target;
+        state[NS - 1] = target;
     } else if (positive != target) {
         #pragma unroll 1
         for (int s = 0; s < NS; ++s) state[s] = (state[s] / positive) * target;

@@ -86,10 +86,10 @@ static inline void reflect(State& q, Face f, float wy) {
     float rho = 0;
     for (int s=0; s<NS; ++s) rho += std::max(q[s], 0.f);
     const float wn = wy*f.y;
-    const float jump = 2.f*(rho*wn - (f.x*q[9]+f.y*q[10]));
-    q[9] += jump*f.x;
-    q[10] += jump*f.y;
-    q[11] += jump*wn;
+    const float jump = 2.f*(rho*wn - (f.x*q[IDX_RHOU]+f.y*q[IDX_RHOV]));
+    q[IDX_RHOU] += jump*f.x;
+    q[IDX_RHOV] += jump*f.y;
+    q[IDX_RHOE] += jump*wn;
 }
 
 static inline float minmod(float a, float b) {
@@ -116,18 +116,18 @@ static inline void riemann(const MechParams& mp, bool neq, float wy, Face f,
         }
         float rl=0, rr=0;
         for (int s=0; s<NS; ++s) { rl+=L[s]; rr+=R[s]; }
-        if (!(rl>1e-10f && L[11]>0)) L=l;
-        if (!(rr>1e-10f && R[11]>0)) R=*r;
+        if (!(rl>1e-10f && L[IDX_RHOE]>0)) L=l;
+        if (!(rr>1e-10f && R[IDX_RHOE]>0)) R=*r;
     }
     const float wn = wy*f.y;
     hllc_flux_2d_f32(mp,L.data(),R.data(),f.x,f.y,neq,flux.data(),wn);
-    if (Curved && !neq) flux[12]=0;
+    if (Curved && !neq) flux[IDX_RHOEV]=0;
     if (Curved && wall) {
-        const float pressure = flux[9]*f.x + flux[10]*f.y;
+        const float pressure = flux[IDX_RHOU]*f.x + flux[IDX_RHOV]*f.y;
         flux.fill(0);
-        flux[9]=pressure*f.x;
-        flux[10]=pressure*f.y;
-        flux[11]=pressure*wn;
+        flux[IDX_RHOU]=pressure*f.x;
+        flux[IDX_RHOV]=pressure*f.y;
+        flux[IDX_RHOE]=pressure*wn;
     }
 }
 
@@ -247,10 +247,10 @@ static inline Gas<Real> gas_at(const MechParams& mp, const Plane& U, size_t n,
         for (int s=0; s<NS; ++s) fractions[s]*=inv;
     R*=inv;
     cv=std::max(cv*inv,Real(1));
-    const Real u=Real(U[9*n+p])*inv, v=Real(U[10*n+p])*inv;
-    const Real ev=std::max(Real(U[12*n+p])*inv,Real(0));
+    const Real u=Real(U[IDX_RHOU*n+p])*inv, v=Real(U[IDX_RHOV*n+p])*inv;
+    const Real ev=std::max(Real(U[IDX_RHOEV*n+p])*inv,Real(0));
     if (neq) {
-        const Real e=Real(U[11*n+p])*inv-Real(0.5)*(u*u+v*v);
+        const Real e=Real(U[IDX_RHOE*n+p])*inv-Real(0.5)*(u*u+v*v);
         const Real T=std::clamp((e-ev-hf*inv)/cv,Real(100),Real(30000));
         return {rho,u,v,T,std::sqrt((1+R/cv)*R*T),R,cv,ev};
     }
@@ -606,10 +606,10 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
             }
             const double scale=sum>1e-30 ? old/sum:1.;
             for (int s=0; s<NS; ++s) out[s*n+p]=ds[s]*scale;
-            out[9*n+p]=U[9*n+p]+fac*mx;
-            out[10*n+p]=U[10*n+p]+fac*my;
-            out[11*n+p]=U[11*n+p]+fac*(Curved ? E+ev:E);
-            out[12*n+p]=neq ? std::max(U[12*n+p]+fac*ev,0.):U[12*n+p];
+            out[IDX_RHOU*n+p]=U[IDX_RHOU*n+p]+fac*mx;
+            out[IDX_RHOV*n+p]=U[IDX_RHOV*n+p]+fac*my;
+            out[IDX_RHOE*n+p]=U[IDX_RHOE*n+p]+fac*(Curved ? E+ev:E);
+            out[IDX_RHOEV*n+p]=neq ? std::max(U[IDX_RHOEV*n+p]+fac*ev,0.):U[IDX_RHOEV*n+p];
         }
     }
 }
@@ -652,12 +652,12 @@ static void species_diffusion_cpu(
             }
             double scale = (rho_new > 1e-30) ? (rho_old / rho_new) : 1.0;
             for (int s = 0; s < NS; ++s) U_out[static_cast<std::size_t>(s) * n + idx] = Un[s] * scale;
-            U_out[9  * n + idx] = Uc[9];
-            U_out[10 * n + idx] = Uc[10];
-            U_out[11 * n + idx] = Uc[11] + fac * dE;
-            double ev_new = is_neq ? (Uc[12] + fac * dev) : Uc[12];
+            U_out[IDX_RHOU  * n + idx] = Uc[IDX_RHOU];
+            U_out[IDX_RHOV * n + idx] = Uc[IDX_RHOV];
+            U_out[IDX_RHOE * n + idx] = Uc[IDX_RHOE] + fac * dE;
+            double ev_new = is_neq ? (Uc[IDX_RHOEV] + fac * dev) : Uc[IDX_RHOEV];
             if (ev_new < 0.0) ev_new = 0.0;
-            U_out[12 * n + idx] = ev_new;
+            U_out[IDX_RHOEV * n + idx] = ev_new;
         }
     }
 }
@@ -706,10 +706,12 @@ struct Sources {
                     cv+=rs*mp.sp[s].cv_tr;
                     hf+=rs*mp.sp[s].hf0;
                 }
-                const double ru=U[9*n+p], rv=U[10*n+p];
+                const double ru=U[IDX_RHOU*n+p], rv=U[IDX_RHOV*n+p];
                 const double ke=0.5*(ru*ru+rv*rv)/std::max(rho,1e-12);
-                const double T_est=(U[11*n+p]-ke-hf-(neq ? U[12*n+p]:0.))/std::max(cv,1e-12);
-                if (T_est>450. || U[n+p]+U[3*n+p]+U[4*n+p]>1e-9) ids[used++]=p;
+                const double T_est=(U[IDX_RHOE*n+p]-ke-hf-(neq ? U[IDX_RHOEV*n+p]:0.))/std::max(cv,1e-12);
+                // The radical indices and cold-gas cutoff apply only to H2/air.
+                if (!ODW_USE_REDUCED_H2_SOLVER || T_est>450. || U[n+p]+U[3*n+p]+U[4*n+p]>1e-9)
+                    ids[used++]=p;
             }
             if (used) {
                 size_t pos;
@@ -741,7 +743,7 @@ struct Sources {
                 for (int s=0; s<NS; ++s) rho+=std::max(float(U[s*m.n+b]),0.f);
                 rho=std::max(rho,1e-10f);
                 struct Velocity { float rho,u,v; };
-                return Velocity{rho,float(U[9*m.n+b])/rho,float(U[10*m.n+b])/rho};
+                return Velocity{rho,float(U[IDX_RHOU*m.n+b])/rho,float(U[IDX_RHOV*m.n+b])/rho};
             };
             const Neighbors nb(p,p%m.nx,p/m.nx,m.nx,m.ny);
             const auto l=flow(nb.l), r=flow(nb.r), b=flow(nb.b), t=flow(nb.t);
@@ -771,7 +773,7 @@ struct Sources {
                 if (sub==0 && remaining>1e-18) ++stiff_count;
             }
             for (int s=0; s<NS; ++s) U[s*n+idx]=state[s];
-            if (neq) U[12*n+idx]=state[12];
+            if (neq) U[IDX_RHOEV*n+idx]=state[IDX_RHOEV];
         }
         stiff=stiff_count;
     }
@@ -804,6 +806,8 @@ static void probe(std::ostream& file, const Mesh& m, double y, const MechParams&
     for (int k=0; k<NVAR; ++k) state[k]=U[k*m.n+p];
     conserved_to_primitive(mp,state,neq,rho,Y,u,v,P,T,tv,a);
     file << ',' << (peak+0.5)*m.dx << ',' << P << ',' << T << ',' << T-tv;
+    if constexpr (!ODW_USE_REDUCED_H2_SOLVER)
+        for (double y : Y) file << ',' << y;
 }
 
 // 汇总温度、压力和非有限值计数，有异常时终止计算。
@@ -811,9 +815,10 @@ static void report(const MechParams& mp, bool neq, const Plane& U, const Plane& 
                    const SST& sst, const std::vector<float>& tau_m, const Sources& sources,
                    int step, double t, double dt, double wall, std::chrono::steady_clock::time_point begin) {
     const size_t n=Tv.size();
-    double maxT=0,maxDiff=0,maxWater=0;
+    constexpr int report_species = ODW_USE_REDUCED_H2_SOLVER ? 5 : 0;
+    double maxT=0,maxDiff=0,maxY=0;
     size_t bad=0;
-    #pragma omp parallel for reduction(max:maxT,maxDiff,maxWater) reduction(+:bad)
+    #pragma omp parallel for reduction(max:maxT,maxDiff,maxY) reduction(+:bad)
     for (size_t p=0; p<n; ++p) {
         double state[NVAR],rho,Y[NS],u,v,P,T=1000,tv=Tv[p],a;
         bool ok=std::isfinite(tv);
@@ -829,13 +834,14 @@ static void report(const MechParams& mp, bool neq, const Plane& U, const Plane& 
             || !std::isfinite(pmax[p]) || !std::isfinite(a)) ++bad;
         maxT=std::max(maxT,T);
         maxDiff=std::max(maxDiff,T-tv);
-        maxWater=std::max(maxWater,Y[5]);
+        maxY=std::max(maxY,Y[report_species]);
     }
     double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
     std::cout << "step=" << step << std::fixed << std::setprecision(3) << " t=" << t*1e6
               << " us dt=" << dt*1e9 << " ns active=" << 100.*sources.active/n
               << "% stiff=" << 100.*sources.stiff/n << "% maxT=" << maxT
-              << " K max(T-Tv)=" << maxDiff << " K maxY_H2O=" << std::setprecision(6) << maxWater
+              << " K max(T-Tv)=" << maxDiff << " K maxY_" << SPECIES_NAMES[report_species]
+              << "=" << std::setprecision(6) << maxY
               << " y_wall=" << wall*1e6 << "um nonfinite_cells=" << bad
               << " (" << ms/step << " ms/step)\n";
     if (bad || !std::isfinite(t) || !std::isfinite(wall)) throw std::runtime_error("Non-finite solution");
@@ -877,10 +883,10 @@ struct Overset {
             sum+=v;
         }
         rho=std::max(rho,1e-10);
-        if (sum==0) state[8*n+p]=rho;
+        if (sum==0) state[(NS-1)*n+p]=rho;
         else if (sum!=rho)
             for (int s=0; s<NS; ++s) state[s*n+p]*=rho/sum;
-        state[12*n+p]=std::max(state[12*n+p],0.);
+        state[IDX_RHOEV*n+p]=std::max(state[IDX_RHOEV*n+p],0.);
     }
 
     static void exchange(const std::vector<Stencil>& list, const Plane& src, const Plane& tv,
@@ -1083,7 +1089,7 @@ int main(int argc, char** argv) try {
     const size_t n=mesh.n;
     if (mesh.curved() && cfg.use_diffusion)
         std::cerr << "Separate Fick diffusion is Cartesian only, as in the GPU solver.\n";
-    const MechParams mp=build_default_wu_case1_mech();
+    const MechParams mp=cfg.mechanism();
     WuVtTableHost vt;
     vt.build(mp);
     double initial[NVAR];
@@ -1123,7 +1129,7 @@ int main(int argc, char** argv) try {
     if (!mesh.curved()) {
         probes.open(prefix+"_probes.csv");
         if (!probes) throw std::runtime_error("Cannot open probe output");
-        probes << "t_us,x1_m,p1_Pa,T1_K,dT1_K,x2_m,p2_Pa,T2_K,dT2_K\n";
+        output::probe_header(probes);
     }
     double t=0,y_wall=0,cfl_dt=0;
     double next_snap=cfg.snap_interval>0 ? cfg.snap_interval:std::numeric_limits<double>::infinity();
@@ -1142,8 +1148,6 @@ int main(int argc, char** argv) try {
         if (!(global>0 && std::isfinite(global) && t+global>t))
             throw std::runtime_error("Invalid CFL time step");
         const TimeStep dt{global,cfg.use_lts ? local.data():nullptr};
-        // The GPU's initial half-source step is identically zero for the
-        // uniform radical-free, 300 K inflow. Subsequent steps are merged.
         // 定常剖面只在首步采样，非定常剖面每步更新一次。
         if (profile.active() && (!step || profile.unsteady())) {
             for (size_t f = 0; f < faces.size(); ++f) {

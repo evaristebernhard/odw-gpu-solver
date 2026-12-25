@@ -221,11 +221,11 @@ ODW_HD Primitive face_inflow(const MechParams& mp, InflowValues q, bool neq, dou
     for (int s = 0; s < NS; ++s)
         rho += u[s];
     result.q[Rho] = rho;
-    result.q[U] = u[9] / rho;
-    result.q[V] = u[10] / rho;
+    result.q[U] = u[IDX_RHOU] / rho;
+    result.q[V] = u[IDX_RHOV] / rho;
     result.q[P] = q.p;
     result.q[Temp] = q.T;
-    result.q[Ev] = u[12] / rho;
+    result.q[Ev] = u[IDX_RHOEV] / rho;
     for (int s = 0; s < NS; ++s)
         result.q[Y0 + s] = u[s] / rho;
     result.q[K] = k_in;
@@ -279,9 +279,9 @@ ODW_HD bool valid(const State& a, const MechParams& mp, bool neq) {
     for (int j = 0; j < NVAR3D; ++j)
         if (!ODW_ISFINITE(a.u[j]))
             return false;
-    Vec m{a.u[9], a.u[10], a.u[11]};
-    return rho > 0 && (!neq || a.u[13] >= 0) &&
-           a.u[12] - hf - (neq ? a.u[13] : 0.) > 0.5 * dot(m, m) / rho;
+    Vec m{a.u[IDX3_RHOU], a.u[IDX3_RHOV], a.u[IDX3_RHOW]};
+    return rho > 0 && (!neq || a.u[IDX3_RHOEV] >= 0) &&
+           a.u[IDX3_RHOE] - hf - (neq ? a.u[IDX3_RHOEV] : 0.) > 0.5 * dot(m, m) / rho;
 }
 // 用单元号加一记录首个异常位置，零表示未发现异常。
 ODW_HD void mark_bad(int* bad, int i) {
@@ -366,14 +366,14 @@ template <Task task> ODW_HD void execute(const Step& d, int i) {
         if (f.bc >= Slip) {
             // Exact impermeability, including oblique normals. Retain the
             // Riemann wall pressure and its work against the moving wall.
-            double pw = dot({flux.u[9], flux.u[10], flux.u[11]}, f.n);
+            double pw = dot({flux.u[IDX3_RHOU], flux.u[IDX3_RHOV], flux.u[IDX3_RHOW]}, f.n);
             pw = fmax(pw, 0.);
             mass = 0.;
             flux = {};
-            flux.u[9] = pw * f.n.x;
-            flux.u[10] = pw * f.n.y;
-            flux.u[11] = pw * f.n.z;
-            flux.u[12] = pw * dot(d.mesh, f.n);
+            flux.u[IDX3_RHOU] = pw * f.n.x;
+            flux.u[IDX3_RHOV] = pw * f.n.y;
+            flux.u[IDX3_RHOW] = pw * f.n.z;
+            flux.u[IDX3_RHOE] = pw * dot(d.mesh, f.n);
         }
         Pair kw;
         viscous_flux(f, g, d.q, d.grad, d.tr, inlet, d.mesh, d.sst, mass, flux, kw);
@@ -453,7 +453,7 @@ template <Task task> ODW_HD void execute(const Step& d, int i) {
         }
         for (int s = 0; s < NS; ++s)
             state.u[s] = U2[s];
-        state.u[13] = U2[12];
+        state.u[IDX3_RHOEV] = U2[IDX_RHOEV];
         d.tv[c] = tv;
         if (!valid(state, *d.mp, d.neq) || !ODW_ISFINITE(tv))
             mark_bad(d.bad, c);
@@ -547,7 +547,7 @@ inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, 
                     advance_chem_single_substep<true>(mp, u, 1., s.is_neq, false, tv[i], tau, d.kmin);
             }
         }
-        for (int j = 0; j < 7; ++j) {
+        for (int j = 0; j < output::Density; ++j) {
             lo[j] = std::min(lo[j], r[j]);
             hi[j] = std::max(hi[j], r[j]);
         }
@@ -565,7 +565,7 @@ inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, 
     std::cout << std::setprecision(12) << "step=" << step << " t=" << time;
     if (s.vtk) std::cout << " file=" << stem << ".vtk";
     if (s.tecplot && !foreground) std::cout << " file=" << stem << ".dat";
-    for (int j = 0; j < 7; ++j)
+    for (int j = 0; j < output::Density; ++j)
         std::cout << " " << output::names[j] << "=[" << lo[j] << "," << hi[j] << "]";
     std::cout << " max(T-Tv)=" << delta << std::endl;
 }
@@ -700,7 +700,7 @@ inline int solve(const Options& o) {
               << " volume=" << std::accumulate(m.V.begin(), m.V.end(), 0.) << std::endl;
     Storage mem;
     Step d{};
-    MechParams mp = build_default_wu_case1_mech();
+    MechParams mp = s.mechanism();
     WuVtTableHost vt;
     vt.build(mp);
 #ifdef __CUDACC__
@@ -718,9 +718,9 @@ inline int solve(const Options& o) {
     double inlet2[NVAR];
     compute_inflow_conserved(mp, s, inlet2);
     State inlet{};
-    std::copy_n(inlet2, 11, inlet.u);
-    inlet.u[12] = inlet2[11];
-    inlet.u[13] = inlet2[12];
+    std::copy_n(inlet2, IDX_RHOE, inlet.u);
+    inlet.u[IDX3_RHOE] = inlet2[IDX_RHOE];
+    inlet.u[IDX3_RHOEV] = inlet2[IDX_RHOEV];
     double rho = std::accumulate(inlet.u, inlet.u + NS, 0.);
     Pair kw{rho * k_in, rho * omega_in};
     double tv = s.T1, a;

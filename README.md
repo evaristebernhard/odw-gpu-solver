@@ -39,6 +39,22 @@ make odw2d_cpu odw3d_cpu
 
 All four executables support `--help` / `-h`.
 
+## Custom gas mechanisms
+
+Choose either input format. Cantera `.yaml` and `.yml` require PyYAML. CHEMKIN uses the Python standard library. Omit `--therm` for an inline thermo section.
+
+```bash
+python3 tools/mech_gen.py gas.yaml -o gas.cuh --inflow "CH4:1,O2:2,N2:7.52"
+make all MECH=gas.cuh
+
+python3 tools/mech_gen.py gas.inp --therm therm.dat -o gas.cuh --inflow "NH3:1,H2:1,O2:1.25,N2:4.7"
+make all MECH=gas.cuh
+```
+
+The generator accepts NASA7 species and elementary, three-body, Lindemann and Troe reactions with up to three distinct species per side, excluding the collider. Unknown vibrational spectra use zero modes. The dense implicit solver needs memory proportional to the square of the species count.
+
+Use `--inflow-mass` for mass amounts. Without `--inflow`, the first species has mass fraction one. All four binaries accept `--inflow_Y` with comma-separated mass fractions in header order and `--T1` in kelvin. Custom composition stays fixed across profiles. Run `make all` without `MECH` to restore the built-in H₂/air mechanism and its equivalence-ratio controls.
+
 ## Quick Start
 
 ```bash

@@ -7,8 +7,8 @@
 // CUDA implementation included by solver_3d_unstruct.hpp after the shared state helpers.
 namespace odw3d {
 namespace gpu {
-__constant__ MechParams mech;
-__constant__ WuVtTableMeta vt_meta;
+ODW_MECH_STORAGE MechParams mech{};
+ODW_MECH_STORAGE WuVtTableMeta vt_meta;
 __constant__ double cold_energy[NS];
 // 上传机理、弛豫表索引和 380 K 时各组分的能量阈值。
 inline void set_constants(const MechParams& mp, const WuVtTableMeta& vt, bool neq) {
@@ -22,6 +22,9 @@ inline void set_constants(const MechParams& mp, const WuVtTableMeta& vt, bool ne
     checked(cudaMemcpyToSymbol(cold_energy, cutoff, sizeof(cutoff)));
 }
 
+// Store four flux components per vector, padding the final vector.
+constexpr int FLUX_SIZE = ((NVAR3D + 2 + 3) / 4) * 4;
+constexpr int GRAD_WIDTH = NQ % 3 == 0 ? 3 : 1;
 enum { VibT = NQ, Sound, Cp, Energy, Fields };
 // 面通量使用黏度和扩散系数，单元更新使用最后两项 SST 源项。
 struct Coeff {
@@ -98,7 +101,7 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
     d.q = mem.allocate<float>(size_t(d.stride) * gpu::Fields);
     d.grad = mem.allocate<float4>(size_t(d.stride) * NQ);
     d.tr = mem.allocate<gpu::Coeff>(n);
-    d.flux = mem.allocate<float4>(size_t(nf) * 4);
+    d.flux = mem.allocate<float4>(size_t(nf) * (gpu::FLUX_SIZE / 4));
     d.taum = mem.allocate<float>(n);
     d.remaining = mem.allocate<double>(n);
     d.stiff = mem.allocate<int>(n);
@@ -183,12 +186,12 @@ __global__ void gather_3d_kernel(Control* c, bool stage) {
         dst.kw[i] = d.base.kw[i];
         return;
     }
-    double sum[16]{};
+    double sum[FLUX_SIZE]{};
     const auto& g = d.g;
     for (int j = __ldg(g.off + i); j < __ldg(g.off + i + 1); ++j) {
         int f = __ldg(g.idx + j), sign = __ldg(g.sign + j);
 #pragma unroll
-        for (int k = 0; k < 16; k += 4) {
+        for (int k = 0; k < FLUX_SIZE; k += 4) {
             float4 a = __ldg(d.flux + (k / 4) * d.nf + f);
             sum[k] += sign * a.x;
             sum[k + 1] += sign * a.y;
@@ -206,8 +209,8 @@ __global__ void gather_3d_kernel(Control* c, bool stage) {
     }
     Pair kw = src.kw[i];
     if (d.sst) {
-        kw.k += dt * d.tr[i].sk - scale * sum[14];
-        kw.w += dt * d.tr[i].sw - scale * sum[15];
+        kw.k += dt * d.tr[i].sk - scale * sum[NVAR3D];
+        kw.w += dt * d.tr[i].sw - scale * sum[NVAR3D + 1];
         if (stage) {
             kw.k = 0.5 * (d.base.kw[i].k + kw.k);
             kw.w = 0.5 * (d.base.kw[i].w + kw.w);
@@ -234,9 +237,9 @@ __global__ void gather_3d_kernel(Control* c, bool stage) {
         rho += result.u[s];
         threshold += result.u[s] * cold_energy[s];
     }
-    Vec mom{result.u[9], result.u[10], result.u[11]};
-    double thermal = result.u[12] - 0.5 * odw3d::dot(mom, mom) / rho - (d.neq ? result.u[13] : 0.);
-    if (thermal < threshold)
+    Vec mom{result.u[IDX3_RHOU], result.u[IDX3_RHOV], result.u[IDX3_RHOW]};
+    double thermal = result.u[IDX3_RHOE] - 0.5 * odw3d::dot(mom, mom) / rho - (d.neq ? result.u[IDX3_RHOEV] : 0.);
+    if (ODW_USE_REDUCED_H2_SOLVER && thermal < threshold)
         return;
     d.taum[i] = d.sst && d.cmix > 0 ? mixing_time(kw.w / rho, d.cmix) : 0.f;
     d.hot[atomicAdd(&c->hot, 1)] = i;
@@ -271,7 +274,7 @@ __global__ void __launch_bounds__(128, 4) chemistry_3d_kernel(Control* c) {
 #pragma unroll
     for (int s = 0; s < NS; ++s)
         state.u[s] = d.next.u[cell].u[s] = u[s];
-    state.u[13] = d.next.u[cell].u[13] = u[12];
+    state.u[IDX3_RHOEV] = d.next.u[cell].u[IDX3_RHOEV] = u[IDX_RHOEV];
     d.tv[cell] = tv;
     if (!valid(state, mech, neq) || !isfinite(tv))
         mark_bad(&c->bad_chem, cell);
@@ -383,9 +386,9 @@ struct Runner {
                 compute_primitives_3d_kernel<false><<<cells, block, 0, stream>>>(device, stage);
             if (a.faces.count) {
                 if (profile.unsteady()) refresh(stage);
-                gradients_3d_kernel<true><<<dim3(cells, 6), block, 0, stream>>>(device, stage);
+                gradients_3d_kernel<true><<<dim3(cells, NQ / GRAD_WIDTH), block, 0, stream>>>(device, stage);
             } else
-                gradients_3d_kernel<false><<<dim3(cells, 6), block, 0, stream>>>(device, stage);
+                gradients_3d_kernel<false><<<dim3(cells, NQ / GRAD_WIDTH), block, 0, stream>>>(device, stage);
             properties_3d_kernel<<<cells, block, 0, stream>>>(device, stage);
             if (!stage)
                 select_dt_kernel<<<1, block, 0, stream>>>(device);

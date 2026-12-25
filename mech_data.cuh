@@ -1,4 +1,4 @@
-// 定义氢气与空气反应机理及 CPU、GPU 共用的数据布局。
+// 默认氢气与空气机理、可选的生成机理及 CPU、GPU 共用的数据布局。
 // 按表 A.1 录入 9 个组分、19 个反应的计量数和速率参数。
 // 热力学数据包括 NASA 多项式、平动转动热容和各振动模态。
 // 主机启动时生成反应索引和振动模态与碰撞组分的弛豫参数。
@@ -21,17 +21,36 @@
 #define ODW_HD_NOINLINE inline
 #endif
 
+namespace odw2d { constexpr double RU = 8314.462618; } // J / (kmol * K)
+
+#ifdef ODW_MECH_HEADER
+#include ODW_MECH_HEADER
+#endif
+
 namespace odw2d {
 
-// 组分序号同时用于守恒量、反应表和输出字段，调整顺序时要同步核对。
-constexpr int NS = 9;    // H2, H, O2, O, OH, H2O, HO2, H2O2, N2
-constexpr int NR = 19;   // Jachimowski 1992 19-reaction H2/air mechanism
-constexpr int NVAR = 13; // rho_s[0..8], rho_u, rho_v, rho_E, rho_ev
-constexpr double RU = 8314.462618; // J / (kmol * K)
+#ifdef ODW_CUSTOM_MECH
+constexpr bool ODW_USE_REDUCED_H2_SOLVER = false;
+using Stoich = float;
+// Detailed mechanisms and VT tables can exceed CUDA's 64 KiB constant space.
+#define ODW_MECH_STORAGE __device__
+#else
+constexpr bool ODW_USE_REDUCED_H2_SOLVER = true;
+using Stoich = int;
+#define ODW_MECH_STORAGE __constant__
+constexpr int NS = 9, NR = 19, MAX_VT_MODES = 16;
+inline constexpr const char* SPECIES_NAMES[NS] = {
+    "H2", "H", "O2", "O", "OH", "H2O", "HO2", "H2O2", "N2"};
+#endif
+
+constexpr int NVAR = NS + 4, IDX_RHOU = NS, IDX_RHOV = NS + 1,
+              IDX_RHOE = NS + 2, IDX_RHOEV = NS + 3;
+constexpr int NVAR3D = NS + 5, IDX3_RHOU = NS, IDX3_RHOV = NS + 1,
+              IDX3_RHOW = NS + 2, IDX3_RHOE = NS + 3, IDX3_RHOEV = NS + 4;
+// Keep both FP32 halo and FP64 center tiles within 48 KiB.
+constexpr int TILE_SIZE = NVAR <= 13 ? 16 : NVAR <= 45 ? 8 : NVAR <= 128 ? 4 : 2;
 constexpr double P_ATM = 101325.0;
 
-// Species indices:
-// 0:H2, 1:H, 2:O2, 3:O, 4:OH, 5:H2O, 6:HO2, 7:H2O2, 8:N2
 // 单个组分的热容和能量按质量计，分子量按 kg/kmol 计。
 struct SpeciesData {
     double W;        // molar mass [kg/kmol]
@@ -42,17 +61,21 @@ struct SpeciesData {
     double theta_v[3]; // characteristic vibrational temperatures [K]
     double g_v[3];     // degeneracies
     // NASA-7 polynomials for Gibbs free energy (Kc) and EQ enthalpy
-    // [0..6]: low T (200-1000 K), [7..13]: high T (1000-6000 K), T_mid = 1000 K
+    double T_mid = 1000.0;
     double nasa_lo[7];
     double nasa_hi[7];
 };
 
 // 反应物和生成物分开存放，nu 记录净计量数，red_ids 指向降维方程。
 struct ReactionData {
-    int lhs_count, lhs_sp[2], lhs_nu[2];
-    int rhs_count, rhs_sp[2], rhs_nu[2];
+    int lhs_count, lhs_sp[3], rhs_count, rhs_sp[3];
+    Stoich lhs_nu[3], rhs_nu[3];
     int third;
-    int nnz, ids[4], red_ids[4], nu[4];
+    int nnz, ids[6], red_ids[6];
+    Stoich nu[6];
+    bool reversible = true;
+    int falloff_type = 0; // 0: none, 1: Lindemann, 2: Troe
+    double A_low, beta_low, Ta_low, troe[4]; // a, T3, T1, optional T2
     double A;      // pre-exponential [SI: kmol, m^3, s]
     double beta;   // temperature exponent
     double Ta;     // activation temperature E_a / R [K]
@@ -74,17 +97,56 @@ struct MechParams {
     SpeciesData sp[NS];
     ReactionData rx[NR];
     // Precomputed V-T pair parameters: tau_{s,m,r} * p_atm = exp(C + D * T^(-1/3))
-    // Flat index: mode_id (0..15) * NS + collider r (0..8)
-    // Mode mapping:
-    //  0: H2(0)  1: O2(0)  2: OH(0)  3: H2O(0) 4: H2O(1) 5: H2O(2)
-    //  6: HO2(0) 7: HO2(1) 8: HO2(2) 9: H2O2(0) 10: H2O2(1) 11: H2O2(2) 12: N2(0)
+#ifdef ODW_CUSTOM_MECH
+    double inflow_y[NS];
+#endif
+    // Flat index: mode_id * NS + collider
     int n_total_modes;
-    int mode_sp[16];
-    int mode_local[16];
-    double vt_C[16 * NS];
-    double vt_D[16 * NS];
+    int mode_sp[MAX_VT_MODES];
+    int mode_local[MAX_VT_MODES];
+    double vt_C[MAX_VT_MODES * NS];
+    double vt_D[MAX_VT_MODES * NS];
 };
 
+inline void align_formation_energy(SpeciesData& sp) {
+    const double Tref = 298.15;
+    const double* a = Tref < sp.T_mid ? sp.nasa_lo : sp.nasa_hi;
+    double h_nasa = sp.R * Tref * (a[0] + a[1]*Tref/2.0 + a[2]*Tref*Tref/3.0
+                  + a[3]*Tref*Tref*Tref/4.0 + a[4]*Tref*Tref*Tref*Tref/5.0 + a[5]/Tref);
+    double ev_ref = 0.0;
+    for (int m = 0; m < sp.n_modes; ++m) {
+        double x = sp.theta_v[m] / Tref;
+        ev_ref += sp.g_v[m] * sp.R * sp.theta_v[m] / (std::exp(x) - 1.0);
+    }
+    // e(Tref) = cv_tr * Tref + hf0 + ev_ref = h_nasa - R * Tref
+    sp.hf0 = (h_nasa - sp.R * Tref) - sp.cv_tr * Tref - ev_ref;
+}
+
+inline void build_vt_parameters(MechParams& mp) {
+    // 先枚举有效振动模态，再为每个碰撞组分生成弛豫系数。
+    // Build V-T mode list and Millikan-White parameters (Eq. 12-14 of Wu et al. 2025)
+    // Skrebkov overrides can be loaded from HFOAM case via import script or edited directly here.
+    int mid = 0;
+    for (int s = 0; s < NS; ++s) {
+        for (int m = 0; m < mp.sp[s].n_modes; ++m) {
+            mp.mode_sp[mid] = s;
+            mp.mode_local[mid] = m;
+            double th = mp.sp[s].theta_v[m];
+            for (int r = 0; r < NS; ++r) {
+                double mu_sr = (mp.sp[s].W * mp.sp[r].W) / (mp.sp[s].W + mp.sp[r].W); // g/mol
+                double A_smr = 1.16e-3 * std::sqrt(mu_sr) * std::pow(th, 4.0 / 3.0);
+                double C_val = -A_smr * 0.015 * std::pow(mu_sr, 0.25) - 18.42;
+                double D_val = A_smr;
+                mp.vt_C[mid * NS + r] = C_val;
+                mp.vt_D[mid * NS + r] = D_val;
+            }
+            ++mid;
+        }
+    }
+    mp.n_total_modes = mid;
+}
+
+#ifndef ODW_CUSTOM_MECH
 // 所有算例共用这份机理，网格和边界条件由求解器另外设置。
 inline MechParams build_default_wu_case1_mech() {
     MechParams mp{};
@@ -142,7 +204,6 @@ inline MechParams build_default_wu_case1_mech() {
     // 在参考温度下对齐生成焓，避免在总能量中重复计入振动能。
     // Compute exact formation energy offset hf0 so that at T = 298.15 K,
     // h_tr(298.15) + e_v(298.15) == h_NASA(298.15).
-    const double Tref = 298.15;
     for (int s = 0; s < NS; ++s) {
         auto& sp = mp.sp[s];
         sp.W = W[s];
@@ -152,16 +213,7 @@ inline MechParams build_default_wu_case1_mech() {
         for (int m = 0; m < 3; ++m) { sp.theta_v[m] = thv[s][m]; sp.g_v[m] = gv[s][m]; }
         for (int k = 0; k < 7; ++k) { sp.nasa_lo[k] = nasa_lo[s][k]; sp.nasa_hi[k] = nasa_hi[s][k]; }
 
-        const double* a = sp.nasa_lo;
-        double h_nasa = sp.R * Tref * (a[0] + a[1]*Tref/2.0 + a[2]*Tref*Tref/3.0
-                      + a[3]*Tref*Tref*Tref/4.0 + a[4]*Tref*Tref*Tref*Tref/5.0 + a[5]/Tref);
-        double ev_ref = 0.0;
-        for (int m = 0; m < sp.n_modes; ++m) {
-            double x = sp.theta_v[m] / Tref;
-            ev_ref += sp.g_v[m] * sp.R * sp.theta_v[m] / (std::exp(x) - 1.0);
-        }
-        // e(Tref) = cv_tr * Tref + hf0 + ev_ref = h_nasa - R * Tref
-        sp.hf0 = (h_nasa - sp.R * Tref) - sp.cv_tr * Tref - ev_ref;
+        align_formation_energy(sp);
     }
 
     // Jachimowski (1992) 9-species / 19-reaction H2/air mechanism (SI units: kmol, m^3, s, K)
@@ -242,28 +294,9 @@ inline MechParams build_default_wu_case1_mech() {
         }
     }
 
-    // 先枚举有效振动模态，再为每个碰撞组分生成弛豫系数。
-    // Build V-T mode list and Millikan-White parameters (Eq. 12-14 of Wu et al. 2025)
-    // Skrebkov overrides can be loaded from HFOAM case via import script or edited directly here.
-    int mid = 0;
-    for (int s = 0; s < NS; ++s) {
-        for (int m = 0; m < mp.sp[s].n_modes; ++m) {
-            mp.mode_sp[mid] = s;
-            mp.mode_local[mid] = m;
-            double th = mp.sp[s].theta_v[m];
-            for (int r = 0; r < NS; ++r) {
-                double mu_sr = (mp.sp[s].W * mp.sp[r].W) / (mp.sp[s].W + mp.sp[r].W); // g/mol
-                double A_smr = 1.16e-3 * std::sqrt(mu_sr) * std::pow(th, 4.0 / 3.0);
-                double C_val = -A_smr * 0.015 * std::pow(mu_sr, 0.25) - 18.42;
-                double D_val = A_smr;
-                mp.vt_C[mid * NS + r] = C_val;
-                mp.vt_D[mid * NS + r] = D_val;
-            }
-            ++mid;
-        }
-    }
-    mp.n_total_modes = mid;
+    build_vt_parameters(mp);
     return mp;
 }
+#endif
 
 } // namespace odw2d

@@ -20,6 +20,22 @@ for solver in odw2d_gpu odw2d_cpu; do
 done
 ```
 
+## 自定义气相反应机理
+
+任选一种输入格式。Cantera 的 `.yaml` 和 `.yml` 文件需要 PyYAML。CHEMKIN 仅依赖 Python 标准库，若已内嵌热力学数据，可省略 `--therm`。
+
+```bash
+python3 tools/mech_gen.py gas.yaml -o gas.cuh --inflow "CH4:1,O2:2,N2:7.52"
+make all MECH=gas.cuh
+
+python3 tools/mech_gen.py gas.inp --therm therm.dat -o gas.cuh --inflow "NH3:1,H2:1,O2:1.25,N2:4.7"
+make all MECH=gas.cuh
+```
+
+支持 NASA7、基元反应、三体反应及 Lindemann 和 Troe 压降反应。除碰撞体外，每侧最多三种组分。未知振动谱的组分按零振动模态处理。全耦合隐式求解所需内存与组分数的平方成正比。
+
+默认按物质的量配比，加 `--inflow-mass` 改用质量配比。省略 `--inflow` 时默认为第一种组分的纯气体。四个程序均可用 `--inflow_Y` 按头文件顺序传入逗号分隔的质量分数，用 `--T1` 指定初始和来流温度（K）。自定义机理的组分配比不随入口剖面变化。运行不带 `MECH` 的 `make all` 即可恢复内置氢气/空气机理及当量比控制。
+
 ## 八组短算例
 
 以下命令在同一个 Bash 终端运行。先建临时输出目录，避免覆盖已有结果。示例用于检查配置和输出，步数不足以判断流场是否收敛。

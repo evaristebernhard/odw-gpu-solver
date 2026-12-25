@@ -103,7 +103,7 @@ ODW_HD Flow flow_at(const double* U, std::size_t n, std::size_t id) {
     double rho = 0.0;
     for (int s = 0; s < NS; ++s) rho += fmax(U[s*n + id], 0.0);
     const double inv_rho = 1.0 / fmax(rho, 1e-30);
-    return {rho, U[9*n + id] * inv_rho, U[10*n + id] * inv_rho};
+    return {rho, U[IDX_RHOU*n + id] * inv_rho, U[IDX_RHOV*n + id] * inv_rho};
 }
 
 // 单元缓存还包含质量分数和热力学量，用于构造两侧一致的面通量。
@@ -140,7 +140,7 @@ ODW_HD Cell cell_at(int i, int j, int nx, int ny, double inv_dx, bool is_neq,
     // Stream the fast_cell_Y_T sums directly from SoA, also recovering cp and
     // the frozen sound speed. Only equilibrium needs the solver's Tv hint.
     const double inv_rho = 1.0 / fmax(c.flow.rho, 1e-30);
-    double cv = 0.0, R = 0.0, hf = 0.0, ev = is_neq ? U[12*n + id] * inv_rho : 0.0;
+    double cv = 0.0, R = 0.0, hf = 0.0, ev = is_neq ? U[IDX_RHOEV*n + id] * inv_rho : 0.0;
 #ifdef __CUDACC__
     #pragma unroll 1
 #endif
@@ -153,7 +153,7 @@ ODW_HD Cell cell_at(int i, int j, int nx, int ny, double inv_dx, bool is_neq,
         if (!is_neq && Y > 0.0 && sp.n_modes > 0) ev += Y * species_ev(sp, Tv[id]);
     }
     cv = fmax(cv, 1e-12);
-    const double e = U[11*n + id] * inv_rho - 0.5 * (c.flow.u*c.flow.u + c.flow.v*c.flow.v);
+    const double e = U[IDX_RHOE*n + id] * inv_rho - 0.5 * (c.flow.u*c.flow.u + c.flow.v*c.flow.v);
     c.T = fmin(12000.0, fmax(150.0, (e - hf - ev) / cv));
     c.rho_cv = c.flow.rho * cv;
     const double a = sqrt((1.0 + R / cv) * R * c.T);
@@ -244,7 +244,7 @@ ODW_HD void step_cell(
             dE += (sp.hf0 + (sp.cv_tr + sp.R) * Tf) * flux;
         }
         if (is_neq) {
-            dev += q * D * (U[12*n + id]*inv_nb - U[12*n + idx]*inv_rho);
+            dev += q * D * (U[IDX_RHOEV*n + id]*inv_nb - U[IDX_RHOEV*n + idx]*inv_rho);
         } else if (D > 0.0) {
             // Keep the expensive mode loop rolled without forcing ds[] into local memory.
 #ifdef __CUDACC__
@@ -265,10 +265,10 @@ ODW_HD void step_cell(
     }
     const double scale = sum > 0.0 ? rho / sum : 1.0;
     for (int s = 0; s < NS; ++s) out[s*n + idx] = ds[s] * scale;
-    out[9*n + idx] = U[9*n + idx] + dm_x;
-    out[10*n + idx] = U[10*n + idx] + dm_y;
-    out[11*n + idx] = U[11*n + idx] + dE + dev;
-    out[12*n + idx] = is_neq ? fmax(0.0, U[12*n + idx] + dev) : U[12*n + idx];
+    out[IDX_RHOU*n + idx] = U[IDX_RHOU*n + idx] + dm_x;
+    out[IDX_RHOV*n + idx] = U[IDX_RHOV*n + idx] + dm_y;
+    out[IDX_RHOE*n + idx] = U[IDX_RHOE*n + idx] + dE + dev;
+    out[IDX_RHOEV*n + idx] = is_neq ? fmax(0.0, U[IDX_RHOEV*n + idx] + dev) : U[IDX_RHOEV*n + idx];
 }
 
 } // namespace turb_detail

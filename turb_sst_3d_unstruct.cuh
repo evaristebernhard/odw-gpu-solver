@@ -113,11 +113,11 @@ ODW_HD void viscous_flux(const Face& f, Grid g, const Primitive* q, const Grad* 
     if (sst && f.bc != NoSlip)
         traction = traction - f.n * ((a.q[Rho] * a.q[K] + b.q[Rho] * b.q[K]) / 3.);
     Vec vel = f.bc == Inflow ? inlet.velocity() : (a.velocity() + b.velocity()) * 0.5;
-    flux.u[9] -= traction.x;
-    flux.u[10] -= traction.y;
-    flux.u[11] -= traction.z;
+    flux.u[IDX3_RHOU] -= traction.x;
+    flux.u[IDX3_RHOV] -= traction.y;
+    flux.u[IDX3_RHOW] -= traction.z;
     // 无滑移壁按绝热处理，能量通量中仍保留应力做功。
-    flux.u[12] -= dot(vel, traction) + (f.bc == NoSlip ? 0. : 0.5 * (l.conduct + r.conduct) * dn[0]);
+    flux.u[IDX3_RHOE] -= dot(vel, traction) + (f.bc == NoSlip ? 0. : 0.5 * (l.conduct + r.conduct) * dn[0]);
     if (sst) {
         kw.k -= (f.bc == NoSlip ? l.mu : 0.5 * (l.dk + r.dk)) * dn[1];
         kw.w -= (f.bc == NoSlip ? l.mu : 0.5 * (l.dw + r.dw)) * dn[2];

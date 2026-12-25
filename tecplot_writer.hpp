@@ -4,6 +4,7 @@
 // 每个时刻生成一个 .dat 文件，背景和前景各占一个区域。
 // VTK 也使用这里的字段顺序、基本场范围和有限值检查。
 #pragma once
+#include "mech_data.cuh"
 #include <array>
 #include <cmath>
 #include <fstream>
@@ -15,68 +16,51 @@
 namespace odw2d::output {
 // Keep legacy VTK fields first, including the 3D Mach field.
 // 基本场排在最前，新增字段时须同步核对 names 和各维度的输出列数。
+// Legacy snapshots place water and OH first. Custom snapshots keep file order.
+constexpr int basic_species = ODW_USE_REDUCED_H2_SOLVER ? 2 : NS;
 enum Field {
-    Temperature,
-    Vibrational,
-    Pressure,
-    Peak,
-    Water,
-    OH,
-    Mach,
-    Density,
-    VelX,
-    VelY,
-    Difference,
-    Schlieren,
-    H2,
-    H,
-    O2,
-    O,
-    HO2,
-    H2O2,
-    N2,
-    Kinetic,
-    Frequency,
-    Eddy,
-    Kappa,
-    VelZ,
-    Count
+    Temperature, Vibrational, Pressure, Peak,
+    Mach = Peak + 1 + basic_species, Density, VelX, VelY, Difference, Schlieren,
+    Kinetic = Schlieren + 1 + NS - basic_species, Frequency, Eddy, Kappa, VelZ, Count
 };
-inline constexpr const char* names[] = {
-    "T",    "Tv",         "p",     "p_max_smokefoil", "Y_H2O",     "Y_OH", "Mach",
-    "rho",  "u",          "v",     "T_minus_Tv",      "schlieren", "Y_H2", "Y_H",
-    "Y_O2", "Y_O",        "Y_HO2", "Y_H2O2",          "Y_N2",      "k",    "omega",
-    "mu_t", "pasr_kappa", "w"};
-static_assert(sizeof(names) / sizeof(*names) == Count);
+constexpr int species_column(int s) {
+    if constexpr (ODW_USE_REDUCED_H2_SOLVER) {
+        constexpr int columns[] = {Schlieren+1, Schlieren+2, Schlieren+3, Schlieren+4,
+                                   Peak+2, Peak+1, Schlieren+5, Schlieren+6, Schlieren+7};
+        return columns[s];
+    }
+    return Peak + 1 + s;
+}
+inline const auto names = [] {
+    std::array<std::string, Count> n{"T", "Tv", "p", "p_max_smokefoil"};
+    n[Mach] = "Mach"; n[Density] = "rho"; n[VelX] = "u"; n[VelY] = "v";
+    n[Difference] = "T_minus_Tv"; n[Schlieren] = "schlieren";
+    for (int s = 0; s < NS; ++s) n[species_column(s)] = std::string("Y_") + SPECIES_NAMES[s];
+    n[Kinetic] = "k"; n[Frequency] = "omega"; n[Eddy] = "mu_t"; n[Kappa] = "pasr_kappa";
+    n[VelZ] = "w";
+    return n;
+}();
 using Row = std::array<double, Count>;
 
-// 将热力学量、速度和质量分数整理成一行，并计算马赫数和温差。
 inline Row fields(double T, double Tv, double p, double peak, const double* Y, double rho, double u,
                   double v, double w, double a) {
-    return {T,
-            Tv,
-            p,
-            std::max(p, peak),
-            Y[5],
-            Y[4],
-            std::sqrt(u * u + v * v + w * w) / a,
-            rho,
-            u,
-            v,
-            T - Tv,
-            0,
-            Y[0],
-            Y[1],
-            Y[2],
-            Y[3],
-            Y[6],
-            Y[7],
-            Y[8],
-            0,
-            0,
-            0,
-            0,
-            w};
+    Row r{T, Tv, p, std::max(p, peak)};
+    for (int s = 0; s < NS; ++s) r[species_column(s)] = Y[s];
+    r[Mach] = std::sqrt(u * u + v * v + w * w) / a;
+    r[Density] = rho; r[VelX] = u; r[VelY] = v; r[VelZ] = w;
+    r[Difference] = T - Tv;
+    return r;
+}
+
+constexpr int probe_width = 4 + (ODW_USE_REDUCED_H2_SOLVER ? 0 : NS);
+inline void probe_header(std::ostream& out) {
+    out << "t_us";
+    for (int i : {1, 2}) {
+        out << ",x" << i << "_m,p" << i << "_Pa,T" << i << "_K,dT" << i << "_K";
+        if constexpr (!ODW_USE_REDUCED_H2_SOLVER)
+            for (auto name : SPECIES_NAMES) out << ",Y_" << name << "_" << i;
+    }
+    out << '\n';
 }
 
 // 每个原始单元对应一行，iblank 单独存放，不计入物理量列数。
@@ -86,7 +70,7 @@ struct Data {
     const std::vector<int>* mask;
 
     Data(size_t n, bool three, bool full, const std::vector<int>* iblank)
-        : count(full ? (three ? Count : VelZ) : (three ? 7 : 6)), rows(n), mask(iblank) {
+        : count(full ? (three ? Count : VelZ) : (three ? Density : Mach)), rows(n), mask(iblank) {
         if (mask && mask->size() != n) throw std::invalid_argument("Invalid iblank size");
     }
     // 只检查本次实际写出的列，发现非有限值时报告字段名。

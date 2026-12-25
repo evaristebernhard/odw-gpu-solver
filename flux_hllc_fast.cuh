@@ -50,9 +50,9 @@ ODW_HD void hllc_state_f32(
     float inv_rho = 1.0f / rho;
     for (int s = 0; s < NS; ++s) Y[s] = (U[s] > 0.0f ? U[s] : 0.0f) * inv_rho;
 
-    u = U[9] * inv_rho;
-    v = U[10] * inv_rho;
-    float e_int = U[11] * inv_rho - 0.5f * (u * u + v * v);
+    u = U[IDX_RHOU] * inv_rho;
+    v = U[IDX_RHOV] * inv_rho;
+    float e_int = U[IDX_RHOE] * inv_rho - 0.5f * (u * u + v * v);
 
     float R_mix = 0.0f, cv_tr_mix = 0.0f, hf0_mix = 0.0f;
     for (int s = 0; s < NS; ++s) {
@@ -62,7 +62,7 @@ ODW_HD void hllc_state_f32(
     }
 
     if (is_neq) {
-        float ev = U[12] * inv_rho;
+        float ev = U[IDX_RHOEV] * inv_rho;
         if (ev < 0.0f) ev = 0.0f;
         float T = (e_int - ev - hf0_mix) / cv_tr_mix;
         if (T < 100.0f) T = 100.0f;
@@ -77,7 +77,7 @@ ODW_HD void hllc_state_f32(
         float cv_tot = cv_tr_mix;
         // Fast path for cold freestream/pre-shock cells (T < 380 K -> ~70% of domain):
         // vibrational energy is < 0.01% of internal energy, so skip expf() Newton completely!
-        if (T >= 380.0f) {
+        if (!ODW_USE_REDUCED_H2_SOLVER || T >= 380.0f) {
             #pragma unroll 1
             for (int it = 0; it < 3; ++it) {
                 float ev = 0.0f;
@@ -116,7 +116,7 @@ ODW_HD void hllc_state_f32(
 
 // Mixed-precision FP32 ALE HLLC-HLL hybrid Riemann flux.
 // w_n = v_mesh . n is the face normal velocity (0.0f for fixed mesh -> bit-identical baseline).
-// Matches OpenFOAM/HyStrath stage3 KT.H ALE pressure-work correction: Fn[11] = (rhoE + p)*un_rel + p*w_n.
+// Matches OpenFOAM/HyStrath stage3 KT.H ALE pressure-work correction: Fn[IDX_RHOE] = (rhoE + p)*un_rel + p*w_n.
 // 波速相对网格计算，星区动量与能量仍在惯性系中表示。
 ODW_HD void hllc_flux_2d_f32(
     const MechParams& mp,
@@ -147,10 +147,10 @@ ODW_HD void hllc_flux_2d_f32(
     // 质量按相对速度输运，压力功还包含网格运动贡献。
     auto eval_phys = [&](const float U[NVAR], float un_rel, float p, float Fn[NVAR]) {
         for (int s = 0; s < NS; ++s) Fn[s] = U[s] * un_rel;
-        Fn[9]  = U[9]  * un_rel + p * nx;
-        Fn[10] = U[10] * un_rel + p * ny;
-        Fn[11] = (U[11] + p) * un_rel + p * w_n;
-        Fn[12] = is_neq ? (U[12] * un_rel) : 0.0f;
+        Fn[IDX_RHOU]  = U[IDX_RHOU]  * un_rel + p * nx;
+        Fn[IDX_RHOV] = U[IDX_RHOV] * un_rel + p * ny;
+        Fn[IDX_RHOE] = (U[IDX_RHOE] + p) * un_rel + p * w_n;
+        Fn[IDX_RHOEV] = is_neq ? (U[IDX_RHOEV] * un_rel) : 0.0f;
     };
 
     if (SL >= 0.0f) { eval_phys(UL, unL, pL, F); return; }
@@ -171,19 +171,19 @@ ODW_HD void hllc_flux_2d_f32(
         float fac = rhoL * (SL - unL) / (SL - Sstar_rel);
         float Ustar[NVAR];
         for (int s = 0; s < NS; ++s) Ustar[s] = fac * YL[s];
-        Ustar[9]  = fac * (Sstar_abs * nx - utL * ny);
-        Ustar[10] = fac * (Sstar_abs * ny + utL * nx);
-        Ustar[11] = fac * (UL[11] / rhoL + (Sstar_rel - unL) * (Sstar_abs + pL / (rhoL * (SL - unL))));
-        Ustar[12] = is_neq ? (fac * (UL[12] / rhoL)) : 0.0f;
+        Ustar[IDX_RHOU]  = fac * (Sstar_abs * nx - utL * ny);
+        Ustar[IDX_RHOV] = fac * (Sstar_abs * ny + utL * nx);
+        Ustar[IDX_RHOE] = fac * (UL[IDX_RHOE] / rhoL + (Sstar_rel - unL) * (Sstar_abs + pL / (rhoL * (SL - unL))));
+        Ustar[IDX_RHOEV] = is_neq ? (fac * (UL[IDX_RHOEV] / rhoL)) : 0.0f;
         for (int k = 0; k < NVAR; ++k) F_hllc[k] = FL[k] + SL * (Ustar[k] - UL[k]);
     } else {
         float fac = rhoR * (SR - unR) / (SR - Sstar_rel);
         float Ustar[NVAR];
         for (int s = 0; s < NS; ++s) Ustar[s] = fac * YR[s];
-        Ustar[9]  = fac * (Sstar_abs * nx - utR * ny);
-        Ustar[10] = fac * (Sstar_abs * ny + utR * nx);
-        Ustar[11] = fac * (UR[11] / rhoR + (Sstar_rel - unR) * (Sstar_abs + pR / (rhoR * (SR - unR))));
-        Ustar[12] = is_neq ? (fac * (UR[12] / rhoR)) : 0.0f;
+        Ustar[IDX_RHOU]  = fac * (Sstar_abs * nx - utR * ny);
+        Ustar[IDX_RHOV] = fac * (Sstar_abs * ny + utR * nx);
+        Ustar[IDX_RHOE] = fac * (UR[IDX_RHOE] / rhoR + (Sstar_rel - unR) * (Sstar_abs + pR / (rhoR * (SR - unR))));
+        Ustar[IDX_RHOEV] = is_neq ? (fac * (UR[IDX_RHOEV] / rhoR)) : 0.0f;
         for (int k = 0; k < NVAR; ++k) F_hllc[k] = FR[k] + SR * (Ustar[k] - UR[k]);
     }
 

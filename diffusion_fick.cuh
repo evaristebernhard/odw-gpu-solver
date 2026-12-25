@@ -18,13 +18,14 @@ ODW_HD double sutherland_mu(double T) {
 // 正值指定统一 Lewis 数，否则按机理中的组分顺序查表。
 ODW_HD double species_lewis(int s, double le_override) {
     if (le_override > 0.0) return le_override;
-    constexpr double le_h2air[NS] = {0.30, 0.18, 1.11, 0.70, 0.73, 0.83, 1.10, 1.12, 1.00};
+    if constexpr (!ODW_USE_REDUCED_H2_SOLVER) return 1.0;
+    constexpr double le_h2air[] = {0.30, 0.18, 1.11, 0.70, 0.73, 0.83, 1.10, 1.12, 1.00};
     return le_h2air[s];
 }
 
 // 最小 Lewis 数对应最大扩散系数，用于限制显式步长。
 ODW_HD double max_species_diffusivity(double rho, double T, double le_override) {
-    double le_min = (le_override > 0.0) ? le_override : 0.18;
+    double le_min = (le_override > 0.0) ? le_override : (ODW_USE_REDUCED_H2_SOLVER ? 0.18 : 1.0);
     double rho_safe = (rho > 1e-12) ? rho : 1e-12;
     return sutherland_mu(T) / (rho_safe * 0.72 * le_min);
 }
@@ -70,9 +71,9 @@ ODW_HD void fast_cell_Y_T(
         cv_tr += ys * mp.sp[s].cv_tr;
         hf0   += ys * mp.sp[s].hf0;
     }
-    double u = U[9] * inv_rho, v = U[10] * inv_rho;
-    double e_int = U[11] * inv_rho - 0.5 * (u * u + v * v);
-    double ev = is_neq ? (U[12] * inv_rho) : mixture_ev(mp, Y, Tv_in);
+    double u = U[IDX_RHOU] * inv_rho, v = U[IDX_RHOV] * inv_rho;
+    double e_int = U[IDX_RHOE] * inv_rho - 0.5 * (u * u + v * v);
+    double ev = is_neq ? (U[IDX_RHOEV] * inv_rho) : mixture_ev(mp, Y, Tv_in);
     double T = (e_int - hf0 - ev) / (cv_tr > 1e-12 ? cv_tr : 1e-12);
     if (T < 150.0) T = 150.0;
     if (T > 12000.0) T = 12000.0;

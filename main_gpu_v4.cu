@@ -36,8 +36,8 @@ static inline void cuda_check(cudaError_t err, const char* expr, int line) {
 }
 #define CK(x) cuda_check((x), #x, __LINE__)
 
-__constant__ MechParams d_mp;
-__constant__ WuVtTableMeta d_vt_meta;
+ODW_MECH_STORAGE MechParams d_mp{};
+ODW_MECH_STORAGE WuVtTableMeta d_vt_meta;
 __constant__ double d_U_in[NVAR];
 
 // One compact allocation for left[ny][NVAR] followed by top[nx][NVAR].
@@ -70,16 +70,16 @@ __device__ __forceinline__ void load_cell_f32(int i, int j, int nx, int ny, std:
         #pragma unroll
         for (int k = 0; k < NVAR; ++k) out[k] = static_cast<float>(U_soa[static_cast<std::size_t>(k) * n + idx]);
         if (wy_mesh == 0.0f) {
-            out[10] = -out[10];
+            out[IDX_RHOV] = -out[IDX_RHOV];
         } else {
             // 移动壁改变镜像动能，需同步修正总能量以保持内能不变。
             float rho = 0.0f;
             #pragma unroll
             for (int s = 0; s < NS; ++s) rho += (out[s] > 0.0f ? out[s] : 0.0f);
-            float v_int = (rho > 1e-10f) ? (out[10] / rho) : 0.0f;
+            float v_int = (rho > 1e-10f) ? (out[IDX_RHOV] / rho) : 0.0f;
             float v_gh  = 2.0f * wy_mesh - v_int;
-            out[10] = rho * v_gh;
-            out[11] += 0.5f * rho * (v_gh * v_gh - v_int * v_int);
+            out[IDX_RHOV] = rho * v_gh;
+            out[IDX_RHOE] += 0.5f * rho * (v_gh * v_gh - v_int * v_int);
         }
         return;
     }
@@ -88,8 +88,8 @@ __device__ __forceinline__ void load_cell_f32(int i, int j, int nx, int ny, std:
     for (int k = 0; k < NVAR; ++k) out[k] = static_cast<float>(U_soa[static_cast<std::size_t>(k) * n + idx]);
 }
 
-constexpr int BX = 16;
-constexpr int BY = 16;
+constexpr int BX = TILE_SIZE;
+constexpr int BY = TILE_SIZE;
 
 // Single-pass fused shared-memory 2D convective + SSP-RK2 kernel (supports ALE wy_mesh & LTS d_dt_cell).
 // 共享内存装入两层邻居，先后计算 x、y 面通量，再做 RK2 预测或校正。
@@ -137,10 +137,10 @@ __global__ __launch_bounds__(BX* BY) void convective_rk2_fused_kernel(
         #pragma unroll
         for (int s = 0; s < NS; ++s) { rL += UL[s]; rR += UR[s]; }
         // 重构后密度或总能量不满足下限时，该侧退回单元中心状态。
-        if (rL <= 1e-10f || UL[11] <= 0.0f) {
+        if (rL <= 1e-10f || UL[IDX_RHOE] <= 0.0f) {
             #pragma unroll
             for (int k = 0; k < NVAR; ++k) UL[k] = sU[k][ly + 2][lx + 1]; }
-        if (rR <= 1e-10f || UR[11] <= 0.0f) {
+        if (rR <= 1e-10f || UR[IDX_RHOE] <= 0.0f) {
             #pragma unroll
             for (int k = 0; k < NVAR; ++k) UR[k] = sU[k][ly + 2][lx + 2]; }
         hllc_flux_2d_f32(d_mp, UL, UR, 1.0f, 0.0f, is_neq, F, 0.0f);
@@ -180,10 +180,10 @@ __global__ __launch_bounds__(BX* BY) void convective_rk2_fused_kernel(
         }
         #pragma unroll
         for (int s = 0; s < NS; ++s) { rL += UL[s]; rR += UR[s]; }
-        if (rL <= 1e-10f || UL[11] <= 0.0f) {
+        if (rL <= 1e-10f || UL[IDX_RHOE] <= 0.0f) {
             #pragma unroll
             for (int k = 0; k < NVAR; ++k) UL[k] = sU[k][ly + 1][lx + 2]; }
-        if (rR <= 1e-10f || UR[11] <= 0.0f) {
+        if (rR <= 1e-10f || UR[IDX_RHOE] <= 0.0f) {
             #pragma unroll
             for (int k = 0; k < NVAR; ++k) UR[k] = sU[k][ly + 2][lx + 2]; }
         hllc_flux_2d_f32(d_mp, UL, UR, 0.0f, 1.0f, is_neq, F, wy_mesh);
@@ -261,12 +261,12 @@ __global__ void species_diffusion_kernel(
     }
     double scale = (rho_new > 1e-30) ? (rho_old / rho_new) : 1.0;
     for (int s = 0; s < NS; ++s) U_out[static_cast<std::size_t>(s) * n + idx] = Un[s] * scale;
-    U_out[9  * n + idx] = Uc[9];
-    U_out[10 * n + idx] = Uc[10];
-    U_out[11 * n + idx] = Uc[11] + fac * dE;
-    double ev_new = is_neq ? (Uc[12] + fac * dev) : Uc[12];
+    U_out[IDX_RHOU  * n + idx] = Uc[IDX_RHOU];
+    U_out[IDX_RHOV * n + idx] = Uc[IDX_RHOV];
+    U_out[IDX_RHOE * n + idx] = Uc[IDX_RHOE] + fac * dE;
+    double ev_new = is_neq ? (Uc[IDX_RHOEV] + fac * dev) : Uc[IDX_RHOEV];
     if (ev_new < 0.0) ev_new = 0.0;
-    U_out[12 * n + idx] = ev_new;
+    U_out[IDX_RHOEV * n + idx] = ev_new;
 }
 
 // 每次处理源项前清空两级计数器，背景和前景依次复用。
@@ -298,12 +298,12 @@ void build_active_list_kernel(
             hf0_r   += rs * static_cast<float>(d_mp.sp[s].hf0);
         }
         float inv_rho = 1.0f / fmaxf(rho, 1e-12f);
-        float ru = static_cast<float>(U[9 * n + idx]);
-        float rv = static_cast<float>(U[10 * n + idx]);
+        float ru = static_cast<float>(U[IDX_RHOU * n + idx]);
+        float rv = static_cast<float>(U[IDX_RHOV * n + idx]);
         float ke_r = 0.5f * (ru * ru + rv * rv) * inv_rho;
-        float ev_r = is_neq ? static_cast<float>(U[12 * n + idx]) : 0.0f;
-        float T_est = (static_cast<float>(U[11 * n + idx]) - ke_r - ev_r - hf0_r) / fmaxf(cv_tr_r, 1e-12f);
-        is_hot = (T_est >= 430.0f);
+        float ev_r = is_neq ? static_cast<float>(U[IDX_RHOEV * n + idx]) : 0.0f;
+        float T_est = (static_cast<float>(U[IDX_RHOE * n + idx]) - ke_r - ev_r - hf0_r) / fmaxf(cv_tr_r, 1e-12f);
+        is_hot = !ODW_USE_REDUCED_H2_SOLVER || T_est >= 430.0f;
     }
 
     unsigned mask = __ballot_sync(0xFFFFFFFFu, is_hot);
@@ -339,7 +339,7 @@ void vt_active_gridstride_kernel(
         double tv = Tv_hint[idx];
         advance_vt_cell_v4(d_mp, d_vt_meta, d_vt_table, Uc, dt, tv);
         Tv_hint[idx] = tv;
-        U[12 * n + idx] = Uc[12];
+        U[IDX_RHOEV * n + idx] = Uc[IDX_RHOEV];
     }
 }
 
@@ -375,12 +375,12 @@ void compute_pasr_taum_kernel(
     }
     if (rho < 1e-10f) rho = 1e-10f;
     const float inv_rho = 1.0f / rho;
-    const float u = static_cast<float>(d_U[9 * n + idx]) * inv_rho;
-    const float v = static_cast<float>(d_U[10 * n + idx]) * inv_rho;
+    const float u = static_cast<float>(d_U[IDX_RHOU * n + idx]) * inv_rho;
+    const float v = static_cast<float>(d_U[IDX_RHOV * n + idx]) * inv_rho;
     const float cv_tr = fmaxf(cv_r * inv_rho, 1.0f);
     const float hf0   = hf0_r * inv_rho;
-    const float e_int = static_cast<float>(d_U[11 * n + idx]) * inv_rho - 0.5f * (u * u + v * v);
-    const float ev = is_neq ? fmaxf(0.0f, static_cast<float>(d_U[12 * n + idx]) * inv_rho) : 0.0f;
+    const float e_int = static_cast<float>(d_U[IDX_RHOE * n + idx]) * inv_rho - 0.5f * (u * u + v * v);
+    const float ev = is_neq ? fmaxf(0.0f, static_cast<float>(d_U[IDX_RHOEV * n + idx]) * inv_rho) : 0.0f;
     const float T  = fminf(fmaxf((e_int - ev - hf0) / cv_tr, 100.0f), 30000.0f);
     const float mu_lam = sutherland_mu_f32(T);
 
@@ -406,7 +406,7 @@ void compute_pasr_taum_kernel(
             if (rs > 0.0f) r += rs;
         }
         if (r < 1e-10f) r = 1e-10f;
-        ro = r; uo = static_cast<float>(d_U[9 * n + id]) / r; vo = static_cast<float>(d_U[10 * n + id]) / r;
+        ro = r; uo = static_cast<float>(d_U[IDX_RHOU * n + id]) / r; vo = static_cast<float>(d_U[IDX_RHOV * n + id]) / r;
     };
     float ul, vl, rl, ur, vr, rr, ub, vb, rb, ut, vt, rt;
     vel_at(il, j, ul, vl, rl); vel_at(ir, j, ur, vr, rr);
@@ -460,7 +460,7 @@ void chem_tier1_gridstride_kernel(
         Tv_hint[idx] = tv;
         #pragma unroll
         for (int s = 0; s < NS; ++s) U[static_cast<std::size_t>(s) * n + idx] = Uc[s];
-        if (is_neq) U[12 * n + idx] = Uc[12];
+        if (is_neq) U[IDX_RHOEV * n + idx] = Uc[IDX_RHOEV];
 
         bool need_more = (t_rem > 1e-18);
         unsigned mask = __ballot_sync(0xFFFFFFFFu, need_more);
@@ -507,7 +507,7 @@ void chem_tier2_stiff_kernel(
         Tv_hint[idx] = tv;
         #pragma unroll
         for (int s = 0; s < NS; ++s) U[static_cast<std::size_t>(s) * n + idx] = Uc[s];
-        if (is_neq) U[12 * n + idx] = Uc[12];
+        if (is_neq) U[IDX_RHOEV * n + idx] = Uc[IDX_RHOEV];
     }
 }
 
@@ -546,16 +546,16 @@ void cfl_and_smokefoil_kernel(
         }
         if (rho < 1e-10f) rho = 1e-10f;
         const float inv_rho = 1.0f / rho;
-        const float u = static_cast<float>(U[9 * n + idx]) * inv_rho;
-        const float v = static_cast<float>(U[10 * n + idx]) * inv_rho;
+        const float u = static_cast<float>(U[IDX_RHOU * n + idx]) * inv_rho;
+        const float v = static_cast<float>(U[IDX_RHOV * n + idx]) * inv_rho;
         const float R_mix = R_r * inv_rho;
         const float cv_tr = fmaxf(cv_r * inv_rho, 1.0f);
         const float hf0   = hf0_r * inv_rho;
-        const float e_int = static_cast<float>(U[11 * n + idx]) * inv_rho - 0.5f * (u * u + v * v);
+        const float e_int = static_cast<float>(U[IDX_RHOE * n + idx]) * inv_rho - 0.5f * (u * u + v * v);
 
         float T, Tv = static_cast<float>(Tv_hint[idx]);
         if (is_neq) {
-            const float ev = fmaxf(0.0f, static_cast<float>(U[12 * n + idx]) * inv_rho);
+            const float ev = fmaxf(0.0f, static_cast<float>(U[IDX_RHOEV * n + idx]) * inv_rho);
             T = fminf(fmaxf((e_int - ev - hf0) / cv_tr, 100.0f), 30000.0f);
         } else {
             float T_init = (Tv > 150.0f && Tv < 25000.0f)
@@ -644,7 +644,7 @@ __global__ void probe_row_kernel(
     int nx, int ny, int row_j, double inv_2dx, bool is_neq,
     const double* __restrict__ U,
     const double* __restrict__ Tv_hint,
-    double* __restrict__ out_4) {
+    double* __restrict__ probe) {
     if (threadIdx.x != 0 || blockIdx.x != 0 || row_j < 1 || row_j >= ny - 1) return;
     const std::size_t n = static_cast<std::size_t>(nx) * ny;
     auto get_rho = [&](int i, int j) {
@@ -671,8 +671,10 @@ __global__ void probe_row_kernel(
     for (int k = 0; k < NVAR; ++k) Uc[k] = U[static_cast<std::size_t>(k) * n + idx];
     double rho, Y[NS], u, v, p, T = 1000.0, Tv = Tv_hint[idx], a;
     conserved_to_primitive(d_mp, Uc, is_neq, rho, Y, u, v, p, T, Tv, a);
-    out_4[0] = (iprobe + 0.5) / (2.0 * inv_2dx);
-    out_4[1] = p; out_4[2] = T; out_4[3] = T - Tv;
+    probe[0] = (iprobe + 0.5) / (2.0 * inv_2dx);
+    probe[1] = p; probe[2] = T; probe[3] = T - Tv;
+    if constexpr (!ODW_USE_REDUCED_H2_SOLVER)
+        for (int s = 0; s < NS; ++s) probe[4 + s] = Y[s];
 }
 
 // 全域按均匀来流初始化，非均匀条件只在入口面施加。
@@ -783,7 +785,7 @@ int main(int argc, char** argv) try {
     if (cfg.max_steps > 0 && sync_batch > cfg.max_steps) sync_batch = cfg.max_steps;
     if (harmonic_moving && sync_batch > 20) sync_batch = 20;
 
-    MechParams mp = build_default_wu_case1_mech();
+    MechParams mp = cfg.mechanism();
     WuVtTableHost vt;
     vt.build(mp);
     double U_in[NVAR];
@@ -834,7 +836,7 @@ int main(int argc, char** argv) try {
     CK(cudaMalloc(&d_dt_cell,    n * sizeof(double)));
     CK(cudaMalloc(&d_time,       sizeof(double)));
     CK(cudaMalloc(&d_stats3,     3 * sizeof(double)));
-    CK(cudaMalloc(&d_probe,      8 * sizeof(double)));
+    CK(cudaMalloc(&d_probe,      2 * output::probe_width * sizeof(double)));
     CK(cudaMemcpy(d_vt_table, vt.table.data(), vt.bytes(), cudaMemcpyHostToDevice));
 
     int cfl_blocks = static_cast<int>((n + 255) / 256);
@@ -935,7 +937,7 @@ int main(int argc, char** argv) try {
     int row1 = std::max(1, std::min(ny - 2, static_cast<int>(std::round(probe_y1 / cfg.dx))));
     int row2 = std::max(1, std::min(ny - 2, static_cast<int>(std::round(probe_y2 / cfg.dx))));
     std::ofstream fprobe(cfg.out_prefix + "_" + (cfg.is_neq ? "neq" : "eq") + "_probes.csv");
-    fprobe << "t_us,x1_m,p1_Pa,T1_K,dT1_K,x2_m,p2_Pa,T2_K,dT2_K\n";
+    output::probe_header(fprobe);
 
     // 按筛选、混合时间、首个化学子步、刚性补步的顺序提交源项计算。
     auto enqueue_source = [&](double dt_scale, std::size_t n_cells, bool use_lts_loc,
@@ -1068,11 +1070,12 @@ int main(int argc, char** argv) try {
         add_time_device_kernel<<<1, 1, 0, stream>>>(d_dt, d_time);
     };
 
-    // 先做半步源项，随后将相邻的两个半步合并。
-    // Initial half-step for merged Strang splitting
-    enqueue_source(0.5, n, cfg.use_lts, d_dt, d_dt_cell,
-                   cfg.use_overset ? ov.d_bg_iblank : nullptr,
-                   d_active_idx, d_stiff_idx, d_stiff_trem, d_U, d_Tv);
+    // Preserve the legacy initial half-step (zero for cold H2/air).
+    // Custom mixtures can react immediately. Match the CPU's one source update per step.
+    if constexpr (ODW_USE_REDUCED_H2_SOLVER)
+        enqueue_source(0.5, n, cfg.use_lts, d_dt, d_dt_cell,
+                       cfg.use_overset ? ov.d_bg_iblank : nullptr,
+                       d_active_idx, d_stiff_idx, d_stiff_trem, d_U, d_Tv);
     CK(cudaStreamSynchronize(stream));
 
     // 捕获偶数步，使流场和湍流数组交换后回到原来的指针顺序。
@@ -1090,7 +1093,7 @@ int main(int argc, char** argv) try {
     }
 
     double h_time = 0.0, y_wall = 0.0, next_snap = cfg.snap_interval;
-    double h_stats3[3]{}, h_probe[8]{};
+    double h_stats3[3]{}, h_probe[2 * output::probe_width]{};
     int h_act = 0, h_stiff = 0, step = 0, snap_id = 0;
     if (clip_end) CK(cudaMemcpy(h_stats3, d_stats3, 3 * sizeof(double), cudaMemcpyDeviceToHost));
     auto wall0 = std::chrono::steady_clock::now();
@@ -1127,8 +1130,8 @@ int main(int argc, char** argv) try {
         double prev_time = h_time;
         if (!use_curv) {
             probe_row_kernel<<<1, 1, 0, stream>>>(nx, ny, row1, 0.5 * inv_dx, cfg.is_neq, d_U, d_Tv, d_probe);
-            probe_row_kernel<<<1, 1, 0, stream>>>(nx, ny, row2, 0.5 * inv_dx, cfg.is_neq, d_U, d_Tv, d_probe + 4);
-            CK(cudaMemcpyAsync(h_probe, d_probe, 8 * sizeof(double), cudaMemcpyDeviceToHost, stream));
+            probe_row_kernel<<<1, 1, 0, stream>>>(nx, ny, row2, 0.5 * inv_dx, cfg.is_neq, d_U, d_Tv, d_probe + output::probe_width);
+            CK(cudaMemcpyAsync(h_probe, d_probe, 2 * output::probe_width * sizeof(double), cudaMemcpyDeviceToHost, stream));
         }
         CK(cudaMemcpyAsync(&h_time,  d_time,       sizeof(double),     cudaMemcpyDeviceToHost, stream));
         CK(cudaMemcpyAsync(h_stats3, d_stats3,     3 * sizeof(double), cudaMemcpyDeviceToHost, stream));
@@ -1138,9 +1141,9 @@ int main(int argc, char** argv) try {
         y_wall += wy_now * (h_time - prev_time);
 
         if (!use_curv) {
-            fprobe << std::setprecision(8) << h_time * 1e6 << ","
-                   << h_probe[0] << "," << h_probe[1] << "," << h_probe[2] << "," << h_probe[3] << ","
-                   << h_probe[4] << "," << h_probe[5] << "," << h_probe[6] << "," << h_probe[7] << "\n";
+            fprobe << std::setprecision(8) << h_time * 1e6;
+            for (double v : h_probe) fprobe << ',' << v;
+            fprobe << '\n';
         }
 
         double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();

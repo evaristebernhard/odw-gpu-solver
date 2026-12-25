@@ -1,5 +1,5 @@
 // 二维笛卡尔网格的分块黏性输运和 SST 核函数。
-// 每个线程块更新 16×16 个单元，邻层数据供梯度和面通量复用。
+// 每个线程块更新一个方形单元块，邻层数据供梯度和面通量复用。
 // 输入包括守恒量、振动温度、湍流参数和全局或局部步长。
 // 在共享内存中用单精度计算梯度、应力及扩散通量。
 // 两个核分别输出更新后的流场和 k、ω、涡黏度。
@@ -12,7 +12,7 @@ namespace odw2d {
 // ULTRA-FAST SHARED-MEMORY TILED + FP32-FLUX COMPRESSIBLE TURBULENT KERNELS (sm_120)
 // Optimized for GeForce RTX 5060 (sm_120, 1:64 FP64:FP32 throughput ratio):
 // 1. turbulent_viscous_step_tiled_kernel:
-//    - Loads 20x20 FP32 primitive halo + 18x18 FP32 species (s_Y[9]) & ev tile ONCE
+//    - Loads 20x20 FP32 primitive halo + 18x18 FP32 species (s_Y[NS]) & ev tile ONCE
 //      into shared memory (~28.4 KB/block -> 0 neighbor global reads in 4-face loop!).
 //    - Computes gradients, mu_t (algebraic+PySR or external kOmegaSST), viscous stress,
 //      heat flux, and turbulent species/ev diffusion 100% in FP32.
@@ -22,8 +22,8 @@ namespace odw2d {
 //    - Evaluates Menter 2003 SST blending (F1/F2), production, upwind convection,
 //      central diffusion, semi-implicit update, and PySR multiplier 100% in FP32.
 // ============================================================================
-constexpr int TBX = 16;
-constexpr int TBY = 16;
+constexpr int TBX = TILE_SIZE;
+constexpr int TBY = TILE_SIZE;
 
 
 // 平衡模式需从内能中迭代分离振动能，求得共同温度。
@@ -32,7 +32,7 @@ __device__ __forceinline__ float solve_T_eq_f32(
     const float rs_loc[NS], float inv_rho,
     float cv_tr, float hf0, float e_int, float T_init) {
     float T = fminf(fmaxf(T_init, 200.0f), 15000.0f);
-    if (T < 380.0f) return T;
+    if (ODW_USE_REDUCED_H2_SOLVER && T < 380.0f) return T;
     #pragma unroll 1
     for (int it = 0; it < 3; ++it) {
         float ev_mix = 0.0f, cv_vib = 0.0f;
@@ -131,7 +131,7 @@ void turbulent_viscous_step_tiled_kernel(
     __shared__ float s_T  [TBY + 4][TBX + 4];
     __shared__ float s_cv [TBY + 4][TBX + 4];
     __shared__ float s_mul[TBY + 4][TBX + 4];
-    // 18x18 inner+1-ring tile of gradients, mu_t, species Y[9], ev (15 * 324 * 4 = 19,440 B)
+    // 18x18 inner+1-ring tile of gradients, mu_t, species Y[NS], ev (15 * 324 * 4 = 19,440 B)
     // Total shared memory = 29,040 B (~28.4 KB/block -> fits in default 48 KB!)
     __shared__ float s_dudx[TBY + 2][TBX + 2];
     __shared__ float s_dudy[TBY + 2][TBX + 2];
@@ -150,7 +150,7 @@ void turbulent_viscous_step_tiled_kernel(
     const float inv_dx_f = static_cast<float>(inv_dx);
     const float dx_f = 1.0f / inv_dx_f;
 
-    // Stage 1: Cooperatively load 20x20 primitive tile + 18x18 Y[0..8], ev tile (100% FP32)
+    // Stage 1: Cooperatively load 20x20 primitive tile + 18x18 Y[NS], ev tile (100% FP32)
     #pragma unroll 1
     for (int p = tid; p < (TBX + 4) * (TBY + 4); p += TBX * TBY) {
         const int lx = p % (TBX + 4);
@@ -176,12 +176,12 @@ void turbulent_viscous_step_tiled_kernel(
         }
         if (rho < 1e-10f) rho = 1e-10f;
         const float inv_rho = 1.0f / rho;
-        float u = static_cast<float>(U_in[9 * n + id]) * inv_rho;
-        float v = static_cast<float>(U_in[10 * n + id]) * inv_rho;
+        float u = static_cast<float>(U_in[IDX_RHOU * n + id]) * inv_rho;
+        float v = static_cast<float>(U_in[IDX_RHOV * n + id]) * inv_rho;
         const float cv_tr = fmaxf(cv_r * inv_rho, 1.0f);
         const float hf0 = hf0_r * inv_rho;
-        const float e_int = static_cast<float>(U_in[11 * n + id]) * inv_rho - 0.5f * (u * u + v * v);
-        const float ev = is_neq ? fmaxf(0.0f, static_cast<float>(U_in[12 * n + id]) * inv_rho) : 0.0f;
+        const float e_int = static_cast<float>(U_in[IDX_RHOE * n + id]) * inv_rho - 0.5f * (u * u + v * v);
+        const float ev = is_neq ? fmaxf(0.0f, static_cast<float>(U_in[IDX_RHOEV * n + id]) * inv_rho) : 0.0f;
         float T = is_neq ? ((e_int - ev - hf0) / cv_tr) : static_cast<float>(d_Tv[id]);
         if (!is_neq) {
             T = solve_T_eq_f32(d_mp_ptr, rs_loc, inv_rho, cv_tr, hf0, e_int, T);
@@ -365,13 +365,13 @@ void turbulent_viscous_step_tiled_kernel(
     for (int s = 0; s < NS; ++s) {
         U_out[static_cast<std::size_t>(s) * n + idx] = Un[s] * scale;
     }
-    U_out[9  * n + idx] = U_in[9  * n + idx] + fac * static_cast<double>(dMx);
-    U_out[10 * n + idx] = U_in[10 * n + idx] + fac * static_cast<double>(dMy);
-    U_out[11 * n + idx] = U_in[11 * n + idx] + fac * static_cast<double>(dE);
-    const double Uc12 = U_in[12 * n + idx];
+    U_out[IDX_RHOU  * n + idx] = U_in[IDX_RHOU  * n + idx] + fac * static_cast<double>(dMx);
+    U_out[IDX_RHOV * n + idx] = U_in[IDX_RHOV * n + idx] + fac * static_cast<double>(dMy);
+    U_out[IDX_RHOE * n + idx] = U_in[IDX_RHOE * n + idx] + fac * static_cast<double>(dE);
+    const double Uc12 = U_in[IDX_RHOEV * n + idx];
     double ev_new = is_neq ? (Uc12 + fac * static_cast<double>(dev)) : Uc12;
     if (ev_new < 0.0) ev_new = 0.0;
-    U_out[12 * n + idx] = ev_new;
+    U_out[IDX_RHOEV * n + idx] = ev_new;
 }
 
 // ============================================================================
@@ -431,15 +431,15 @@ void sst_step_cartesian_tiled_kernel(
         }
         if (rho < 1e-10f) rho = 1e-10f;
         const float inv_rho = 1.0f / rho;
-        float u = static_cast<float>(U[9 * n + id]) * inv_rho;
-        float v = static_cast<float>(U[10 * n + id]) * inv_rho;
+        float u = static_cast<float>(U[IDX_RHOU * n + id]) * inv_rho;
+        float v = static_cast<float>(U[IDX_RHOV * n + id]) * inv_rho;
         const float R_mix = R_r * inv_rho;
         const float cv_tr = fmaxf(cv_r * inv_rho, 1.0f);
         const float hf0   = hf0_r * inv_rho;
-        const float e_int = static_cast<float>(U[11 * n + id]) * inv_rho - 0.5f * (u * u + v * v);
+        const float e_int = static_cast<float>(U[IDX_RHOE * n + id]) * inv_rho - 0.5f * (u * u + v * v);
         float T;
         if (is_neq) {
-            const float ev = fmaxf(0.0f, static_cast<float>(U[12 * n + id]) * inv_rho);
+            const float ev = fmaxf(0.0f, static_cast<float>(U[IDX_RHOEV * n + id]) * inv_rho);
             T = fminf(fmaxf((e_int - ev - hf0) / cv_tr, 100.0f), 30000.0f);
         } else {
             const float T_guess = fminf(fmaxf((e_int - hf0) / cv_tr, 200.0f), 15000.0f);

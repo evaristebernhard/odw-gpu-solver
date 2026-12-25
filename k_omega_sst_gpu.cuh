@@ -58,10 +58,10 @@ ODW_HD Gas gas_at(const Fields& f, std::size_t n, std::size_t id, turb_detail::F
     }
     rho = fmax(rho, 1e-12);
     const double inv_rho = 1.0 / rho;
-    q = {rho, f.U[9*n + id]*inv_rho, f.U[10*n + id]*inv_rho};
+    q = {rho, f.U[IDX_RHOU*n + id]*inv_rho, f.U[IDX_RHOV*n + id]*inv_rho};
     cv = fmax(cv, 1e-20);
-    const double e = f.U[11*n + id] - 0.5*q.rho*(q.u*q.u + q.v*q.v) - hf;
-    const double ev = f.is_neq ? fmax(f.U[12*n + id], 0.0) : 0.0;
+    const double e = f.U[IDX_RHOE*n + id] - 0.5*q.rho*(q.u*q.u + q.v*q.v) - hf;
+    const double ev = f.is_neq ? fmax(f.U[IDX_RHOEV*n + id], 0.0) : 0.0;
     double T = fmin(30000.0, fmax(100.0, (e - ev) / cv));
     double cv_total = cv;
     if (!f.is_neq) {
@@ -135,7 +135,7 @@ ODW_HD Cell cell_at(const Fields& f, int i, int j, bool noslip) {
     }
     const auto flow = [&](std::size_t index, double rho) {
         const double inv = 1.0 / fmax(rho, 1e-12);
-        return turb_detail::Flow{rho, f.U[9*n + index]*inv, f.U[10*n + index]*inv};
+        return turb_detail::Flow{rho, f.U[IDX_RHOU*n + index]*inv, f.U[IDX_RHOV*n + index]*inv};
     };
     const auto L = flow(l, rl), R = flow(r, rr), T = flow(t, rt);
     auto B = flow(b, rb);

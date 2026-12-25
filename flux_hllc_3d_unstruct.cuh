@@ -11,9 +11,7 @@
 
 namespace odw3d {
 using namespace odw2d;
-constexpr int NVAR3D = 14;
-static_assert(NS == 9 && NVAR == 13, "unexpected chemistry layout");
-// 前九项为组分密度，随后是三向动量、总能量密度和振动能密度。
+// 前 NS 项为组分密度，随后是三向动量、总能量密度和振动能密度。
 struct State {
     double u[NVAR3D];
 };
@@ -74,10 +72,10 @@ struct Gas {
 ODW_HD void pack_chem(const double* U3, double* U2) {
     for (int s = 0; s < NS; ++s)
         U2[s] = U3[s];
-    U2[9] = sqrt(U3[9] * U3[9] + U3[10] * U3[10] + U3[11] * U3[11]);
-    U2[10] = 0.;
-    U2[11] = U3[12];
-    U2[12] = U3[13];
+    U2[IDX_RHOU] = sqrt(U3[IDX3_RHOU] * U3[IDX3_RHOU] + U3[IDX3_RHOV] * U3[IDX3_RHOV] + U3[IDX3_RHOW] * U3[IDX3_RHOW]);
+    U2[IDX_RHOV] = 0.;
+    U2[IDX_RHOE] = U3[IDX3_RHOE];
+    U2[IDX_RHOEV] = U3[IDX3_RHOEV];
 }
 // 热力学量由公共接口反演，速度方向仍从原三维动量恢复。
 ODW_HD Primitive decode(const MechParams& mp, const State& state, Pair turb, bool neq, double& tv,
@@ -88,8 +86,8 @@ ODW_HD Primitive decode(const MechParams& mp, const State& state, Pair turb, boo
     conserved_to_primitive(mp, U2, neq, p.q[Rho], p.q + Y0, unused1, unused2, p.q[P], p.q[Temp], tv, a);
     double inv = 1. / p.q[Rho];
     for (int i = 0; i < 3; ++i)
-        p.q[U + i] = state.u[9 + i] * inv;
-    p.q[Ev] = neq ? state.u[13] * inv : mixture_ev(mp, p.q + Y0, p.q[Temp]);
+        p.q[U + i] = state.u[IDX3_RHOU + i] * inv;
+    p.q[Ev] = neq ? state.u[IDX3_RHOEV] * inv : mixture_ev(mp, p.q + Y0, p.q[Temp]);
     p.q[K] = turb.k * inv;
     p.q[Omega] = turb.w * inv;
     return p;
@@ -228,11 +226,11 @@ ODW_HD double hllc(const MechParams& mp, bool neq, const Primitive& l, const Pri
     for (int j = 0; j < NS; ++j)
         flux.u[j] = mass * a.q[Y0 + j];
     Vec mom = vel * mass + n * p;
-    flux.u[9] = mom.x;
-    flux.u[10] = mom.y;
-    flux.u[11] = mom.z;
-    flux.u[12] = mass * E + p * (u + wn);
-    flux.u[13] = mass * a.q[Ev];
+    flux.u[IDX3_RHOU] = mom.x;
+    flux.u[IDX3_RHOV] = mom.y;
+    flux.u[IDX3_RHOW] = mom.z;
+    flux.u[IDX3_RHOE] = mass * E + p * (u + wn);
+    flux.u[IDX3_RHOEV] = mass * a.q[Ev];
     return mass;
 }
 } // namespace odw3d

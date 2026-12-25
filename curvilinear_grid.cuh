@@ -435,7 +435,7 @@ struct CurvilinearGridDevice {
 
 namespace curvilinear_detail {
 
-constexpr int momentum_x = 9, momentum_y = 10, total_energy = 11;
+constexpr int momentum_x = IDX_RHOU, momentum_y = IDX_RHOV, total_energy = IDX_RHOE;
 
 // 用基址和分量跨度统一访问内部单元及入口状态。
 struct CellView {
@@ -531,7 +531,7 @@ static __device__ __noinline__ void face_flux(int i, int j, bool j_face, int nx,
     hllc_flux_2d_f32(mp, UL, UR, static_cast<float>(fnx), static_cast<float>(fny), is_neq, F, w_n);
     // EQ can start with nonzero rho*ev but has no separate vibrational equation.
     // Suppress the jump against the zero EQ star value.
-    if (!is_neq) F[12] = 0.0f;
+    if (!is_neq) F[IDX_RHOEV] = 0.0f;
     if (at_wall) {
         // 不可穿透壁面只传递法向压力和移动壁面压力功。
         // The impermeable wall transfers normal momentum and does pressure work.
@@ -638,7 +638,7 @@ __device__ inline turb_detail::Cell viscous_cell(
 
     // Stream fast_cell_Y_T's sums from SoA, including R and cv for transport.
     const double inv_rho = 1.0 / fmax(c.flow.rho, 1e-30);
-    double cv = 0.0, R = 0.0, hf = 0.0, ev = is_neq ? U[12*n + id] * inv_rho : 0.0;
+    double cv = 0.0, R = 0.0, hf = 0.0, ev = is_neq ? U[IDX_RHOEV*n + id] * inv_rho : 0.0;
     #pragma unroll 1
     for (int s = 0; s < NS; ++s) {
         const double Y = fmax(U[s*n + id], 0.0) * inv_rho;
@@ -649,7 +649,7 @@ __device__ inline turb_detail::Cell viscous_cell(
         if (!is_neq && Y > 0.0 && sp.n_modes > 0) ev += Y * species_ev(sp, Tv[id]);
     }
     cv = fmax(cv, 1e-12);
-    const double e = U[11*n + id] * inv_rho - 0.5 * (c.flow.u*c.flow.u + c.flow.v*c.flow.v);
+    const double e = U[IDX_RHOE*n + id] * inv_rho - 0.5 * (c.flow.u*c.flow.u + c.flow.v*c.flow.v);
     c.T = fmin(12000.0, fmax(150.0, (e - hf - ev) / cv));
     c.rho_cv = c.flow.rho * cv;
     if (mut_ext) {
@@ -752,7 +752,7 @@ __global__ void turbulent_viscous_curvilinear_kernel(
             dE += hs * flux;
         }
         if (is_neq) {
-            dev += qD * (U_in[12*n + id] * inv_nb - U_in[12*n + idx] * inv_rho);
+            dev += qD * (U_in[IDX_RHOEV*n + id] * inv_nb - U_in[IDX_RHOEV*n + idx] * inv_rho);
         }
     }
     double sum = 0.0;
@@ -764,10 +764,10 @@ __global__ void turbulent_viscous_curvilinear_kernel(
     const double scale = sum > 0.0 ? rho / sum : 1.0;
     #pragma unroll 1
     for (int s = 0; s < NS; ++s) U_out[s*n + idx] = ds[s] * scale;
-    U_out[9*n + idx] = U_in[9*n + idx] + dmx;
-    U_out[10*n + idx] = U_in[10*n + idx] + dmy;
-    U_out[11*n + idx] = U_in[11*n + idx] + dE + dev;
-    U_out[12*n + idx] = is_neq ? fmax(0.0, U_in[12*n + idx] + dev) : U_in[12*n + idx];
+    U_out[IDX_RHOU*n + idx] = U_in[IDX_RHOU*n + idx] + dmx;
+    U_out[IDX_RHOV*n + idx] = U_in[IDX_RHOV*n + idx] + dmy;
+    U_out[IDX_RHOE*n + idx] = U_in[IDX_RHOE*n + idx] + dE + dev;
+    U_out[IDX_RHOEV*n + idx] = is_neq ? fmax(0.0, U_in[IDX_RHOEV*n + idx] + dev) : U_in[IDX_RHOEV*n + idx];
 }
 
 #endif // __CUDACC__

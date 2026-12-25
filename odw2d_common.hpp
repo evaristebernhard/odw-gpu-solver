@@ -53,6 +53,12 @@ inline int print_help(const char* program, bool three_d) {
 #endif
     }
     std::cout << "\n物理模型与时间推进\n"
+                 "  --T1 K                初始和来流温度（默认 300 K）\n"
+#ifdef ODW_CUSTOM_MECH
+                 "  --inflow_Y CSV        按机理顺序指定组分质量分数\n"
+#else
+                 "  --phi X               氢气/空气当量比（默认 1）\n"
+#endif
                  "  --theta DEG           来流倾角（°），从 +x 向 -y 为正，默认 33.0\n"
                  "  --mode eq|neq         EQ 单温，NEQ 双温非平衡（默认）\n"
                  "  --noslip 0|1          0 滑移壁，1 无滑移壁\n"
@@ -87,6 +93,17 @@ inline int print_help(const char* program, bool three_d) {
 // 二维 CPU 入口会重设 dx 和 t_end，三维入口另设网格尺寸和文件名前缀。
 struct SimConfig {
     InflowOptions inflow;
+    double phi = 1.;
+
+    MechParams mechanism() const {
+#ifdef ODW_CUSTOM_MECH
+        auto mp = build_custom_mech();
+        std::copy(inflow.mass_fractions.begin(), inflow.mass_fractions.end(), mp.inflow_y);
+        return mp;
+#else
+        return build_default_wu_case1_mech();
+#endif
+    }
     bool vtk = true, tecplot = false, full_out = true;
 
     static double finite_number(const std::string& key, const std::string& value) {
@@ -99,7 +116,13 @@ struct SimConfig {
 
     // 先解析四个程序共用的参数，返回 false 时由各自的入口继续匹配。
     bool parse_shared(const std::string& key, const std::string& value) {
-        if (key == "--theta") {
+        if (key == "--T1") {
+            T1 = finite_number(key, value);
+            if (T1 <= 0) throw std::invalid_argument("--T1 must be positive");
+        } else if (key == "--phi" && ODW_USE_REDUCED_H2_SOLVER) {
+            phi = finite_number(key, value);
+            if (phi < 0) throw std::invalid_argument("--phi must be nonnegative");
+        } else if (key == "--theta") {
             theta_deg = finite_number(key, value);
         } else if (key == "--out_fmt") {
             vtk = value == "vtk" || value == "both";
@@ -172,7 +195,7 @@ inline double eval_mesh_vy(const SimConfig& cfg, double t) {
 
 // 基准混合物的当量比为 1，剖面和时变扰动在此基础上施加。
 inline InflowValues base_inflow(const SimConfig& cfg) {
-    return {cfg.p1, cfg.T1, cfg.Ma1, 1.};
+    return {cfg.p1, cfg.T1, cfg.Ma1, cfg.phi};
 }
 inline void compute_inflow_conserved(const MechParams& mp, const SimConfig& cfg, double U_in[NVAR]) {
     inflow_conserved(mp, base_inflow(cfg), cfg.is_neq, cfg.theta_deg, U_in);

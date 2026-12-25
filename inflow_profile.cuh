@@ -85,6 +85,25 @@ struct InflowProfile {
 // 主机端持有表数据，view() 返回供各面共用的只读视图。
 struct InflowOptions {
     InflowProfile profile;
+#ifdef ODW_CUSTOM_MECH
+    std::vector<double> mass_fractions;
+
+    void parse_mass_fractions(const std::string& value) {
+        std::istringstream in(value);
+        mass_fractions.resize(NS);
+        double sum = 0;
+        for (int s = 0; s < NS; ++s) {
+            double& y = mass_fractions[s];
+            if ((s && (in >> std::ws).get() != ',') ||
+                !(in >> y) || !std::isfinite(y) || y < 0)
+                throw std::invalid_argument("--inflow_Y expects NS nonnegative mass fractions");
+            sum += y;
+        }
+        if (!(in >> std::ws).eof() || !std::isfinite(sum) || sum <= 0)
+            throw std::invalid_argument("Invalid --inflow_Y");
+        for (double& y : mass_fractions) y /= sum;
+    }
+#endif
     std::vector<InflowPoint> table;
     InflowProfile view() const {
         auto v = profile;
@@ -123,6 +142,9 @@ struct InflowOptions {
     // 先处理文件和波形名称，再把剩余参数解析为有限数值。
     void parse(const std::string& key, const std::string& value) {
         auto& p = profile;
+#ifdef ODW_CUSTOM_MECH
+        if (key == "--inflow_Y") return parse_mass_fractions(value);
+#endif
         if (key == "--inflow_csv") return read_csv(value);
         if (key == "--inflow_unsteady") {
             if (value == "none")
@@ -189,6 +211,11 @@ struct InflowOptions {
 // 氢氧摩尔比为 2φ，归一化后按分子量换算质量分数。
 ODW_HD void inflow_conserved(const MechParams& mp, InflowValues q, bool neq, double theta_deg,
                              double U_in[NVAR]) {
+#ifdef ODW_CUSTOM_MECH
+    const double* Y = mp.inflow_y;
+    double R_mix = 0.;
+    for (int s = 0; s < NS; ++s) R_mix += Y[s] * mp.sp[s].R;
+#else
     // H2/air: 2 phi H2 + 1 O2 + 3.76 N2
     double X[NS] = {2.0 * q.phi, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.76};
     double sum_x = 0.0;
@@ -205,6 +232,7 @@ ODW_HD void inflow_conserved(const MechParams& mp, InflowValues q, bool neq, dou
         Y[s] = X[s] * mp.sp[s].W / W_mix;
 
     double R_mix = RU / W_mix;
+#endif
     double rho = q.p / (R_mix * q.T);
 
     double cv_tr = 0.0, hf0 = 0.0, cv_vib = 0.0;
@@ -227,10 +255,10 @@ ODW_HD void inflow_conserved(const MechParams& mp, InflowValues q, bool neq, dou
 
     for (int s = 0; s < NS; ++s)
         U_in[s] = rho * Y[s];
-    U_in[9] = rho * u1;
-    U_in[10] = rho * v1;
-    U_in[11] = rho * E1;
-    U_in[12] = rho * ev1;
+    U_in[IDX_RHOU] = rho * u1;
+    U_in[IDX_RHOV] = rho * v1;
+    U_in[IDX_RHOE] = rho * E1;
+    U_in[IDX_RHOEV] = rho * ev1;
 }
 
 } // namespace odw2d

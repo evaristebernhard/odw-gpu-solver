@@ -91,12 +91,12 @@ template <bool neq> __global__ void compute_primitives_3d_kernel(const Control* 
 #pragma unroll
         for (int s = 0; s < NS; ++s)
             a.q[Y0 + s] = u.u[s] * inv;
-        Vec m{u.u[9], u.u[10], u.u[11]};
+        Vec m{u.u[IDX3_RHOU], u.u[IDX3_RHOV], u.u[IDX3_RHOW]};
         a.velocity(m * inv);
-        double e = u.u[12] - 0.5 * odw3d::dot(m, m) * inv - u.u[13] - hf;
+        double e = u.u[IDX3_RHOE] - 0.5 * odw3d::dot(m, m) * inv - u.u[IDX3_RHOEV] - hf;
         a.q[Temp] = fmin(30000., fmax(100., e / cv));
         a.q[P] = R * a.q[Temp];
-        a.q[Ev] = u.u[13] * inv;
+        a.q[Ev] = u.u[IDX3_RHOEV] * inv;
         a.q[K] = src.kw[i].k * inv;
         a.q[Omega] = src.kw[i].w * inv;
         tv = vibrational_temperature(a, float(tv));
@@ -116,7 +116,7 @@ template <bool neq> __global__ void compute_primitives_3d_kernel(const Control* 
     d.q[VibT * d.stride + i] = float(tv);
     d.q[Sound * d.stride + i] = float(sound);
     d.q[Cp * d.stride + i] = cp;
-    d.q[Energy * d.stride + i] = float(src.u[i].u[12] / a.q[Rho]);
+    d.q[Energy * d.stride + i] = float(src.u[i].u[IDX3_RHOE] / a.q[Rho]);
     if (!stage) {
         d.peak[i] = fmax(d.peak[i], a.q[P]);
         if (d.active(i))
@@ -142,8 +142,7 @@ __global__ void __launch_bounds__(256) gradients_3d_kernel(const Control* ctl, b
     if (ctl->p.done || i >= d.n)
         return;
     const auto& g = d.g;
-    constexpr int width = 3;
-    static_assert(NQ == 6 * width && Temp == 5 * width);
+    constexpr int width = GRAD_WIDTH;
     int first = width * blockIdx.y;
     float a[width], lo[width], hi[width], phi[width];
     F3 raw[width]{};
@@ -357,9 +356,9 @@ __device__ inline Side reconstruct_fp32(const Step& d, int i, F3 dx, bool second
     return a;
 }
 
-// 前 14 项为主流守恒通量，末两项为 SST 输运通量。
+// 前 NVAR3D 项为主流守恒通量，末两项为 SST 输运通量。
 struct Flux {
-    float f[16]; // species, momentum, total and vibrational energy, rho*k, rho*omega
+    float f[FLUX_SIZE]; // species, momentum, total and vibrational energy, rho*k, rho*omega
 };
 // 用相对法向速度确定波区，返回质量通量供湍流变量迎风取值。
 __device__ inline float hllc_fp32(const Side& l, const Side& r, F3 n, float wn, Flux& out) {
@@ -384,11 +383,11 @@ __device__ inline float hllc_fp32(const Side& l, const Side& r, F3 n, float wn, 
     for (int j = 0; j < NS; ++j)
         out.f[j] = mass * (left ? l.q[Y0 + j] : r.q[Y0 + j]);
     F3 mom = v * mass + n * p;
-    out.f[9] = mom.x;
-    out.f[10] = mom.y;
-    out.f[11] = mom.z;
-    out.f[12] = mass * E + p * (u + wn);
-    out.f[13] = mass * (left ? l.q[Ev] : r.q[Ev]);
+    out.f[IDX3_RHOU] = mom.x;
+    out.f[IDX3_RHOV] = mom.y;
+    out.f[IDX3_RHOW] = mom.z;
+    out.f[IDX3_RHOE] = mass * E + p * (u + wn);
+    out.f[IDX3_RHOEV] = mass * (left ? l.q[Ev] : r.q[Ev]);
     return mass;
 }
 
@@ -400,8 +399,8 @@ __device__ inline void viscous_fp32(const Step& d, int f, int i, int j, int bc, 
     float ak = d.at(K, i), aw = d.at(Omega, i);
     float bk = bc == Inflow ? float(face_state<Profile>(d, f).q[K]) : d.at(K, other);
     float bw = bc == Inflow ? float(face_state<Profile>(d, f).q[Omega]) : d.at(Omega, other);
-    out.f[14] = d.sst ? mass * (mass >= 0 ? ak : bk) : 0.f;
-    out.f[15] = d.sst ? mass * (mass >= 0 ? aw : bw) : 0.f;
+    out.f[NVAR3D] = d.sst ? mass * (mass >= 0 ? ak : bk) : 0.f;
+    out.f[NVAR3D + 1] = d.sst ? mass * (mass >= 0 ? aw : bw) : 0.f;
     // 滑移壁、对称面和出口没有附加黏性通量。
     if (bc == Slip || bc == Symmetry || bc == Outflow)
         return;
@@ -438,13 +437,13 @@ __device__ inline void viscous_fp32(const Step& d, int f, int i, int j, int bc, 
         stress = stress - n * ((rho * ak + rhob * bk) / 3.f);
     float heat =
         wall ? 0.f : 0.5f * (l.conduct + r.conduct) * dot(corrected(Temp, tb - d.at(Temp, i)), n);
-    out.f[9] -= stress.x;
-    out.f[10] -= stress.y;
-    out.f[11] -= stress.z;
-    out.f[12] -= dot(bc == Inflow ? b : (a + b) * 0.5f, stress) + heat;
+    out.f[IDX3_RHOU] -= stress.x;
+    out.f[IDX3_RHOV] -= stress.y;
+    out.f[IDX3_RHOW] -= stress.z;
+    out.f[IDX3_RHOE] -= dot(bc == Inflow ? b : (a + b) * 0.5f, stress) + heat;
     if (d.sst) {
-        out.f[14] -= (wall ? l.mu : 0.5f * (l.dk + r.dk)) * dot(corrected(K, bk - ak), n);
-        out.f[15] -= (wall ? l.mu : 0.5f * (l.dw + r.dw)) * dot(corrected(Omega, bw - aw), n);
+        out.f[NVAR3D] -= (wall ? l.mu : 0.5f * (l.dk + r.dk)) * dot(corrected(K, bk - ak), n);
+        out.f[NVAR3D + 1] -= (wall ? l.mu : 0.5f * (l.dw + r.dw)) * dot(corrected(Omega, bw - aw), n);
     }
 }
 
@@ -481,21 +480,21 @@ __global__ void __launch_bounds__(256) face_flux_3d_kernel(const Control* ctl, b
             r.q[W] = b.z;
         }
     }
-    Flux out;
+    Flux out{};
     float mass = hllc_fp32(l, r, n, wn, out);
     // 不可穿透面将质量通量置零，保留法向压力和移动壁面压力功。
     if (bc >= Slip) {
-        float pw = fmaxf(0.f, dot(F3{out.f[9], out.f[10], out.f[11]}, n));
+        float pw = fmaxf(0.f, dot(F3{out.f[IDX3_RHOU], out.f[IDX3_RHOV], out.f[IDX3_RHOW]}, n));
         out = {};
         mass = 0.f;
-        out.f[9] = pw * n.x;
-        out.f[10] = pw * n.y;
-        out.f[11] = pw * n.z;
-        out.f[12] = pw * wn;
+        out.f[IDX3_RHOU] = pw * n.x;
+        out.f[IDX3_RHOV] = pw * n.y;
+        out.f[IDX3_RHOW] = pw * n.z;
+        out.f[IDX3_RHOE] = pw * wn;
     }
     viscous_fp32<Profile>(d, f, i, j, bc, x - y, n, vy, mass, out);
 #pragma unroll
-    for (int k = 0; k < 16; k += 4) {
+    for (int k = 0; k < FLUX_SIZE; k += 4) {
         float area = normal.w;
         d.flux[(k / 4) * d.nf + f] = {area * out.f[k], area * out.f[k + 1], area * out.f[k + 2],
                                       area * out.f[k + 3]};
