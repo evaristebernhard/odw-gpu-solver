@@ -47,15 +47,14 @@ struct Primitive {
         q[W] = v.z;
     }
 };
-// Only physical inlet faces own a state. Entries for other faces are never read.
-// 只有入口面分配状态，未启用剖面时回退到统一来流。
+// Slots [0,count) store inflow profiles, followed by prescribed patch states.
 struct FaceInlets {
     int count;
     const int* slot;
     const double* y;
     Primitive* values;
     ODW_HD const Primitive& get(int f, int bc, const Primitive& fallback) const {
-        return bc == Inflow && count ? values[slot[f]] : fallback;
+        return (bc == Inflow || bc == PressureOutlet) && values ? values[slot[f]] : fallback;
     }
 };
 // 原始梯度供黏性项使用，对流外推另乘限制系数。
@@ -112,7 +111,7 @@ ODW_HD Gas gas(const MechParams& mp, const Primitive& p, bool neq) {
 // 入口给定状态，出口复制内侧值，壁面按相对网格速度构造镜像。
 ODW_HD Primitive outside(const Primitive& a, const Primitive& inlet, const Face& face, Vec mesh,
                          bool viscous) {
-    if (face.bc == Inflow)
+    if (face.bc == Inflow || face.bc == PressureOutlet)
         return inlet;
     Primitive b = a;
     // 仅黏性计算的无滑移壁反射全部相对速度，其他不可穿透面只反射法向分量。
@@ -147,7 +146,7 @@ ODW_HD void gradients(int c, Grid g, const Primitive* q, const Primitive& inlet,
         if (r >= 0) {
             double dl = fabs(dot(f.x - cell.x, f.n)), dr = fabs(dot(g.cell[r].x - f.x, f.n));
             weight = dl / fmax(dl + dr, 1e-30);
-        } else if (f.bc == Inflow)
+        } else if (f.bc == Inflow || f.bc == PressureOutlet)
             weight = 1.;
         Vec ds = f.n * (sign * f.area * weight / cell.vol);
         for (int j = 0; j < NQ; ++j) {

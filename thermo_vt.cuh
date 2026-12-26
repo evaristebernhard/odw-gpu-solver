@@ -173,7 +173,7 @@ ODW_HD void conserved_to_primitive(
         T = (e_int - ev - hf0_mix) / cv_tr_mix;
         if (T < 100.0) T = 100.0;
         if (T > 30000.0) T = 30000.0;
-        Tv = invert_Tv(mp, Y, ev, Tv > 100.0 ? Tv : T);
+        Tv = mp.n_total_modes ? invert_Tv(mp, Y, ev, Tv > 100.0 ? Tv : T) : T;
         double gamma_f = 1.0 + R_mix / cv_tr_mix;
         p = rho * R_mix * T;
         a = sqrt(gamma_f * R_mix * T);

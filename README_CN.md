@@ -36,6 +36,27 @@ make all MECH=gas.cuh
 
 默认按物质的量配比，加 `--inflow-mass` 改用质量配比。省略 `--inflow` 时默认为第一种组分的纯气体。四个程序均可用 `--inflow_Y` 按头文件顺序传入逗号分隔的质量分数，用 `--T1` 指定初始和来流温度（K）。自定义机理的组分配比不随入口剖面变化。运行不带 `MECH` 的 `make all` 即可恢复内置氢气/空气机理及当量比控制。
 
+## 可压缩冷流
+
+干空气机理只有一个组分（28.9647 g/mol，γ = 1.4），无反应。四个程序均可用 `--chem 0` 跳过化学反应和 V–T 弛豫。有反应时默认取 `1`，无反应时默认取 `0`。
+
+```bash
+make MECH=mechanisms/air_1sp.yaml
+./odw2d_cpu --chem 0 --mode eq --dx 64e-6 --max_steps 20
+./odw3d_gpu --chem 0 --mode eq --mesh_type gmsh --mesh_file duct.msh \
+  --bc 'inlet:total_inlet:pt=110000,tt=300,dir=1;0;0' \
+  --bc 'outlet:pressure_outlet:p=101325' \
+  --bc wall:noslip_wall --bc sym:symmetry --tend 5e-4 --snap 0
+```
+
+三维 CPU 和 GPU 版均可读取 Gmsh 4.1 ASCII 网格，坐标单位为米。导出一阶体单元，每个外部三角形或四边形面须属于一个命名物理组。Gmsh 2.2 仍用 `--msh`。可重复使用 `--bc`，也可用 `--bc_file patches.txt` 每行写一条，支持 `#` 注释。
+
+- 指定质量流量时将入口改为 `--bc 'inlet:massflow_inlet:mdot=6e-5,tt=300'`。两种入口方向均默认为面内法向。流量、压力和温度分别用 kg/s、Pa 和 K。SST 入口湍流强度取 1%。
+- 使用上述入口或压力出口时初场默认静止，可用 `--Ma1` 指定初始马赫数，用 `--p1` 指定初始静压（默认 101325 Pa）。超声速入口外推马赫数，超声速出口忽略背压。
+- `noslip_wall` 为绝热无滑移壁，`slip_wall` 和 `symmetry` 为法向速度为零的无剪切边界。命名边界在末步输出面积、向外质量流量（流入为负）、平均静压、平均总压和平均马赫数。内置网格可用 `--patch_stats 1` 开启统计。
+
+运行 `python3 tests/v02_industrial_flow_checks.py` 可在临时目录构建空气机理并生成管道算例。运行 `make all` 恢复氢气/空气机理。
+
 ## 八组短算例
 
 以下命令在同一个 Bash 终端运行。先建临时输出目录，避免覆盖已有结果。示例用于检查配置和输出，步数不足以判断流场是否收敛。

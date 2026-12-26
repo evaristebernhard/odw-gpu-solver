@@ -12,6 +12,8 @@
 #include "turb_sst_3d_unstruct.cuh"
 #include "overset_3d.cuh"
 #include "tecplot_mesh_3d.hpp"
+#include "gmsh_reader_3d.hpp"
+#include "patch_stats_3d.hpp"
 #include <chrono>
 #include <memory>
 #include <limits>
@@ -25,7 +27,9 @@ struct Options {
     int nx = 100, ny = 50, nz = 4, order = 2, turb = 0;
     double Lz = 0.0004;
     string kind = "hex", msh, foam;
-    bool noslip = false;
+    bool noslip = false, patch_stats = false;
+    string mesh_file;
+    PatchOptions patches;
     PaSRConfig pasr;
     Overset3DConfig ov;
 #ifdef __CUDACC__
@@ -37,6 +41,7 @@ struct Options {
 inline Options parse(int argc, char** argv) {
     Options o;
     auto& s = o.sim;
+    bool initial_mach = false;
     for (int i = 1; i < argc; ++i) {
         string key = argv[i];
         if (i + 1 == argc)
@@ -65,6 +70,20 @@ inline Options parse(int argc, char** argv) {
         if (s.parse_shared(key, value)) continue;
         if (key == "--mesh_type")
             o.kind = value;
+        else if (key == "--mesh_file")
+            o.mesh_file = value;
+        else if (key == "--bc")
+            o.patches.add(value);
+        else if (key == "--bc_file")
+            o.patches.load(value);
+        else if (key == "--patch_stats") {
+            if (value != "0" && value != "1") throw std::invalid_argument("--patch_stats expects 0 or 1");
+            o.patch_stats = value == "1";
+        } else if (key == "--Ma1") {
+            s.Ma1 = number();
+            initial_mach = true;
+        } else if (key == "--p1")
+            s.p1 = number();
         else if (key == "--msh")
             o.msh = value;
         else if (key == "--polymesh")
@@ -136,7 +155,12 @@ inline Options parse(int argc, char** argv) {
             throw std::invalid_argument("unknown option or invalid value: " + key + " " + value);
     }
     s.inflow.validate();
-    if ((o.kind != "hex" && o.kind != "tet") || (!o.msh.empty() && !o.foam.empty()) ||
+    bool gmsh = o.kind == "gmsh";
+    if (gmsh != !o.mesh_file.empty() || (gmsh && (!o.foam.empty() || !o.msh.empty())))
+        throw std::invalid_argument("use --mesh_type gmsh with --mesh_file <path.msh> only");
+    for (const auto& item : o.patches.specs)
+        if (!initial_mach && item.second.type < Slip) s.Ma1 = 0.;
+    if (s.Ma1 < 0 || s.p1 <= 0 || (o.kind != "hex" && o.kind != "tet" && o.kind != "gmsh") || (!o.msh.empty() && !o.foam.empty()) ||
         (o.order != 1 && o.order != 2) || (o.turb != 0 && o.turb != 2) || s.cfl <= 0 || s.cfl > 1 ||
         s.t_end <= 0 || s.snap_interval < 0 || s.move_freq < 0 || o.pasr.C_mix < 0 ||
         !std::isfinite(o.pasr.C_mix) || s.out_prefix.empty())
@@ -193,40 +217,6 @@ struct Storage {
     }
 };
 
-// 将稀疏的物理入口面号映射到连续数组，按面心高度采样。
-inline FaceInlets allocate_inlets(Storage& mem, const Mesh3D& m) {
-    vector<int> slots(m.nfaces, -1);
-    vector<double> y;
-    for (int f = 0; f < m.nfaces; ++f) {
-        if (m.bc_type[f] != Inflow) continue;
-        slots[f] = int(y.size());
-        y.push_back(m.yf[f]);
-    }
-    if (y.empty()) return {};
-    return {int(y.size()), mem.copy(slots), mem.copy(y), mem.allocate<Primitive>(y.size())};
-}
-
-// 将公共入口守恒量转换为三维面状态，展向速度为零。
-ODW_HD Primitive face_inflow(const MechParams& mp, InflowValues q, bool neq, double theta) {
-    double u[NVAR];
-    inflow_conserved(mp, q, neq, theta, u);
-    Primitive result{};
-    double rho = 0;
-    for (int s = 0; s < NS; ++s)
-        rho += u[s];
-    result.q[Rho] = rho;
-    result.q[U] = u[IDX_RHOU] / rho;
-    result.q[V] = u[IDX_RHOV] / rho;
-    result.q[P] = q.p;
-    result.q[Temp] = q.T;
-    result.q[Ev] = u[IDX_RHOEV] / rho;
-    for (int s = 0; s < NS; ++s)
-        result.q[Y0 + s] = u[s] / rho;
-    result.q[K] = k_in;
-    result.q[Omega] = omega_in;
-    return result;
-}
-
 // 一个时间层由主流守恒量和 SST 输运量组成。
 struct Flow {
     State* u;
@@ -256,6 +246,7 @@ struct Step {
     double* scratch;
     const int* iblank;
     FaceInlets faces;
+    PatchView patches;
     ODW_HD bool active(int i) const { return !iblank || iblank[i] == Active; }
     OversetFields fields() const { return {base.u, base.kw, tv}; }
 };
@@ -354,6 +345,9 @@ template <Task task> ODW_HD void execute(const Step& d, int i) {
         Primitive l = reconstruct(f.l, f.x, g, d.q, d.grad, d.second);
         Primitive r = f.r >= 0 ? reconstruct(f.r, f.x, g, d.q, d.grad, d.second)
                                : outside(l, inlet, f, d.mesh, false);
+        // Characteristic states already live on the face. Use their physical
+        // flux without a second Riemann jump (especially for prescribed mdot).
+        if (f.r < 0 && d.faces.values && d.faces.slot[i] >= d.faces.count) l = r;
         State flux;
         double mass = hllc(*d.mp, d.neq, l, r, f.n, d.mesh, flux);
         // 不可穿透面只保留法向压力及压力功，随后再叠加黏性项。
@@ -412,7 +406,7 @@ template <Task task> ODW_HD void execute(const Step& d, int i) {
             mark_bad(d.bad, i);
         dst.u[i] = result;
         dst.kw[i] = kw;
-        if (d.corrector) {
+        if (d.corrector && d.taum) {
             double rho = 0;
             for (int s = 0; s < NS; ++s)
                 rho += result.u[s];
@@ -463,6 +457,21 @@ template <Task task> inline void launch(const Step& d, int n) {
 }
 inline void prepare(const Step& d, int n) {
     launch<Task::Decode>(d, n);
+    for (int i = 0; i < d.patches.count; ++i) {
+        auto& r = d.patches.ranges[i];
+        double mean_p = 0.;
+        if (r.bc.mdot > 0)
+            for (int j = r.begin; j < r.end; ++j) {
+                auto& f = d.patches.faces[j];
+                mean_p += d.q[f.cell].q[P] * f.area / r.area;
+            }
+#pragma omp parallel for schedule(static)
+        for (int j = r.begin; j < r.end; ++j) {
+            auto& f = d.patches.faces[j];
+            d.faces.values[d.faces.count + j] =
+                patch_state(*d.mp, d.neq, d.q[f.cell], d.inlet, r, f, d.mesh, mean_p);
+        }
+    }
     launch<Task::Gradient>(d, n);
     launch<Task::Properties>(d, n);
 }
@@ -503,7 +512,8 @@ inline double schlieren(const Mesh3D& m, int i, const output::Data& data) {
 // 只读已接受的时间层，按需恢复湍流诊断量并输出当前网格。
 inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, Storage& mem,
                      const Step& d, double time, int step, const string& stem, output::Tecplot& dat,
-                     const vector<int>* iblank = nullptr, bool foreground = false) {
+                     const vector<int>* iblank = nullptr, bool foreground = false,
+                     const PatchLayout* summary = nullptr) {
     int n = m.ncells;
     vector<State> state(n);
     vector<double> peak(n), tv(n);
@@ -562,6 +572,7 @@ inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, 
     for (int j = 0; j < output::Density; ++j)
         std::cout << " " << output::names[j] << "=[" << lo[j] << "," << hi[j] << "]";
     std::cout << " max(T-Tv)=" << delta << std::endl;
+    if (summary) patch_summary(m, *summary, s, mp, d.inlet, time, state, tv);
 }
 
 #ifndef __CUDACC__
@@ -593,10 +604,12 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
     d.local_dt = mem.allocate<double>(n);
     d.Fface = mem.allocate<State>(nf);
     d.Fkw = mem.allocate<Pair>(nf);
-    d.taum = mem.allocate<float>(n);
-    d.remaining = mem.allocate<double>(n);
-    d.stiff = mem.allocate<int>(n);
-    d.count = mem.allocate<int>(1);
+    if (s.chem) {
+        d.taum = mem.allocate<float>(n);
+        d.remaining = mem.allocate<double>(n);
+        d.stiff = mem.allocate<int>(n);
+        d.count = mem.allocate<int>(1);
+    }
     d.bad = mem.allocate<int>(1);
     d.scratch = mem.allocate<double>((n + 127) / 128);
 }
@@ -655,12 +668,14 @@ inline double advance_grid(Storage& mem, Step& d, const Mesh3D& m, const Options
         d.dt *= 0.5;
     }
     // 输运成功后才推进源项，化学检查通过再交换新旧时间层。
-    mem.clear(d.count);
-    launch<Task::Tier1>(d, n);
-    launch<Task::Tier2>(d, n);
-    int bad = mem.read(d.bad);
-    if (bad)
-        throw std::runtime_error("invalid chemistry in cell " + std::to_string(bad - 1));
+    if (s.chem) {
+        mem.clear(d.count);
+        launch<Task::Tier1>(d, n);
+        launch<Task::Tier2>(d, n);
+        int bad = mem.read(d.bad);
+        if (bad)
+            throw std::runtime_error("invalid chemistry in cell " + std::to_string(bad - 1));
+    }
     std::swap(d.base, d.next);
     return d.dt >= stop - time ? stop : time + d.dt;
 }
@@ -682,31 +697,34 @@ inline int solve(const Options& o) {
     {
         mesh_detail::Walls walls;
         auto* physical = o.ov.enabled && o.turb == 2 ? &walls : nullptr;
-        bool generated = o.foam.empty() && o.msh.empty();
-        m = !o.foam.empty() ? read_polymesh_3d(o.foam, o.noslip, physical)
-            : !o.msh.empty() ? read_gmsh_3d(o.msh, o.noslip, physical)
-            : make_mesh_3d(o.nx, o.ny, o.nz, s.Lx, s.Ly, o.Lz, o.kind == "tet", o.noslip, physical);
+        auto overrides = o.patches.overrides();
+        bool generated = o.foam.empty() && o.msh.empty() && o.mesh_file.empty();
+        m = o.kind == "gmsh" ? mesh_detail::Gmsh41(o.mesh_file, o.noslip).load(physical, overrides)
+            : !o.foam.empty() ? read_polymesh_3d(o.foam, o.noslip, physical, overrides)
+            : !o.msh.empty() ? read_gmsh_3d(o.msh, o.noslip, physical, overrides)
+            : make_mesh_3d(o.nx, o.ny, o.nz, s.Lx, s.Ly, o.Lz, o.kind == "tet", o.noslip, physical, overrides);
         if (o.ov.enabled)
             ov.build(o.ov, m, generated ? o.nz : 0, walls);
     }
     std::cout << "cells=" << m.ncells << " faces=" << m.nfaces
               << " boundary=" << std::count(m.neighbour.begin(), m.neighbour.end(), -1)
               << " volume=" << std::accumulate(m.V.begin(), m.V.end(), 0.) << std::endl;
+    PatchLayout layout(m, o.patches, s.inflow.profile.active());
     Storage mem;
     Step d{};
     MechParams mp = s.mechanism();
     WuVtTableHost vt;
-    vt.build(mp);
+    if (s.chem) vt.build(mp);
 #ifdef __CUDACC__
     gpu::set_constants(mp, vt.meta, s.is_neq);
 #else
     d.mp = mem.allocate(1, &mp);
     d.vt = mem.allocate(1, &vt.meta);
 #endif
-    d.table = mem.copy(vt.table);
+    if (s.chem) d.table = mem.copy(vt.table);
     d.neq = s.is_neq;
     d.sst = o.turb == 2;
-    d.cmix = o.pasr.enabled ? o.pasr.C_mix : 0.f;
+    d.cmix = s.chem && o.pasr.enabled ? o.pasr.C_mix : 0.f;
     d.kmin = o.pasr.kappa_min;
     // 插入展向动量槽后，总能和振动能的下标各后移一位。
     double inlet2[NVAR];
@@ -717,12 +735,39 @@ inline int solve(const Options& o) {
     inlet.u[IDX3_RHOEV] = inlet2[IDX_RHOEV];
     double rho = std::accumulate(inlet.u, inlet.u + NS, 0.);
     Pair kw{rho * k_in, rho * omega_in};
+    for (const auto& r : layout.ranges)
+        if (r.bc.type == Inflow) {
+            double u = inlet.u[IDX3_RHOU] / rho, v = inlet.u[IDX3_RHOV] / rho;
+            kw.k = rho * inlet_k(u * u + v * v);
+        }
     double tv = s.T1, a;
     d.inlet = decode(mp, inlet, kw, d.neq, tv, a);
     // Copy only common settings and read-only chemistry tables before allocating grids.
     Step fg = d;
     initialize_grid(mem, d, m, s, inlet, kw, tv);
-    if (s.inflow.profile.active()) d.faces = allocate_inlets(mem, m);
+    if (!layout.y.empty() || !layout.faces.empty()) {
+        d.faces = {int(layout.y.size()), mem.copy(layout.slots),
+                   layout.y.empty() ? nullptr : mem.copy(layout.y),
+                   mem.allocate<Primitive>(layout.y.size() + layout.faces.size())};
+        if (!layout.faces.empty()) {
+#ifdef __CUDACC__
+            // Independent face states scale across SMs. Keep each mass-flow
+            // patch together for its common pressure reduction.
+            vector<PatchRange> ranges;
+            for (auto r : layout.ranges) {
+                int end = r.end;
+                while (r.begin < end) {
+                    r.end = r.bc.mdot > 0 ? end : std::min(end, r.begin + gpu::block);
+                    ranges.push_back(r);
+                    r.begin = r.end;
+                }
+            }
+#else
+            const auto& ranges = layout.ranges;
+#endif
+            d.patches = {int(ranges.size()), mem.copy(ranges), mem.copy(layout.faces)};
+        }
+    }
     const Donors3D<4>* to_fg = nullptr;
     const Donors3D<8>* to_bg = nullptr;
     int nfg = int(ov.fg_donors.size()), nbg = int(ov.bg_donors.size());
@@ -777,8 +822,10 @@ inline int solve(const Options& o) {
         if (time >= next_snap || time >= s.t_end || step == s.max_steps) {
             string suffix = o.ov.enabled ? "_snap" + std::to_string(++snap) : "_" + std::to_string(step);
             output::Tecplot dat(s.tecplot, s.out_prefix + suffix, time);
+            bool summary = (time >= s.t_end || step == s.max_steps) &&
+                           (m.named || o.patch_stats || !o.patches.specs.empty());
             snapshot(m, mp, s, mem, d, time, step, s.out_prefix + suffix, dat,
-                     o.ov.enabled ? &ov.bg_iblank : nullptr);
+                     o.ov.enabled ? &ov.bg_iblank : nullptr, false, summary ? &layout : nullptr);
             if (o.ov.enabled)
                 snapshot(ov.fg, mp, s, mem, fg, time, step, s.out_prefix + "_fg" + suffix, dat,
                          &ov.fg_iblank, true);

@@ -746,7 +746,7 @@ int main(int argc, char** argv) try {
 
     MechParams mp = cfg.mechanism();
     WuVtTableHost vt;
-    vt.build(mp);
+    if (cfg.chem) vt.build(mp);
     double U_in[NVAR];
     compute_inflow_conserved(mp, cfg, U_in);
 
@@ -784,19 +784,21 @@ int main(int argc, char** argv) try {
     CK(cudaMalloc(&d_U1,         n * NVAR * sizeof(double)));
     CK(cudaMalloc(&d_Tv,         n * sizeof(double)));
     CK(cudaMalloc(&d_pmax,       n * sizeof(double)));
-    CK(cudaMalloc(&d_vt_table,   vt.bytes()));
-    CK(cudaMalloc(&d_active_idx, n * sizeof(int)));
-    CK(cudaMalloc(&d_active_cnt, sizeof(int)));
-    CK(cudaMalloc(&d_stiff_idx,  n * sizeof(int)));
-    CK(cudaMalloc(&d_stiff_trem, n * sizeof(double)));
-    CK(cudaMalloc(&d_stiff_cnt,  sizeof(int)));
+    if (cfg.chem) {
+        CK(cudaMalloc(&d_vt_table,   vt.bytes()));
+        CK(cudaMalloc(&d_active_idx, n * sizeof(int)));
+        CK(cudaMalloc(&d_active_cnt, sizeof(int)));
+        CK(cudaMalloc(&d_stiff_idx,  n * sizeof(int)));
+        CK(cudaMalloc(&d_stiff_trem, n * sizeof(double)));
+        CK(cudaMalloc(&d_stiff_cnt,  sizeof(int)));
+    }
     CK(cudaMalloc(&d_dt,         sizeof(double)));
     CK(cudaMalloc(&d_dt_fg,      sizeof(double)));
     CK(cudaMalloc(&d_dt_cell,    n * sizeof(double)));
     CK(cudaMalloc(&d_time,       sizeof(double)));
     CK(cudaMalloc(&d_stats3,     3 * sizeof(double)));
     CK(cudaMalloc(&d_probe,      2 * output::probe_width * sizeof(double)));
-    CK(cudaMemcpy(d_vt_table, vt.table.data(), vt.bytes(), cudaMemcpyHostToDevice));
+    if (cfg.chem) CK(cudaMemcpy(d_vt_table, vt.table.data(), vt.bytes(), cudaMemcpyHostToDevice));
 
     int cfl_blocks = static_cast<int>((n + 255) / 256);
     double *d_bdt = nullptr, *d_bT = nullptr, *d_bdT = nullptr;
@@ -849,9 +851,11 @@ int main(int argc, char** argv) try {
             }
         }
         ov_substeps = std::max(1, static_cast<int>(std::ceil(cfg.dx / ov.fg_dx)));
-        CK(cudaMalloc(&d_fg_act_idx,    ov.fg_size() * sizeof(int)));
-        CK(cudaMalloc(&d_fg_stiff_idx,  ov.fg_size() * sizeof(int)));
-        CK(cudaMalloc(&d_fg_stiff_trem, ov.fg_size() * sizeof(double)));
+        if (cfg.chem) {
+            CK(cudaMalloc(&d_fg_act_idx,    ov.fg_size() * sizeof(int)));
+            CK(cudaMalloc(&d_fg_stiff_idx,  ov.fg_size() * sizeof(int)));
+            CK(cudaMalloc(&d_fg_stiff_trem, ov.fg_size() * sizeof(double)));
+        }
     }
 
     cudaStream_t stream = nullptr;
@@ -893,7 +897,7 @@ int main(int argc, char** argv) try {
         CK(cudaMalloc(&d_taum, n * sizeof(float)));
         CK(cudaMemset(d_taum, 0, n * sizeof(float)));
     }
-    double vram_mb = (2.0 * n * NVAR * 8 + 4.0 * n * 8 + 2.0 * n * 4 + vt.bytes() + (turb_mode == 2 ? 6.0 * n * 8 : 0.0)) / (1024.0 * 1024.0);
+    double vram_mb = (2.0 * n * NVAR * 8 + 4.0 * n * 8 + (cfg.chem ? 2.0 * n * 4 : 0.) + vt.bytes() + (turb_mode == 2 ? 6.0 * n * 8 : 0.0)) / (1024.0 * 1024.0);
     std::cout << "GPU: " << prop.name << " (SM " << prop.major << "." << prop.minor << ", " << prop.multiProcessorCount << " SMs)\n"
               << "ODW2D GPU V4-OPT (" << (cfg.is_neq ? "NEQ" : "EQ")
               << (cfg.use_diffusion ? ", Fick-Diff" : "")
@@ -930,6 +934,7 @@ int main(int argc, char** argv) try {
                               const int* iblank_ptr, int* act_idx, int* st_idx, double* st_trem,
                               double* U_ptr, double* Tv_ptr, float* taum_ptr = nullptr,
                               bool foreground = false) {
+        if (!cfg.chem) return;
         int blks = static_cast<int>((n_cells + 255) / 256);
         reset_counters_kernel<<<1, 1, 0, stream>>>(d_active_cnt, d_stiff_cnt);
         build_active_list_kernel<<<blks, 256, 0, stream>>>(n_cells, cfg.is_neq, U_ptr, iblank_ptr, act_idx, d_active_cnt);
@@ -1137,8 +1142,10 @@ int main(int argc, char** argv) try {
             CK(cudaMemcpyAsync(h_probe, d_probe, 2 * output::probe_width * sizeof(double), cudaMemcpyDeviceToHost, stream));
         }
         CK(cudaMemcpyAsync(&h_time, d_time, sizeof(double), cudaMemcpyDeviceToHost, stream));
-        CK(cudaMemcpyAsync(&h_act,   d_active_cnt, sizeof(int),        cudaMemcpyDeviceToHost, stream));
-        CK(cudaMemcpyAsync(&h_stiff, d_stiff_cnt,  sizeof(int),        cudaMemcpyDeviceToHost, stream));
+        if (cfg.chem) {
+            CK(cudaMemcpyAsync(&h_act,   d_active_cnt, sizeof(int),        cudaMemcpyDeviceToHost, stream));
+            CK(cudaMemcpyAsync(&h_stiff, d_stiff_cnt,  sizeof(int),        cudaMemcpyDeviceToHost, stream));
+        }
         CK(cudaStreamSynchronize(stream));
         if (!use_curv) {
             fprobe << std::setprecision(8) << h_time * 1e6;

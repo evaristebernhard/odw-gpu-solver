@@ -1,0 +1,20 @@
+description: Calorically perfect dry air, gamma = 1.4.
+elements:
+- symbol: Air
+  atomic-weight: 28.9647
+phases:
+- name: air
+  thermo: ideal-gas
+  elements: [Air]
+  species: [AIR]
+  state: {T: 300.0, P: 1 atm}
+species:
+- name: AIR
+  composition: {Air: 1}
+  geometry: linear
+  thermo:
+    model: NASA7
+    temperature-ranges: [100.0, 20000.0]
+    data:
+    - [3.5, 0, 0, 0, 0, 0, 0]
+reactions: []

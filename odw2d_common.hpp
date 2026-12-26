@@ -26,6 +26,9 @@ inline int print_help(const char* program, bool three_d) {
                      "  --mesh_type hex|tet   六面体或四面体，默认 hex\n"
                      "  --nx N --ny N --nz N  各向分块数，默认 100×50×4\n"
                      "  --Lx X --Ly Y --Lz Z  计算域尺寸，默认 0.006×0.003×0.0004\n"
+                     "  --mesh_type gmsh --mesh_file 文件   Gmsh 4.1 ASCII\n"
+                     "  --bc patch:type[:k=v,...] --bc_file 文件 --patch_stats 0|1\n"
+                     "  --Ma1 M --p1 Pa       初始马赫数和静压\n"
                      "  --msh 文件            Gmsh 2.2 ASCII\n"
                      "  --polymesh 目录       OpenFOAM 串行 ASCII polyMesh\n"
                      "  --order 1|2           一阶常值或二阶受限重构（默认 2）\n"
@@ -60,6 +63,7 @@ inline int print_help(const char* program, bool three_d) {
                  "  --phi X               氢气/空气当量比（默认 1）\n"
 #endif
                  "  --theta DEG           来流倾角（°），从 +x 向 -y 为正，默认 33.0\n"
+                 "  --chem 0|1            化学和 V-T 弛豫（有反应时默认开启）\n"
                  "  --mode eq|neq         EQ 单温，NEQ 双温非平衡（默认）\n"
                  "  --noslip 0|1          0 滑移壁，1 无滑移壁\n"
                  "  --pasr 0|1 --pasr_cmix C   湍流下启用 PaSR，混合系数默认 0.1\n"
@@ -92,6 +96,7 @@ inline int print_help(const char* program, bool three_d) {
 // 二维 CPU 入口会重设 dx 和 t_end，三维入口另设网格尺寸和文件名前缀。
 struct SimConfig {
     InflowOptions inflow;
+    bool chem = NR > 0;
     double phi = 1.;
 
     MechParams mechanism() const {
@@ -117,7 +122,10 @@ struct SimConfig {
     bool parse_shared(const std::string& key, const std::string& value) {
         if (value.empty() || value.rfind("--", 0) == 0)
             throw std::invalid_argument("Missing value for " + key);
-        if (key == "--mode") {
+        if (key == "--chem") {
+            if (value != "0" && value != "1") throw std::invalid_argument("--chem expects 0 or 1");
+            chem = value == "1";
+        } else if (key == "--mode") {
             if (value != "eq" && value != "neq")
                 throw std::invalid_argument("--mode expects eq or neq, got " + value);
             is_neq = value == "neq";

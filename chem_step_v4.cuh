@@ -364,6 +364,7 @@ ODW_HD double advance_chem_single_substep(
     double& Tv_hint,
     float pasr_tau_m = 0.0f,
     float pasr_kmin = 0.05f) {
+    if constexpr (NR == 0) return Diagnostic ? 1.0 : 0.0;
     constexpr int keep[6] = {1, 3, 4, 5, 6, 7};
     constexpr double h_half[6] = {0.5, 0.0, 0.5, 1.0, 0.5, 1.0};
     constexpr double o_half[6] = {0.0, 0.5, 0.5, 0.5, 1.0, 1.0};

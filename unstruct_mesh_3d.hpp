@@ -44,7 +44,7 @@ ODW_HD Vec cross(Vec a, Vec b) {
 }
 
 // 边界枚举从 Slip 起均为不可穿透面，通量计算依赖这个顺序。
-enum Boundary { Internal, Inflow, Outflow, Slip, NoSlip, Symmetry };
+enum Boundary { Internal, Inflow, Outflow, PressureOutlet, Slip, NoSlip, Symmetry };
 // 每个面只存一次，单元通过偏移表查面号和相对该单元的方向符号。
 struct Mesh3D {
     int ncells = 0, nfaces = 0;
@@ -52,12 +52,16 @@ struct Mesh3D {
     vector<double> V, xc, yc, zc, y_wall, h_min;
     vector<int> cell_face_off, cell_face_idx, cell_face_sign;
     vector<int> vtk_cell_types, vtk_conn, vtk_off{0};
-    vector<int> owner, neighbour, bc_type;
+    vector<int> owner, neighbour, bc_type, patch;
+    vector<string> patch_names;
+    bool named = false;
+    Vec normal(int f) const { return Vec{Sfx[f], Sfy[f], Sfz[f]} * (1. / Sf[f]); }
     vector<double> Sfx, Sfy, Sfz, Sf, xf, yf, zf;
 };
 
 namespace mesh_detail {
 using Polygon = vector<int>;
+using Overrides = std::map<string, int>;
 inline void require(bool ok, const string& why) {
     if (!ok)
         throw std::runtime_error("mesh: " + why);
@@ -185,6 +189,12 @@ struct Builder {
     Mesh3D m;
     vector<Polygon> faces;
     std::map<Polygon, int> ids;
+    std::map<string, int> patches;
+    int patch(const string& name) {
+        auto entry = patches.emplace(name, size32(m.patch_names.size()));
+        if (entry.second) m.patch_names.push_back(name);
+        return entry.first->second;
+    }
     bool noslip;
     explicit Builder(bool wall) : noslip(wall) {}
     Vec point(int i) const { return m.points.at(i); }
@@ -198,6 +208,7 @@ struct Builder {
             m.owner.push_back(cell);
             m.neighbour.push_back(-1);
             m.bc_type.push_back(-1);
+            m.patch.push_back(-1);
         } else {
             int f = it.first->second;
             require(m.neighbour[f] < 0 && m.owner[f] != cell, "non-manifold face");
@@ -207,7 +218,7 @@ struct Builder {
     }
     // Gmsh first-order volume element numbering, outward cyclic face order.
     // 按单元类型拆成朝外的有向面，节点绕序决定面积矢量方向。
-    void add_cell(int kind, Polygon v) {
+    void add_cell(int kind, Polygon v, bool strict = false) {
         static const vector<Polygon> templates[] = {
             {{0, 2, 1}, {0, 1, 3}, {1, 2, 3}, {2, 0, 3}},
             {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}},
@@ -217,6 +228,7 @@ struct Builder {
         int j = (kind == 4 || kind == 6) ? 2 : 3;
         Vec a = point(v[0]);
         double det = dot(cross(point(v[1]) - a, point(v[j]) - a), point(v[j + 1]) - a);
+        if (strict) require(det > 0, "non-positive volume or inverted element in cell " + std::to_string(m.ncells));
         require(det != 0, "degenerate volume element");
         if (det < 0) {
             std::swap(v[1], v[j]);
@@ -243,7 +255,7 @@ struct Builder {
     }
 
     // 汇总面几何，构造单元到面的压缩邻接表，再计算体积和形心。
-    Mesh3D finish(bool poly = false, Walls* physical_walls = nullptr) {
+    Mesh3D finish(bool poly = false, Walls* physical_walls = nullptr, const Overrides& overrides = {}) {
         ids.clear();
         const int n = m.ncells, nf = m.nfaces = size32(faces.size());
         require(n > 0 && nf > 0 && nf < INT_MAX / 2, "invalid mesh size");
@@ -262,8 +274,16 @@ struct Builder {
                 s = s + cross(point(v[i - 1]) - a, point(v[i]) - a) * 0.5;
             double area = norm(s);
             require(area > 0 && std::isfinite(area), "degenerate face");
-            if (r < 0 && m.bc_type[f] < 0)
-                m.bc_type[f] = by_normal(s, noslip);
+            if (r < 0) {
+                if (m.bc_type[f] < 0) m.bc_type[f] = by_normal(s, noslip);
+                if (m.patch[f] < 0) {
+                    int bc = m.bc_type[f];
+                    m.patch[f] = patch(bc == Inflow ? (s.y > fabs(s.x) ? "top" : "inlet")
+                                       : bc == Outflow ? "outlet" : bc == Symmetry ? "sym" : "wall");
+                } else m.named = true;
+                auto it = overrides.find(m.patch_names[m.patch[f]]);
+                if (it != overrides.end()) m.bc_type[f] = it->second;
+            }
             for (size_t i = 2; i < v.size(); ++i) {
                 Vec b = point(v[i - 1]), c = point(v[i]), t = cross(b - a, c - a);
                 moment = moment + (a + b + c) * (dot(s, t) / (6 * area * area));
@@ -278,6 +298,8 @@ struct Builder {
             m.yf.push_back(moment.y);
             m.zf.push_back(moment.z);
         }
+        for (const auto& entry : overrides)
+            require(patches.count(entry.first), "unknown boundary patch " + entry.first);
         std::partial_sum(m.cell_face_off.begin(), m.cell_face_off.end(), m.cell_face_off.begin());
         auto cursor = m.cell_face_off;
         m.cell_face_idx.resize(cursor.back());
@@ -328,7 +350,7 @@ struct Builder {
                 m.vtk_off.push_back(size32(m.vtk_conn.size()));
             // 正体积和封闭面矢量和是后续有限体积计算的几何前提。
             require(vol > 0 && std::isfinite(vol) && norm(closure) < 1e-9 * surface,
-                    "open or inverted cell " + std::to_string(c));
+                    "open cell or non-positive cell volume " + std::to_string(c));
             Vec center = ref + moment * (1. / vol);
             m.xc.push_back(center.x);
             m.yc.push_back(center.y);
@@ -346,7 +368,8 @@ struct Builder {
 
 // 先生成六面体分块，四面体模式再将每块剖分为五个单元。
 inline Mesh3D make_mesh_3d(int nx, int ny, int nz, double Lx, double Ly, double Lz, bool tet,
-                           bool noslip, mesh_detail::Walls* walls = nullptr) {
+                           bool noslip, mesh_detail::Walls* walls = nullptr,
+                           const mesh_detail::Overrides& overrides = {}) {
     using namespace mesh_detail;
     require(nx > 0 && ny > 0 && nz > 0 && Lx > 0 && Ly > 0 && Lz > 0 &&
                 (nx + 1.) * (ny + 1.) * (nz + 1.) < INT_MAX &&
@@ -378,7 +401,7 @@ inline Mesh3D make_mesh_3d(int nx, int ny, int nz, double Lx, double Ly, double 
                     }
                 }
             }
-    Mesh3D m = b.finish(false, walls);
+    Mesh3D m = b.finish(false, walls, overrides);
     int expected = (tet ? 4 : 2) * (nx * ny + nx * nz + ny * nz);
     require(std::count(m.neighbour.begin(), m.neighbour.end(), -1) == expected,
             "nonconformal subdivision");
@@ -387,12 +410,14 @@ inline Mesh3D make_mesh_3d(int nx, int ny, int nz, double Lx, double Ly, double 
 
 // 从 Gmsh 读取一阶体单元，用物理组名称为边界面赋值。
 inline Mesh3D read_gmsh_3d(const string& path, bool noslip,
-                           mesh_detail::Walls* walls = nullptr) {
+                           mesh_detail::Walls* walls = nullptr,
+                           const mesh_detail::Overrides& overrides = {}) {
     using namespace mesh_detail;
     std::ifstream in(path);
     require(in.good(), "cannot open " + path);
     Builder b(noslip);
-    std::unordered_map<int, int> nodes, groups;
+    std::unordered_map<int, int> nodes;
+    std::unordered_map<int, string> groups;
     std::map<Polygon, int> surfaces;
     string s;
     auto expect = [&](const string& token) {
@@ -412,7 +437,7 @@ inline Mesh3D read_gmsh_3d(const string& path, bool noslip,
                 string label;
                 require(bool(in >> dim >> tag >> std::quoted(label)), "bad physical group");
                 if (dim == 2)
-                    groups[tag] = classify(label, "", noslip);
+                    groups[tag] = label;
             }
             expect("$EndPhysicalNames");
         } else if (s == "$Nodes") {
@@ -452,7 +477,7 @@ inline Mesh3D read_gmsh_3d(const string& path, bool noslip,
                     b.add_cell(kind, v);
                 else if (groups.count(group)) {
                     std::sort(v.begin(), v.end());
-                    surfaces[v] = groups.at(group);
+                    surfaces[v] = group;
                 }
             }
             expect("$EndElements");
@@ -467,10 +492,13 @@ inline Mesh3D read_gmsh_3d(const string& path, bool noslip,
     for (const auto& kv : surfaces) {
         auto it = b.ids.find(kv.first);
         require(it != b.ids.end(), "surface does not match a volume face");
-        if (b.m.neighbour[it->second] < 0)
-            b.m.bc_type[it->second] = kv.second;
+        if (b.m.neighbour[it->second] < 0) {
+            const auto& name = groups.at(kv.second);
+            b.m.patch[it->second] = b.patch(name);
+            b.m.bc_type[it->second] = classify(name, "", noslip);
+        }
     }
-    return b.finish(false, walls);
+    return b.finish(false, walls, overrides);
 }
 
 namespace mesh_detail {
@@ -536,7 +564,8 @@ class FoamList {
 
 // 按 points、faces、owner、neighbour 和 boundary 还原多面体网格。
 inline Mesh3D read_polymesh_3d(const string& dir, bool noslip,
-                               mesh_detail::Walls* walls = nullptr) {
+                               mesh_detail::Walls* walls = nullptr,
+                           const mesh_detail::Overrides& overrides = {}) {
     using namespace mesh_detail;
     Builder b(noslip);
     Mesh3D& m = b.m;
@@ -564,6 +593,7 @@ inline Mesh3D read_polymesh_3d(const string& dir, bool noslip,
         m.owner.push_back(l);
         m.neighbour.push_back(r);
         m.bc_type.push_back(r < 0 ? -2 : Internal);
+        m.patch.push_back(-1);
     }
     fs.expect(")");
     own.expect(")");
@@ -589,11 +619,12 @@ inline Mesh3D read_polymesh_3d(const string& dir, bool noslip,
         for (int f = start; f < start + n; ++f) {
             require(m.bc_type[f] == -2, "overlapping boundary patches");
             m.bc_type[f] = tag;
+            m.patch[f] = b.patch(name);
         }
     }
     bc.expect(")");
     require(std::count(m.bc_type.begin(), m.bc_type.end(), -2) == 0, "unassigned boundary faces");
-    return b.finish(true, walls);
+    return b.finish(true, walls, overrides);
 }
 
 // 写出节点、连接关系和单元场，网格沿 y 方向的位移只加到输出坐标上。

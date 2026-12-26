@@ -995,7 +995,7 @@ struct Overset {
         for (int k=0; k<NVAR; ++k) std::fill_n(U.data()+k*n,n,initial[k]);
     }
 
-    void advance(const MechParams& mp, const WuVtTableHost& vt, bool neq, float wy,
+    void advance(const MechParams& mp, const WuVtTableHost& vt, bool neq, bool chem, float wy,
                  double global, Plane& bg, Plane& hint, SST& background, const PaSRConfig& pasr) {
         const size_t n=Tv.size();
         const int nx=grid.nx,ny=grid.ny;
@@ -1046,10 +1046,12 @@ struct Overset {
                 turbulent_step<false>(*transport,{dt,nullptr},wy,mp,neq,tcfg,sst,cells,Tv,U,U1);
                 U.swap(U1);
             }
-            sources.filter(mp,neq,U,fg_mask);
-            if (!tau_m.empty())
-                sources.mixing_times(*transport,mp,neq,U,Tv,tcfg,pasr,sst,tau_m);
-            sources.advance(mp,vt,neq,{dt,nullptr},U,Tv,tau_m,pasr.kappa_min);
+            if (chem) {
+                sources.filter(mp,neq,U,fg_mask);
+                if (!tau_m.empty())
+                    sources.mixing_times(*transport,mp,neq,U,Tv,tcfg,pasr,sst,tau_m);
+                sources.advance(mp,vt,neq,{dt,nullptr},U,Tv,tau_m,pasr.kappa_min);
+            }
         }
         exchange(receivers,U,Tv,bg,hint,sst,background);
     }
@@ -1075,7 +1077,7 @@ int main(int argc, char** argv) try {
         std::cerr << "Separate Fick diffusion is Cartesian only, as in the GPU solver.\n";
     const MechParams mp=cfg.mechanism();
     WuVtTableHost vt;
-    vt.build(mp);
+    if (cfg.chem) vt.build(mp);
     double initial[NVAR];
     compute_inflow_conserved(mp,cfg,initial);
     State inflow;
@@ -1159,11 +1161,13 @@ int main(int argc, char** argv) try {
                                   mp,cfg.is_neq,cfg.lewis_num,Tv,U,U1);
             U.swap(U1);
         }
-        if (cfg.use_overset) ov.advance(mp,vt,cfg.is_neq,wy,global,U,Tv,sst,pasr);
+        if (cfg.use_overset) ov.advance(mp,vt,cfg.is_neq,cfg.chem,wy,global,U,Tv,sst,pasr);
         // 背景先接收前景插值，再筛选本步需要积分的活动单元。
-        sources.filter(mp,cfg.is_neq,U,ov.bg_mask);
-        if (pasr.enabled) sources.mixing_times(mesh,mp,cfg.is_neq,U,Tv,tcfg,pasr,sst,tau_m);
-        sources.advance(mp,vt,cfg.is_neq,dt,U,Tv,tau_m,pasr.kappa_min);
+        if (cfg.chem) {
+            sources.filter(mp,cfg.is_neq,U,ov.bg_mask);
+            if (pasr.enabled) sources.mixing_times(mesh,mp,cfg.is_neq,U,Tv,tcfg,pasr,sst,tau_m);
+            sources.advance(mp,vt,cfg.is_neq,dt,U,Tv,tau_m,pasr.kappa_min);
+        }
         t=global>=remaining ? cfg.t_end:t+global;
         y_wall+=wy*global;
         ++step;

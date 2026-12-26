@@ -56,6 +56,7 @@ struct Step {
     bool neq, sst;
     float cmix, kmin;
     FaceInlets faces;
+    PatchView patches;
     __device__ bool active(int i) const { return !iblank || __ldg(iblank + i) == Active; }
     __device__ float at(int v, int i) const { return __ldg(q + v * stride + i); }
     __device__ float4 slope(int v, int i) const { return __ldg(grad + v * stride + i); }
@@ -82,7 +83,7 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
         int l = m.owner[i], r = m.neighbour[i];
         Vec x = offset(l), y = r >= 0 ? offset(r) : Vec{};
         double dl = fabs(dot(x, a)), dr = fabs(dot(y, a)), den = fmax(dl + dr, 1.e-30);
-        double wl = r >= 0 ? dl / den : (m.bc_type[i] == Inflow ? 1. : 0.5);
+        double wl = r >= 0 ? dl / den : ((m.bc_type[i] == Inflow || m.bc_type[i] == PressureOutlet) ? 1. : 0.5);
         double wr = r >= 0 ? dr / den : 0.;
         left[i] = {float(x.x), float(x.y), float(x.z), float(wl * m.Sf[i] / m.V[l])};
         right[i] = {float(y.x), float(y.y), float(y.z), r >= 0 ? float(-wr * m.Sf[i] / m.V[r]) : 0.f};
@@ -102,10 +103,12 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
     d.grad = mem.allocate<float4>(size_t(d.stride) * NQ);
     d.tr = mem.allocate<gpu::Coeff>(n);
     d.flux = mem.allocate<float4>(size_t(nf) * (gpu::FLUX_SIZE / 4));
-    d.taum = mem.allocate<float>(n);
-    d.remaining = mem.allocate<double>(n);
-    d.stiff = mem.allocate<int>(n);
-    d.hot = mem.allocate<int>(n);
+    if (s.chem) {
+        d.taum = mem.allocate<float>(n);
+        d.remaining = mem.allocate<double>(n);
+        d.stiff = mem.allocate<int>(n);
+        d.hot = mem.allocate<int>(n);
+    }
     d.min_dt = mem.allocate<double>((n + 127) / 128);
 }
 
@@ -145,6 +148,36 @@ __global__ void update_inlets(Control* c, bool stage, InflowProfile profile, Inf
     double t = stage ? c->end : c->p.time;
     auto q = profile.sample(d.faces.y[i], t, Ly, base);
     d.faces.values[i] = face_inflow(mech, q, d.neq, theta);
+}
+
+// Each block owns one range. Only mass-flow patches need a pressure reduction.
+__global__ void update_patches(Control* c, bool stage) {
+    const Step& d = c->current();
+    if (c->p.done || blockIdx.x >= d.patches.count) return;
+    const auto& r = d.patches.ranges[blockIdx.x];
+    int lane = threadIdx.x;
+    double mean_p = 0.;
+    if (r.bc.mdot > 0) {
+        __shared__ double sum[block];
+        for (int j = r.begin + lane; j < r.end; j += block) {
+            const auto& f = d.patches.faces[j];
+            mean_p += d.at(P, f.cell) * f.area / r.area;
+        }
+        sum[lane] = mean_p;
+        __syncthreads();
+        for (int stride = block / 2; stride; stride /= 2) {
+            if (lane < stride) sum[lane] += sum[lane + stride];
+            __syncthreads();
+        }
+        mean_p = sum[0];
+    }
+    for (int j = r.begin + lane; j < r.end; j += block) {
+        const auto& f = d.patches.faces[j];
+        Primitive a;
+        for (int k = 0; k < NQ; ++k) a.q[k] = d.at(k, f.cell);
+        d.faces.values[d.faces.count + j] = patch_state(
+            mech, d.neq, a, d.inlet, r, f, {0., c->speed[stage], 0.}, mean_p);
+    }
 }
 
 // One reduction over block minima, with the step clipped to the snapshot
@@ -225,7 +258,7 @@ __global__ void gather_3d_kernel(Control* c, bool stage) {
     }
     dst.u[i] = result;
     dst.kw[i] = kw;
-    if (!stage)
+    if (!stage || !d.hot)
         return;
 
     // 校正后按能量筛选需推进源项的单元，避免使用预测阶段的旧温度。
@@ -384,26 +417,30 @@ struct Runner {
                 compute_primitives_3d_kernel<true><<<cells, block, 0, stream>>>(device, stage);
             else
                 compute_primitives_3d_kernel<false><<<cells, block, 0, stream>>>(device, stage);
-            if (a.faces.count) {
-                if (profile.unsteady()) refresh(stage);
+            if (a.patches.count)
+                update_patches<<<a.patches.count, block, 0, stream>>>(device, stage);
+            if (a.faces.values) {
+                if (a.faces.count && profile.unsteady()) refresh(stage);
                 gradients_3d_kernel<true><<<dim3(cells, NQ / GRAD_WIDTH), block, 0, stream>>>(device, stage);
             } else
                 gradients_3d_kernel<false><<<dim3(cells, NQ / GRAD_WIDTH), block, 0, stream>>>(device, stage);
             properties_3d_kernel<<<cells, block, 0, stream>>>(device, stage);
             if (!stage)
                 select_dt_kernel<<<1, block, 0, stream>>>(device);
-            if (a.faces.count)
+            if (a.faces.values)
                 face_flux_3d_kernel<true><<<faces, block, 0, stream>>>(device, stage);
             else
                 face_flux_3d_kernel<false><<<faces, block, 0, stream>>>(device, stage);
             gather_3d_kernel<<<cells, block, 0, stream>>>(device, stage);
         }
-        if (a.neq) {
-            chemistry_3d_kernel<false, true><<<cells, block, 0, stream>>>(device);
-            chemistry_3d_kernel<true, true><<<cells * 2, block / 2, 0, stream>>>(device);
-        } else {
-            chemistry_3d_kernel<false, false><<<cells, block, 0, stream>>>(device);
-            chemistry_3d_kernel<true, false><<<cells * 2, block / 2, 0, stream>>>(device);
+        if (s.chem) {
+            if (a.neq) {
+                chemistry_3d_kernel<false, true><<<cells, block, 0, stream>>>(device);
+                chemistry_3d_kernel<true, true><<<cells * 2, block / 2, 0, stream>>>(device);
+            } else {
+                chemistry_3d_kernel<false, false><<<cells, block, 0, stream>>>(device);
+                chemistry_3d_kernel<true, false><<<cells * 2, block / 2, 0, stream>>>(device);
+            }
         }
         if (init.overset)
             exchange_kernel<<<(std::max(nfg, nbg) + block - 1) / block, block, 0, stream>>>(

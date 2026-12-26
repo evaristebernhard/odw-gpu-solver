@@ -44,7 +44,8 @@ def number(s):
 def species(data):
     name = data['name']
     comp = {k.upper(): number(v) for k, v in data['composition'].items()}
-    mass = sum(WEIGHT[e] * n for e, n in comp.items())
+    weights = data.get('_weights', WEIGHT)
+    mass = sum(weights[e] * n for e, n in comp.items())
     atoms = sum(n for e, n in comp.items() if e != 'E')
     linear = atoms == 2 or name.upper() in ('CO2', 'C2H2', 'N2O', 'HCN', 'HNC', 'NCO', 'C3')
     geometry = data.get('geometry', data.get('transport', {}).get('geometry'))
@@ -180,7 +181,14 @@ def read_yaml(path):
         data = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
     except yaml.YAMLError as exc:
         raise ValueError(f'{path}: {exc}') from exc
-    return data['species'], data['reactions'], data.get('units', {})
+    if data.get('elements'):
+        weights = WEIGHT.copy()
+        for elem in data['elements']:
+            if isinstance(elem, dict) and 'atomic-weight' in elem:
+                weights[elem['symbol'].upper()] = number(elem['atomic-weight'])
+        for sp in data['species']:
+            sp['_weights'] = weights
+    return data['species'], data.get('reactions', []), data.get('units', {})
 
 
 def chemkin_sections(path):
@@ -356,7 +364,7 @@ inline Params build_custom_mech() {{
         int falloff;
         double high[3], low[3], troe[4], eff[NS];
     };
-    static constexpr Reaction reactions[NR] = {''')
+    static constexpr Reaction reactions[NR > 0 ? NR : 1] = {''')
     for r in reactions:
         sides = [r['lhs'], r['rhs'], r['net']]
         lines.append('        ' + array([*(len(side) for side in sides),
@@ -419,8 +427,8 @@ def generate(path, therm=None, mixture=None, mass_basis=False, name=None):
         raise ValueError('expected .yaml, .yml or .inp')
     sp = list(map(species, raw))
     names = [s['name'] for s in sp]
-    if not names or len(set(names)) != len(names) or not steps:
-        raise ValueError('expected unique species and at least one reaction')
+    if not names or len(set(names)) != len(names):
+        raise ValueError('expected one or more unique species')
     reactions = []
     for step in steps:
         rx = reaction(step, names, units)

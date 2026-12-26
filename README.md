@@ -15,7 +15,7 @@ Zero external CFD framework dependencies — builds directly with `nvcc` and `g+
   - Local Time Stepping (LTS), ALE moving mesh, and 2D structured overset grids (`overset_2d.cuh`)
   - Compressible `k-ω SST` turbulence (`k_omega_sst_gpu.cuh`), PaSR turbulence-chemistry interaction (`pasr_tci.cuh`), and PySR symbolic turbulence hook (`turbulence_pysr_gpu.cuh`)
 - **3D Unstructured Solver (`odw3d_gpu`, `odw3d_cpu`)**:
-  - Face-based unstructured finite-volume solver supporting built-in hex (`--mesh_type hex`), conformal 5-tet (`--mesh_type tet`), Gmsh 2.2 ASCII `.msh`, and OpenFOAM ASCII `polyMesh` import (`unstruct_mesh_3d.hpp`)
+  - Face-based unstructured finite-volume solver supporting built-in hex (`--mesh_type hex`), conformal 5-tet (`--mesh_type tet`), Gmsh 2.2 and 4.1 ASCII `.msh`, and OpenFOAM ASCII `polyMesh` import (`unstruct_mesh_3d.hpp`)
   - 3D HLLC with Green-Gauss gradients and Barth-Jespersen limiter (`flux_hllc_3d_unstruct.cuh`, `flux_3d_gpu.cuh`)
   - 3D ALE moving mesh, 9-species 19-step 2T NEQ, 3D `k-ω SST` + PaSR, and 3D rotating overset (`overset_3d.cuh`)
   - FP32 primitive cache, cold-zone skip, and CUDA Graph acceleration (`solver_3d_gpu.cuh`)
@@ -54,6 +54,27 @@ make all MECH=gas.cuh
 The generator accepts NASA7 species and elementary, three-body, Lindemann and Troe reactions with up to three distinct species per side, excluding the collider. Unknown vibrational spectra use zero modes. The dense implicit solver needs memory proportional to the square of the species count.
 
 Use `--inflow-mass` for mass amounts. Without `--inflow`, the first species has mass fraction one. All four binaries accept `--inflow_Y` with comma-separated mass fractions in header order and `--T1` in kelvin. Custom composition stays fixed across profiles. Run `make all` without `MECH` to restore the built-in H₂/air mechanism and its equivalence-ratio controls.
+
+## Compressible cold flow
+
+The dry-air build uses one species (28.9647 g/mol, γ = 1.4) and zero reactions. All four programs accept `--chem 0` to skip chemistry and V–T relaxation. The default is `1` for reactive mechanisms and `0` otherwise.
+
+```bash
+make MECH=mechanisms/air_1sp.yaml
+./odw2d_cpu --chem 0 --mode eq --dx 64e-6 --max_steps 20
+./odw3d_gpu --chem 0 --mode eq --mesh_type gmsh --mesh_file duct.msh \
+  --bc 'inlet:total_inlet:pt=110000,tt=300,dir=1;0;0' \
+  --bc 'outlet:pressure_outlet:p=101325' \
+  --bc wall:noslip_wall --bc sym:symmetry --tend 5e-4 --snap 0
+```
+
+Both 3D backends read Gmsh 4.1 ASCII meshes in metres. Export first-order volumes and give every exterior triangle or quad one named physical group. Keep using `--msh` for Gmsh 2.2. Repeat `--bc` or use `--bc_file patches.txt` with one spec per line and optional `#` comments.
+
+- For a prescribed kg/s inlet, substitute `--bc 'inlet:massflow_inlet:mdot=6e-5,tt=300'`. Both inlet types default to the inward normal. Use Pa and K. SST uses 1% inlet turbulence intensity.
+- Prescribed inlets or pressure outlets start at rest unless you set `--Ma1`. Set initial static pressure with `--p1` (default 101325 Pa). Supersonic inlets extrapolate Mach and supersonic outlets ignore back pressure.
+- `noslip_wall` is adiabatic. Use `slip_wall` or `symmetry` for zero normal velocity without shear. Named patches print final area, outward mass flow (negative at inlets), mean static and total pressures and mean Mach. Use `--patch_stats 1` for built-in meshes.
+
+Run `python3 tests/v02_industrial_flow_checks.py` for an isolated air build and generated duct test. Run `make all` to return to H₂/air.
 
 ## Quick Start
 

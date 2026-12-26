@@ -82,7 +82,7 @@ ODW_HD void viscous_flux(const Face& f, Grid g, const Primitive* q, const Grad* 
         kw = {};
     // Adiabatic free-slip and zero-gradient outlet.
     // 滑移、对称和零梯度出口不再附加黏性通量。
-    if (f.bc == Slip || f.bc == Symmetry || f.bc == Outflow)
+    if (f.bc == Slip || f.bc == Symmetry || f.bc == Outflow || f.bc == PressureOutlet)
         return;
     Vec dx = (j >= 0 ? g.cell[j].x : f.x) - g.cell[i].x;
     // 无滑移壁的镜像点与单元中心关于壁面对称，ω 由法向壁距确定。

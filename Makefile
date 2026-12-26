@@ -4,8 +4,15 @@ CXXFLAGS  ?= -O3 -march=native -fopenmp -std=c++17 -Wall -Wextra
 CUDA_ARCH ?= -arch=native
 NVCCFLAGS ?= -O3 -std=c++17 $(CUDA_ARCH) --fmad=true -use_fast_math -Xcompiler -O3
 
+.DEFAULT_GOAL := all
+MECH_HEADER := $(MECH)
+ifneq ($(filter %.yaml %.yml,$(MECH)),)
+MECH_HEADER := .odw-generated.cuh
+$(MECH_HEADER): $(MECH) tools/mech_gen.py .odw-mech
+	python3 tools/mech_gen.py $(MECH) -o $@ $(MECH_ARGS)
+endif
 ifneq ($(strip $(MECH)),)
-MECH_FLAGS = -DODW_MECH_HEADER=\"$(MECH)\"
+MECH_FLAGS = -DODW_MECH_HEADER=\"$(MECH_HEADER)\"
 endif
 
 .PHONY: gpu cpu clean mech FORCE
@@ -21,12 +28,12 @@ odw2d_cpu: main_cpu_v4.cpp mech_data.cuh thermo_vt.cuh chem_step_v4.cuh flux_hll
 	$(CXX) $(MECH_FLAGS) $(CXXFLAGS) -Wno-unknown-pragmas main_cpu_v4.cpp -o odw2d_cpu
 
 clean:
-	rm -f odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu odw3d_checks *.o .odw-mech
+	rm -f odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu odw3d_checks *.o .odw-mech .odw-generated.cuh
 
 .PHONY: all
 all: odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu
 
-ODW3D_HEADERS = solver_3d_unstruct.hpp overset_3d.cuh unstruct_mesh_3d.hpp flux_hllc_3d_unstruct.cuh \
+ODW3D_HEADERS = gmsh_reader_3d.hpp patch_bc_3d.hpp patch_stats_3d.hpp solver_3d_unstruct.hpp overset_3d.cuh unstruct_mesh_3d.hpp flux_hllc_3d_unstruct.cuh \
                 turb_sst_3d_unstruct.cuh mech_data.cuh thermo_vt.cuh chem_step_v4.cuh \
                 pasr_tci.cuh odw2d_common.hpp
 
@@ -41,9 +48,9 @@ odw2d_gpu odw2d_cpu: snapshot_2d.hpp options_2d.hpp
 odw3d_gpu odw3d_cpu: tecplot_mesh_3d.hpp
 
 # Rebuild when switching headers, including switching back to the built-in mechanism.
-odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu: $(MECH) .odw-mech
+odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu: $(MECH_HEADER) .odw-mech
 .odw-mech: FORCE
-	@echo "$(MECH)" | cmp -s - $@ || echo "$(MECH)" > $@
+	@echo "$(MECH) $(MECH_ARGS)" | cmp -s - $@ || echo "$(MECH) $(MECH_ARGS)" > $@
 
 mech:
-	python3 tools/mech_gen.py $(INPUT) -o $(or $(MECH),custom_mech.cuh) $(MECH_ARGS)
+	python3 tools/mech_gen.py $(INPUT) -o $(or $(MECH_HEADER),custom_mech.cuh) $(MECH_ARGS)

@@ -99,7 +99,7 @@ template <bool neq> __global__ void compute_primitives_3d_kernel(const Control* 
         a.q[Ev] = u.u[IDX3_RHOEV] * inv;
         a.q[K] = src.kw[i].k * inv;
         a.q[Omega] = src.kw[i].w * inv;
-        tv = vibrational_temperature(a, float(tv));
+        tv = mech.n_total_modes ? vibrational_temperature(a, float(tv)) : a.q[Temp];
         sound = sqrt((1. + R / cv) * a.q[P] * inv);
         cp = float((cv + R) * inv);
     } else {
@@ -169,7 +169,7 @@ __global__ void __launch_bounds__(256) gradients_3d_kernel(const Control* ctl, b
             float b = a[k];
             if (r >= 0)
                 b = d.at(v, r);
-            else if (bc == Inflow)
+            else if (bc == Inflow || bc == PressureOutlet)
                 b = float(face_state<Profile>(d, f).q[v]);
             else if (bc >= Slip && v >= U && v <= W)
                 b = v == U ? ghost.x : (v == V ? ghost.y : ghost.z);
@@ -401,7 +401,7 @@ __device__ inline void viscous_fp32(const Step& d, int f, int i, int j, int bc, 
     out.f[NVAR3D] = d.sst ? mass * (mass >= 0 ? ak : bk) : 0.f;
     out.f[NVAR3D + 1] = d.sst ? mass * (mass >= 0 ? aw : bw) : 0.f;
     // 滑移壁、对称面和出口没有附加黏性通量。
-    if (bc == Slip || bc == Symmetry || bc == Outflow)
+    if (bc == Slip || bc == Symmetry || bc == Outflow || bc == PressureOutlet)
         return;
     F3 a = velocity(d, i), b = velocity(d, other);
     float rho = d.at(Rho, i), rhob = d.at(Rho, other);
@@ -464,11 +464,13 @@ __global__ void __launch_bounds__(256) face_flux_3d_kernel(const Control* ctl, b
     // 内面从右邻重构，入口取给定值，出口复制内侧状态，壁面反射法向速度。
     if (j >= 0)
         r = reconstruct_fp32(d, j, y, ctl->limited());
-    else if (bc == Inflow) {
+    else if (bc == Inflow || bc == PressureOutlet) {
 #pragma unroll
         for (int k = 0; k < Temp; ++k)
             r.q[k] = float(face_state<Profile>(d, f).q[k]);
         face_eos(r, d.neq);
+        if constexpr (Profile)
+            if (d.faces.slot[f] >= d.faces.count) l = r;
     } else {
         r = l;
         if (bc >= Slip) {

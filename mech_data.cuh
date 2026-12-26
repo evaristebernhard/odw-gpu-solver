@@ -95,7 +95,7 @@ struct ReactionData {
 // 按全局模态号查所属组分及其局部模态号，再按碰撞组分查 C、D。
 struct MechParams {
     SpeciesData sp[NS];
-    ReactionData rx[NR];
+    ReactionData rx[NR > 0 ? NR : 1];
     // Precomputed V-T pair parameters: tau_{s,m,r} * p_atm = exp(C + D * T^(-1/3))
 #ifdef ODW_CUSTOM_MECH
     double inflow_y[NS];
