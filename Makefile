@@ -49,6 +49,7 @@ odw3d_cpu: main_3d_unstruct_cpu.cpp $(ODW3D_HEADERS)
 	$(CXX) $(MECH_FLAGS) -O3 -std=c++17 -fopenmp -o $@ $<
 
 odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu: inflow_profile.cuh tecplot_writer.hpp reliability.hpp restart_io.hpp run_history.hpp
+odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu odw0d_cpu odw3d_checks: initial_conditions.hpp
 odw2d_gpu odw2d_cpu: snapshot_2d.hpp options_2d.hpp reliability_2d.hpp
 odw3d_gpu odw3d_cpu: tecplot_mesh_3d.hpp
 
@@ -80,6 +81,7 @@ check-tools:
 check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks check-tools
 	OMP_NUM_THREADS=2 ./odw3d_checks
 	$(PYTHON) tests/preflight_checks.py
+	$(PYTHON) tests/initial_checks.py
 	$(PYTHON) tools/odw_case.py check examples/h2_sweep.json --backend cpu
 	./odw3d_cpu --nx 12 --ny 6 --nz 2 --mode neq --inflow_csv examples/thermal_inlet.csv --dry_run 1
 
@@ -93,6 +95,7 @@ check-gpu: check-gpu-build
 .PHONY: check-gpu-build
 check-gpu-build: odw2d_gpu odw3d_gpu check-build
 	$(PYTHON) tests/preflight_checks.py --backend gpu
+	$(PYTHON) tests/initial_checks.py --backend gpu
 
 check-reference: odw0d_cpu
 	$(PYTHON) tests/cantera_checks.py

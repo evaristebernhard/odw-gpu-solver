@@ -17,7 +17,9 @@ CSV tables, full-field VTK and Tecplot output in all four solvers.
 Dimensions are in metres and time is in seconds. The built-in domain defaults
 to 6 × 3 × 0.4 mm with 100 × 50 × 4 bricks. Both meshes use the Wu Case 1
 inflow from `odw2d_common.hpp` at Mach 7 and 33 degrees. The initial domain
-contains the inflow mixture. No ignition seeds are added.
+contains the inflow mixture by default. [Initial regions](INFLOW_OUTPUT.md#initial-regions)
+can change selected cells independently of the inlet. Use `--init_only 1`
+to inspect the starting field or a saved checkpoint without advancing time.
 
 | Input | Interpretation |
 | --- | --- |

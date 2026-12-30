@@ -1120,7 +1120,9 @@ int main(int argc, char** argv) try {
     if (!cfg.run.load.empty() || !cfg.run.save.empty()) bytes += 2 * cp.layout.count() * sizeof(double);
     reliability::Performance perf("odw2d_cpu", n + nf, bytes + reliability::History::bytes(cfg.run, n));
     cp.initialize(cfg);
+    auto fg_centre = [&](size_t i, double& x, double& y) { x = ov.grid.xc[i]; y = ov.grid.yc[i]; };
     if (cfg.run.dry) {
+        initial_2d(cfg, mp, mesh.grid, mesh.nx, n, nf, fg_centre);
         perf.preflight();
         return 0;
     }
@@ -1129,6 +1131,8 @@ int main(int argc, char** argv) try {
         inflow[k] = float(initial[k]);
         std::fill_n(U.data() + k * n, n, initial[k]);
     }
+    initial_2d(cfg, mp, mesh.grid, mesh.nx, n, nf, fg_centre,
+               {U.data(), Tv.data(), pmax.data()}, {ov.U.data(), ov.Tv.data(), ov.pmax.data()});
     std::vector<Cell> cells(tcfg.enabled || tcfg.noslip_wall ? n:0);
     std::vector<float> tau_m(pasr.enabled ? n:0);
     Sources sources;
@@ -1145,7 +1149,7 @@ int main(int argc, char** argv) try {
 
     const std::string prefix=cfg.out_prefix+(cfg.is_neq ? "_neq":"_eq");
     std::ofstream probes;
-    if (!mesh.curved()) {
+    if (!mesh.curved() && !cfg.run.init_only) {
         probes.open(prefix+"_probes.csv");
         if (!probes) throw std::runtime_error("Cannot open probe output");
         output::probe_header(probes);
@@ -1192,15 +1196,38 @@ int main(int argc, char** argv) try {
     };
     sample();
     if (cfg.run.conservation) totals2d("initial", U.data(), n, cfg.dx, mesh.grid);
-    if (!cfg.run.load.empty() && cp.resume(cfg.t_end, cfg.max_steps)) transfer(cp.previous, true);
+    if (!cfg.run.init_only && !cfg.run.load.empty() && cp.resume(cfg.t_end, cfg.max_steps)) transfer(cp.previous, true);
     if (cfg.snap_interval > 0) next_snap = (std::floor(t / cfg.snap_interval) + 1) * cfg.snap_interval;
     const int first = step;
     auto checkpoint = [&] {
         transfer(cp.current, false);
         cp.save(cfg.run.save);
     };
+    auto write_snapshot = [&](const std::string& suffix) {
+        cfg.check_snapshot(prefix, suffix, cfg.use_overset);
+        output::Tecplot dat(cfg.tecplot, prefix + suffix, t);
+        auto diagnostics = [&](size_t i) -> output::Turbulence {
+            if (mode != 2) return {};
+            return {sst.k_arr[i], sst.w_arr[i], cfg.run.init_only ? 0.f : cells[i].mut};
+        };
+        output::zone2d(dat, prefix + suffix, false, cfg, mp, mesh.nx, mesh.ny, mesh.grid, y_wall, U,
+                       pmax, ov.bg_mask, diagnostics, pasr.enabled && !cfg.run.init_only ? tau_m.data() : nullptr,
+                       pasr.kappa_min);
+        if (cfg.use_overset) {
+            auto foreground = [&](size_t i) -> output::Turbulence {
+                if (!ov.transport) return {};
+                return {ov.sst.k_arr[i], ov.sst.w_arr[i], cfg.run.init_only ? 0.f : ov.cells[i].mut};
+            };
+            output::zone2d(dat, prefix + "_fg" + suffix, true, cfg, mp, ov.grid.nx, ov.grid.ny,
+                           ov.grid, y_wall, ov.U, ov.pmax, ov.fg_mask, foreground,
+                           ov.tau_m.empty() || cfg.run.init_only ? nullptr : ov.tau_m.data(), pasr.kappa_min);
+        }
+        dat.close();
+        if (cfg.tecplot) std::cout << "  -> Wrote " << prefix + suffix << ".dat\n";
+    };
+    if (cfg.run.init_only && cfg.write_fields()) write_snapshot("_init");
     const auto start=std::chrono::steady_clock::now();
-    auto running=[&] { return t<cfg.t_end && (!cfg.max_steps || step<cfg.max_steps); };
+    auto running=[&] { return !cfg.run.init_only && t<cfg.t_end && (!cfg.max_steps || step<cfg.max_steps); };
     // 每步先确定网格速度和步长，再推进输运、网格交换和化学源项。
     // A local step can hit tend before the global minimum does.
     bool clipped = false;
@@ -1271,30 +1298,7 @@ int main(int argc, char** argv) try {
                 probes << '\n';
             }
         }
-        // 先输出背景，再输出旋转后的前景。
-        if (output && cfg.write_fields()) {
-            const auto suffix = "_snap" + std::to_string(++snap);
-            cfg.check_snapshot(prefix, suffix, cfg.use_overset);
-            output::Tecplot dat(cfg.tecplot, prefix + suffix, t);
-            auto diagnostics = [&](size_t i) -> output::Turbulence {
-                if (mode != 2) return {};
-                return {sst.k_arr[i], sst.w_arr[i], cells[i].mut};
-            };
-            output::zone2d(dat, prefix + suffix, false, cfg, mp, mesh.nx, mesh.ny, mesh.grid, y_wall, U,
-                           pmax, ov.bg_mask, diagnostics, pasr.enabled ? tau_m.data() : nullptr,
-                           pasr.kappa_min);
-            if (cfg.use_overset) {
-                auto foreground = [&](size_t i) -> output::Turbulence {
-                    if (!ov.transport) return {};
-                    return {ov.sst.k_arr[i], ov.sst.w_arr[i], ov.cells[i].mut};
-                };
-                output::zone2d(dat, prefix + "_fg" + suffix, true, cfg, mp, ov.grid.nx, ov.grid.ny,
-                               ov.grid, y_wall, ov.U, ov.pmax, ov.fg_mask, foreground,
-                               ov.tau_m.empty() ? nullptr : ov.tau_m.data(), pasr.kappa_min);
-            }
-            dat.close();
-            if (cfg.tecplot) std::cout << "  -> Wrote " << prefix + suffix << ".dat\n";
-        }
+        if (output && cfg.write_fields()) write_snapshot("_snap" + std::to_string(++snap));
         if (output && cfg.snap_interval>0) next_snap=(std::floor(t/cfg.snap_interval)+1)*cfg.snap_interval;
         if (!done && cp.due(cfg.run, step)) checkpoint();
     }

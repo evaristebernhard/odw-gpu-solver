@@ -17,8 +17,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 SOLVERS = {f'odw{d}d_{b}' for d in (2, 3) for b in ('cpu', 'gpu')}
 FILES = {'grid', 'inflow_csv', 'msh', 'mesh_file', 'polymesh', 'bc_file', 'restart_load'}
-REPEAT = {'bc', 'bc_file', 'plane_probe'}
-MANAGED = {'out', 'perf_json', 'history_csv', 'restart_save', 'dry_run', 'help'}
+REPEAT = {'bc', 'bc_file', 'plane_probe', 'init_box'}
+MANAGED = {'out', 'perf_json', 'history_csv', 'restart_save', 'dry_run', 'init_only', 'help'}
 METRICS = ('n_cells', 'steps', 'final_time', 'wall_s', 'ms_per_step', 'mcups', 'est_mem_mb')
 
 
@@ -153,6 +153,11 @@ def preflight(jobs):
             if not line:
                 raise ValueError(f"{job['id']}: binary did not report a dry run")
             job['preflight'] = line
+            boxes = [x for x in p.stdout.splitlines() if x.startswith('init_box=')]
+            if boxes:
+                job['initial_regions'] = boxes
+                for box in boxes:
+                    print(job['id'], box, flush=True)
             print(job['id'], line, flush=True)
 
 
@@ -183,6 +188,8 @@ def run_batch(jobs, target, case, keep_going):
                 perf = json.loads((folder / 'perf.json').read_text(encoding='utf-8'))
                 if perf['binary'] != Path(job['argv'][0]).name:
                     raise ValueError('performance report binary mismatch')
+                if '--init_only' in job['argv'] and perf['steps'] != 0:
+                    raise ValueError('init reported nonzero steps')
                 for key in METRICS:
                     if not math.isfinite(perf[key]) or perf[key] < 0:
                         raise ValueError(f'invalid metric {key}')
@@ -202,7 +209,7 @@ def run_batch(jobs, target, case, keep_going):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('plan', 'check', 'run'))
+    parser.add_argument('action', choices=('plan', 'check', 'init', 'run'))
     parser.add_argument('case', type=Path, help='JSON or YAML case file')
     parser.add_argument('--bin-dir', type=Path, default=ROOT)
     parser.add_argument('--backend', choices=('cpu', 'gpu'))
@@ -219,8 +226,11 @@ def main(argv=None):
             print(json.dumps(jobs, indent=2, ensure_ascii=False, allow_nan=False))
             return 0
         target = (args.out_dir or Path('runs') / path.stem).resolve()
-        if args.action == 'run' and target.exists():
+        if args.action in ('run', 'init') and target.exists():
             raise ValueError(f'output directory already exists: {target}')
+        if args.action == 'init':
+            for job in jobs:
+                job['argv'] += ['--init_only', '1']
         preflight(jobs)
         if args.action == 'check':
             return 0

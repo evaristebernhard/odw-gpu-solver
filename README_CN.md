@@ -55,6 +55,21 @@ python3 tools/odw_case.py run examples/h2_sweep.json --resume-from runs/first \
 
 `python3 tools/hfoam_bench.py --suite quick` 会实际运行基准测试。网格数、步数、循环耗时和 MCUPS 来自求解器写出的性能报告，进程总耗时另计。显卡遥测在进程退出后采集，不能代表峰值显存。
 
+## 零步预览与局部初场
+
+```bash
+python3 tools/odw_case.py check examples/initial_regions.json
+python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/preview
+# 在 ParaView 打开 runs/preview/case-0001/flow_neq_init.vtk
+./odw3d_cpu --nx 20 --ny 10 --nz 4 --init_only 1 --mode neq --Ma1 0 \
+    --init_box 'x=0:0.002,z=0:0.0002,T=900,Tv=600,p=110000' --out preview3d
+```
+
+- 批量工具的 `init` 在预检后调用 `--init_only 1`，输出带 `_init` 后缀的初场。与 `--restart_load` 合用可查看检查点保存时的流场。输出的性能报告显示 0 步，历史记录只写一行。可另存零步检查点。输运系数尚未计算，湍流黏度显示为 0，PaSR 系数保持默认值。
+- 反复传入 `--init_box`，或在算例文件中用 `init_box` 列表。按初始时刻单元中心的物理坐标选取区域，单位为米，含下界、不含上界。未给坐标的方向覆盖全域。三维可指定 z，速度仍在 xy 平面内。
+- 可指定 `p`（Pa）、`T`、`Tv`（K）、`Mach`、`theta`（度）和内置机理的 `phi`。每个区域从均匀基准状态独立取默认值，入口剖面保持不变。重叠处最后一个区域生效。默认 Tv 跟随区域 T，显式设置 `--Tv1` 时继承该值。独立 Tv 要求双温机理和 `--mode neq`。
+- 预检分别统计背景、前景网格最终选中的单元数，包含重叠区的几何单元。区域未命中或完全被遮盖会报错。[示例](examples/initial_regions.json) 两个区域分别选中 800 和 200 个单元。续算时保持区域设置及顺序一致，已载入的场值不会再次被区域初始化。
+
 ## v0.3 断点续算、探针与性能统计
 
 四个程序均支持断点续算。续算时保持网格、机理、模型、边界条件及时间推进参数一致。`--tend` 和 `--max_steps` 分别指定累计时间和步数上限。更换 `--out` 前缀可保留之前的快照与探针记录。

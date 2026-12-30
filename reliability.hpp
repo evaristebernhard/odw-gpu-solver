@@ -21,7 +21,7 @@ namespace reliability {
 struct Options {
     std::string save, load, perf, history;
     std::vector<std::string> inputs;
-    bool dry = false, conservation = false;
+    bool dry = false, init_only = false, conservation = false;
     int restart_every = 0, history_every = 0;
 
     static int interval(const std::string& key, const std::string& value) {
@@ -107,9 +107,11 @@ struct Options {
             history = value;
         else if (key == "--history_every")
             history_every = interval(key, value);
-        else if (key == "--dry_run" || key == "--check_conservation") {
+        else if (key == "--dry_run" || key == "--init_only" || key == "--check_conservation") {
             if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
-            (key == "--dry_run" ? dry : conservation) = value == "1";
+            if (key == "--dry_run") dry = value == "1";
+            else if (key == "--init_only") init_only = value == "1";
+            else conservation = value == "1";
         } else
             return false;
         return true;

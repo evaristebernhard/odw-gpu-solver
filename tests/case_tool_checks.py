@@ -21,6 +21,8 @@ def fake_solver(cmd, cwd, **kwargs):
         return subprocess.CompletedProcess(cmd, 0, 'dry_run n_cells=1800 est_mem_mb=1.25\n', '')
     info = dict(binary=Path(cmd[0]).name, n_cells=1800, steps=13, final_time=3e-8, wall_s=.02,
                 ms_per_step=1000 * .02 / 13, mcups=1.17, est_mem_mb=1.25)
+    if '--init_only' in cmd:
+        info.update(steps=0, final_time=0, ms_per_step=0, mcups=0)
     path = Path(cwd) / cmd[cmd.index('--perf_json') + 1]
     path.write_text(json.dumps(info))
     if '--restart_save' in cmd:
@@ -117,6 +119,16 @@ class Cases(unittest.TestCase):
             case.main(['run', str(spec), '--out-dir', str(self.out)])
         self.assertEqual(run.call_count, 1)
         self.assertFalse(self.out.exists())
+
+    def test_initial_action(self):
+        spec = ROOT / 'examples/initial_regions.json'
+        with patch('subprocess.run', side_effect=fake_solver) as run, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(case.main(['init', str(spec), '--out-dir', str(self.out)]), 0)
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            cmd = call.args[0]
+            self.assertEqual(cmd.count('--init_box'), 2)
+            self.assertEqual(cmd[cmd.index('--init_only') + 1], '1')
 
     def test_keep_going(self):
         spec = ROOT / 'examples/h2_sweep.json'

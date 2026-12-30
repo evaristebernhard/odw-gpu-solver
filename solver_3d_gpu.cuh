@@ -439,7 +439,7 @@ struct Runner {
 
         auto profile = s.inflow.view();
         if (profile.count) profile.points = mem.copy(s.inflow.table);
-        if (mem.plan) return;
+        if (mem.plan || s.run.init_only) return;
         checked(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
         auto refresh = [&](bool stage) {
             update_inlets<<<(a.faces.count + 127) / 128, 128, 0, stream>>>(

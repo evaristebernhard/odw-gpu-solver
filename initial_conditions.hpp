@@ -1,0 +1,174 @@
+#pragma once
+#include "inflow_profile.cuh"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#ifdef __CUDACC__
+#include <cuda_runtime.h>
+#endif
+
+namespace odw2d {
+
+// Physical coordinates in metres at t = 0. Half-open boxes tile a mesh
+// without double ownership at a shared edge, including imported meshes.
+struct InitialBox {
+    static constexpr double bound = std::numeric_limits<double>::max();
+    std::array<double, 3> lo{-bound, -bound, -bound}, hi{bound, bound, bound};
+    double p = 0, T = 0, Tv = 0, Mach = -1, phi = -1, theta = 0;
+    bool has_theta = false, has_z = false;
+
+    bool contains(double x, double y, double z) const {
+        return x >= lo[0] && x < hi[0] && y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2];
+    }
+
+    explicit InitialBox(const std::string& text) {
+        auto invalid = [&] {
+            throw std::invalid_argument("invalid --init_box '" + text +
+                "' (use x=lo:hi,y=lo:hi[,z=lo:hi],p=Pa,T=K,Tv=K,Mach=M,theta=deg,phi=X)");
+        };
+        auto number = [&](const std::string& s) {
+            size_t used = 0;
+            double v = 0;
+            try { v = std::stod(s, &used); }
+            catch (const std::exception&) { invalid(); }
+            if (used != s.size() || !std::isfinite(v)) invalid();
+            return v;
+        };
+        std::set<std::string> seen;
+        bool state = false;
+        for (size_t start = 0;;) {
+            auto end = text.find(',', start);
+            auto pair = text.substr(start, end - start);
+            auto split = pair.find('=');
+            if (split == std::string::npos) invalid();
+            auto key = pair.substr(0, split);
+            auto value = pair.substr(split + 1);
+            if (!seen.insert(key).second) invalid();
+            if (key == "x" || key == "y" || key == "z") {
+                size_t axis = key == "x" ? 0 : key == "y" ? 1 : 2;
+                auto colon = value.find(':');
+                if (colon == std::string::npos) invalid();
+                lo[axis] = number(value.substr(0, colon));
+                hi[axis] = number(value.substr(colon + 1));
+                if (lo[axis] >= hi[axis]) invalid();
+                if (axis == 2) has_z = true;
+            } else {
+                double v = number(value);
+                if (key == "p" && v > 0) p = v;
+                else if (key == "T" && v >= 100 && v <= 30000) T = v;
+                else if (key == "Tv" && v >= 100 && v <= 30000) Tv = v;
+                else if (key == "Mach" && v >= 0) Mach = v;
+                else if (key == "phi" && ODW_USE_REDUCED_H2_SOLVER && v >= 0) phi = v;
+                else if (key == "theta") { has_theta = true; theta = v; }
+                else invalid();
+                state = true;
+            }
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+        if (!state) invalid();
+    }
+};
+
+struct InitialState {
+    double u[NVAR], tv, p, rho;
+};
+
+// Prepare one conserved state per box, not per cell. All four front ends
+// use this host-side selector once during setup. No state is held on device.
+class InitialField {
+    const std::vector<InitialBox>& boxes;
+    std::vector<InitialState> states;
+    std::vector<std::array<size_t, 2>> cells;
+
+  public:
+    InitialField(const std::vector<InitialBox>& b, const MechParams& mp, InflowValues base,
+                 bool neq, double theta, int dim) : boxes(b), cells(b.size()) {
+        if (boxes.empty()) return;
+        auto add = [&](InflowValues q, double angle) {
+            InitialState s{};
+            inflow_conserved(mp, q, neq, angle, s.u);
+            s.tv = q.Tv > 0 ? q.Tv : q.T;
+            s.p = q.p;
+            for (int k = 0; k < NS; ++k) s.rho += s.u[k];
+            if (!std::isfinite(s.rho) || s.rho <= 0 ||
+                !std::all_of(s.u, s.u + NVAR, [](double v) { return std::isfinite(v); }))
+                throw std::invalid_argument("nonphysical --init_box state");
+            states.push_back(s);
+        };
+        add(base, theta);
+        for (const auto& box : boxes) {
+            if (dim == 2 && box.has_z) throw std::invalid_argument("--init_box z requires a 3D mesh");
+            InflowValues q = base;
+            if (box.p > 0) q.p = box.p;
+            if (box.T > 0) q.T = box.T;
+            if (box.Tv > 0) q.Tv = box.Tv;
+            if (box.Mach >= 0) q.Mach = box.Mach;
+            if (box.phi >= 0) q.phi = box.phi;
+            add(q, box.has_theta ? box.theta : theta);
+        }
+    }
+    bool active() const { return !boxes.empty(); }
+    const InitialState& sample(double x, double y, double z, bool foreground) {
+        // Later boxes take priority. Each starts from the uniform inlet.
+        for (size_t i = boxes.size(); i > 0; --i)
+            if (boxes[i - 1].contains(x, y, z)) {
+                ++cells[i - 1][foreground];
+                return states[i];
+            }
+        return states[0];
+    }
+    void report() const {
+        for (size_t i = 0; i < cells.size(); ++i) {
+            const auto& n = cells[i];
+            if (!n[0] && !n[1])
+                throw std::invalid_argument("--init_box " + std::to_string(i + 1) +
+                                            " selects no cell centres after overlap resolution");
+            std::cout << "init_box=" << i + 1 << " bg_cells=" << n[0] << " fg_cells=" << n[1] << '\n';
+        }
+    }
+};
+
+template <class T>
+inline void copy_initial(T* dest, const T* src, size_t n) {
+#ifdef __CUDACC__
+    auto err = cudaMemcpy(dest, src, n * sizeof(T), cudaMemcpyHostToDevice);
+    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+#else
+    std::copy_n(src, n, dest);
+#endif
+}
+
+// Bounded host staging avoids a second full-size copy of a large GPU field.
+// The dry run traverses the same centres and performs no copies.
+template<class Centre>
+inline void apply_boxes_2d(InitialField& field, size_t n, bool fg, bool dry,
+                           double* u, double* tv, double* peak, Centre centre) {
+    if (!field.active()) return;
+    const size_t batch = std::min<size_t>(n, 16384);
+    std::vector<double> buf(dry ? 0 : batch * (NVAR + 2));
+    for (size_t start = 0; start < n; start += batch) {
+        const auto count = std::min(batch, n - start);
+        for (size_t i = 0; i < count; ++i) {
+            double x, y;
+            centre(start + i, x, y);
+            const auto& state = field.sample(x, y, 0., fg);
+            if (dry) continue;
+            for (int k = 0; k < NVAR; ++k) buf[k * batch + i] = state.u[k];
+            buf[NVAR * batch + i] = state.tv;
+            buf[(NVAR + 1) * batch + i] = state.p;
+        }
+        if (dry) continue;
+        for (int k = 0; k < NVAR; ++k) copy_initial(u + n * k + start, buf.data() + batch * k, count);
+        copy_initial(tv + start, buf.data() + batch * NVAR, count);
+        copy_initial(peak + start, buf.data() + batch * (NVAR + 1), count);
+    }
+}
+
+} // namespace odw2d

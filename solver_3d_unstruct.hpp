@@ -536,7 +536,8 @@ inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, 
     vector<Coeff> tr(kw.size());
     if (turbulence) {
         mem.download(kw.data(), d.base.kw, n);
-        mem.download(tr.data(), d.tr, n);
+        // Transport scratch is neither initialized nor part of a checkpoint.
+        if (!s.run.init_only) mem.download(tr.data(), d.tr, n);
     }
     output::Data data(n, true, s.full_out, iblank);
     output::Row lo, hi;
@@ -557,7 +558,7 @@ inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, 
             r[output::Kinetic] = q.q[K];
             r[output::Frequency] = q.q[Omega];
             r[output::Eddy] = tr[i].mut;
-            if (d.cmix > 0) {
+            if (d.cmix > 0 && !s.run.init_only) {
                 double u[NVAR];
                 pack_chem(state[i].u, u);
                 float tau = mixing_time(q.q[Omega], d.cmix);
@@ -711,6 +712,43 @@ inline void overset3d_interp_fg_to_bg(const Step& fg, const Step& bg, const Dono
 } // namespace odw3d
 #include "reliability_3d.hpp"
 namespace odw3d {
+// Insert the spanwise momentum slot before total and vibrational energy.
+inline State planar_state(const double* u) {
+    State q{};
+    std::copy_n(u, IDX_RHOE, q.u);
+    q.u[IDX3_RHOE] = u[IDX_RHOE];
+    q.u[IDX3_RHOEV] = u[IDX_RHOEV];
+    return q;
+}
+
+inline void apply_boxes_3d(InitialField& field, const Mesh3D& mesh, Step& d, bool foreground,
+                           bool check_only, Pair kw, double rho) {
+    const size_t n = mesh.ncells, batch = std::min<size_t>(n, 16384);
+    const size_t buffer = check_only ? 0 : batch;
+    vector<State> u(buffer);
+    vector<Pair> turbulence(buffer);
+    vector<double> tv(buffer), peak(buffer);
+    for (size_t start = 0; start < n; start += batch) {
+        const auto count = std::min(n - start, batch);
+        for (size_t j = 0; j < count; ++j) {
+            const auto i = start + j;
+            const auto& q = field.sample(mesh.xc[i], mesh.yc[i], mesh.zc[i], foreground);
+            if (check_only) continue;
+            u[j] = planar_state(q.u);
+            // The stored SST variables are rho*k and rho*omega.
+            const double ratio = q.rho / rho;
+            turbulence[j] = {kw.k * ratio, kw.w * ratio};
+            tv[j] = q.tv;
+            peak[j] = q.p;
+        }
+        if (check_only) continue;
+        copy_initial(d.base.u + start, u.data(), count);
+        copy_initial(d.base.kw + start, turbulence.data(), count);
+        copy_initial(d.tv + start, tv.data(), count);
+        copy_initial(d.peak + start, peak.data(), count);
+    }
+}
+
 // 生成或读取背景网格，需要 SST 重叠网格时保留物理壁面供前景查询。
 inline int solve(const Options& o) {
     const auto& s = o.sim;
@@ -756,13 +794,9 @@ inline int solve(const Options& o) {
     d.sst = o.turb == 2;
     d.cmix = s.chem && o.pasr.enabled ? o.pasr.C_mix : 0.f;
     d.kmin = o.pasr.kappa_min;
-    // 插入展向动量槽后，总能和振动能的下标各后移一位。
     double inlet2[NVAR];
     compute_inflow_conserved(mp, s, inlet2);
-    State inlet{};
-    std::copy_n(inlet2, IDX_RHOE, inlet.u);
-    inlet.u[IDX3_RHOE] = inlet2[IDX_RHOE];
-    inlet.u[IDX3_RHOEV] = inlet2[IDX_RHOEV];
+    State inlet = planar_state(inlet2);
     double rho = std::accumulate(inlet.u, inlet.u + NS, 0.);
     Pair kw{rho * k_in, rho * omega_in};
     for (const auto& r : layout.ranges)
@@ -818,6 +852,13 @@ inline int solve(const Options& o) {
     int step = 0, retries = 0, snap = 0;
     restart::Checkpoint cp(layout3d(o, m, ov, mp));
     cp.initialize(s);
+    if (!s.initial_boxes.empty()) {
+        InitialField field(s.initial_boxes, mp, base_inflow(s), s.is_neq, s.theta_deg, 3);
+        const bool check_only = mem.plan || !s.run.load.empty();
+        apply_boxes_3d(field, m, d, false, check_only, kw, rho);
+        if (o.ov.enabled) apply_boxes_3d(field, ov.fg, fg, true, check_only, kw, rho);
+        field.report();
+    }
     reliability::History log;
     log.open(s.run, m.ncells);
     auto sample = [&] {
@@ -837,7 +878,7 @@ inline int solve(const Options& o) {
         }
         if (!s.run.load.empty() || s.run.conservation) diagnostics3d(o, m, mp, mem, d, step, time, false);
         sample();
-        if (!s.run.load.empty() && cp.resume(s.t_end, s.max_steps)) transfer(cp.previous, true);
+        if (!s.run.init_only && !s.run.load.empty() && cp.resume(s.t_end, s.max_steps)) transfer(cp.previous, true);
     }
     const int first = step;
     size_t cells = size_t(m.ncells) + ov.fg.ncells;
@@ -868,16 +909,27 @@ inline int solve(const Options& o) {
     };
     using Clock = std::chrono::steady_clock;
     double next_snap = s.snap_interval > 0 ? s.snap_interval : s.t_end;
-    if (s.snap_interval > 0)
+    if (s.snap_interval > 0 && !s.run.init_only)
         while (next_snap <= time) {
             next_snap += s.snap_interval;
             ++snap;
         }
+    auto write_snapshot = [&](const string& suffix, bool summary) {
+        s.check_snapshot(s.out_prefix, suffix, o.ov.enabled);
+        output::Tecplot dat(s.tecplot, s.out_prefix + suffix, time);
+        snapshot(m, mp, s, mem, d, time, step, s.out_prefix + suffix, dat,
+                 o.ov.enabled ? &ov.bg_iblank : nullptr, false, summary ? &layout : nullptr);
+        if (o.ov.enabled)
+            snapshot(ov.fg, mp, s, mem, fg, time, step, s.out_prefix + "_fg" + suffix, dat,
+                     &ov.fg_iblank, true);
+        dat.close();
+    };
+    if (s.run.init_only && s.write_fields()) write_snapshot("_init", false);
     const auto wall_start = Clock::now();
     long long ov_substeps = 0;
     const bool show_patches = m.named || o.patch_stats || !o.patches.specs.empty() || s.run.conservation;
     // 终止时间和步数上限先到即停，单步不越过下一快照时刻。
-    while (time < s.t_end && (!s.max_steps || step < s.max_steps)) {
+    while (!s.run.init_only && time < s.t_end && (!s.max_steps || step < s.max_steps)) {
         auto begin = Clock::now();
         double stop = std::min(next_snap, s.t_end);
 #ifdef __CUDACC__
@@ -907,17 +959,10 @@ inline int solve(const Options& o) {
         // 背景与前景共用同一快照时间，VTK 分开写，Tecplot 追加区域。
         if (time >= next_snap || final_step) {
             next_snap += s.snap_interval;
-            if (!s.write_fields()) continue;
-            string suffix = o.ov.enabled ? "_snap" + std::to_string(++snap) : "_" + std::to_string(step);
-            s.check_snapshot(s.out_prefix, suffix, o.ov.enabled);
-            output::Tecplot dat(s.tecplot, s.out_prefix + suffix, time);
-            bool summary = final_step && show_patches;
-            snapshot(m, mp, s, mem, d, time, step, s.out_prefix + suffix, dat,
-                     o.ov.enabled ? &ov.bg_iblank : nullptr, false, summary ? &layout : nullptr);
-            if (o.ov.enabled)
-                snapshot(ov.fg, mp, s, mem, fg, time, step, s.out_prefix + "_fg" + suffix, dat,
-                         &ov.fg_iblank, true);
-            dat.close();
+            if (s.write_fields()) {
+                const auto suffix = o.ov.enabled ? "_snap" + std::to_string(++snap) : "_" + std::to_string(step);
+                write_snapshot(suffix, final_step && show_patches);
+            }
         }
     }
     if ((step == first || !s.write_fields()) && show_patches) {

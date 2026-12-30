@@ -692,7 +692,7 @@ __global__ void probe_row_kernel(
         for (int s = 0; s < NS; ++s) probe[4 + s] = Y[s];
 }
 
-// 全域按均匀来流初始化，非均匀条件只在入口面施加。
+// 先按均匀来流初始化，指定的初始区域在两套网格准备好后应用。
 __global__ void init_field_kernel(std::size_t n, double T1, double p1,
                                   double* U, double* Tv_hint, double* p_max, double* d_time) {
     std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -712,7 +712,7 @@ int main(int argc, char** argv) try {
     auto& tcfg = options.tcfg;
     const auto& pcfg = options.pasr;
     const int turb_mode = options.mode;
-    bool use_graph = options.graph;
+    bool use_graph = options.graph && !cfg.run.init_only;
     int sync_batch = 200;
     auto profile = cfg.inflow.view();
     if (profile.unsteady()) sync_batch = 20;
@@ -773,11 +773,15 @@ int main(int argc, char** argv) try {
     const size_t nf = ov.fg_size();
     restart::Checkpoint cp(layout2d(options, nx, ny, ov.fg_nx, ov.fg_ny, curv_host, mp));
     cp.initialize(cfg);
+    auto fg_centre = [&](size_t i, double& x, double& y) {
+        ov.fg_center(i % ov.fg_nx, i / ov.fg_nx, x, y);
+    };
     const size_t history_bytes = cfg.run.save.empty() ? 0 : cp.layout.count() * sizeof(double);
     reliability::Performance perf("odw2d_gpu", n + nf,
                                   history_bytes + reliability::History::bytes(cfg.run, n) +
                                   device_bytes2d(options, nx, ny, nf, vt.bytes(), curv_host));
     if (cfg.run.dry) {
+        initial_2d(cfg, mp, curv_host, nx, n, nf, fg_centre);
         perf.preflight();
         return 0;
     }
@@ -903,6 +907,12 @@ int main(int argc, char** argv) try {
             sst.d_k, sst.d_omega, fg_sst.d_k, fg_sst.d_omega);
     }
 
+    if (!cfg.initial_boxes.empty()) {
+        CK(cudaStreamSynchronize(stream));
+        initial_2d(cfg, mp, curv_host, nx, n, nf, fg_centre,
+                   {d_U, d_Tv, d_pmax}, {ov.d_U_fg, ov.d_Tv_fg, ov.d_pmax_fg});
+    }
+
     double h_time = 0., y_wall = 0.;
     int step = 0;
     auto transfer = [&](restart::Frame& f, bool load, double* staging = nullptr) {
@@ -951,7 +961,7 @@ int main(int argc, char** argv) try {
     };
     sample(step, h_time);
     if (cfg.run.conservation) totals2d("initial", d_U, n, cfg.dx, curv_host);
-    if (!cfg.run.load.empty() && cp.resume(cfg.t_end, cfg.max_steps)) transfer(cp.previous, true);
+    if (!cfg.run.init_only && !cfg.run.load.empty() && cp.resume(cfg.t_end, cfg.max_steps)) transfer(cp.previous, true);
     const int first = step;
     status.step = step;
     CK(cudaMemcpy(failure, &status, sizeof(status), cudaMemcpyHostToDevice));
@@ -1005,7 +1015,7 @@ int main(int argc, char** argv) try {
     int row1 = std::max(1, std::min(ny - 2, static_cast<int>(std::round(options.py1 / cfg.dx))));
     int row2 = std::max(1, std::min(ny - 2, static_cast<int>(std::round(options.py2 / cfg.dx))));
     std::ofstream fprobe;
-    if (!use_curv) {
+    if (!use_curv && !cfg.run.init_only) {
         auto probes = cfg.out_prefix + (cfg.is_neq ? "_neq" : "_eq") + "_probes.csv";
         fprobe.open(probes);
         if (!fprobe) throw std::runtime_error("Cannot open probe output");
@@ -1180,10 +1190,58 @@ int main(int argc, char** argv) try {
         cfg.snap_interval > 0 ? (std::floor(h_time / cfg.snap_interval) + 1) * cfg.snap_interval : cfg.t_end;
     double h_stats3[3]{}, h_probe[2 * output::probe_width]{};
     int h_act = 0, h_stiff = 0, snap_id = 0;
+    auto write_snapshot = [&](const std::string& suffix) {
+        const auto prefix = cfg.out_prefix + (cfg.is_neq ? "_neq" : "_eq");
+        cfg.check_snapshot(prefix, suffix, cfg.use_overset);
+        output::Tecplot dat(cfg.tecplot, prefix + suffix, h_time);
+        auto download = [](auto* dev, size_t count) {
+            std::vector<std::remove_pointer_t<decltype(dev)>> host(dev ? count : 0);
+            if (dev) CK(cudaMemcpy(host.data(), dev, count * sizeof(*dev), cudaMemcpyDeviceToHost));
+            return host;
+        };
+        auto write_zone = [&](bool fg, const CurvilinearGridHost& grid) {
+            const bool turbulence = cfg.full_out && turb_mode == 2;
+            const SSTDevice& model = fg ? fg_sst : sst;
+            const size_t count = fg ? ov.fg_size() : n;
+            auto k = download(turbulence ? model.d_k : nullptr, count);
+            auto w = download(turbulence ? model.d_omega : nullptr, count);
+            auto mut = download(turbulence && !cfg.run.init_only ? model.d_mut : nullptr, count);
+            auto tau = download(cfg.full_out && !cfg.run.init_only ? (fg ? d_fg_taum : d_taum) : nullptr, count);
+            auto diagnostics = [&](size_t i) -> output::Turbulence {
+                if (!turbulence) return {};
+                return {k[i], w[i], mut.empty() ? 0.f : mut[i]};
+            };
+            output::zone2d(dat, prefix + (fg ? "_fg" : "") + suffix, fg, cfg, mp,
+                           fg ? grid.nx : nx, fg ? grid.ny : ny, grid, y_wall,
+                           download(fg ? ov.d_U_fg : d_U, count * NVAR),
+                           download(fg ? ov.d_pmax_fg : d_pmax, count),
+                           download(fg ? ov.d_fg_iblank : ov.d_bg_iblank, count),
+                           diagnostics, tau.empty() ? nullptr : tau.data(), pcfg.kappa_min);
+        };
+        write_zone(false, curv_host);
+        if (cfg.use_overset) {
+            CurvilinearGridHost grid;
+            grid.nx = ov.fg_nx;
+            grid.ny = ov.fg_ny;
+            for (int j = 0; j <= grid.ny; ++j)
+                for (int i = 0; i <= grid.nx; ++i) {
+                    double x, y;
+                    ov.to_world(i * ov.fg_dx, j * ov.fg_dx, x, y);
+                    grid.x_node.push_back(x);
+                    grid.y_node.push_back(y);
+                }
+            if (!curvilinear_detail::compute_metrics(grid, "overset"))
+                throw std::runtime_error("Invalid foreground grid");
+            write_zone(true, grid);
+        }
+        dat.close();
+        if (cfg.tecplot) std::cout << "  -> Wrote " << prefix + suffix << ".dat\n";
+    };
+    if (cfg.run.init_only && cfg.write_fields()) write_snapshot("_init");
     auto wall0 = std::chrono::steady_clock::now();
 
     auto should_continue = [&]() {
-        return h_time < cfg.t_end && (!cfg.max_steps || step < cfg.max_steps);
+        return !cfg.run.init_only && h_time < cfg.t_end && (!cfg.max_steps || step < cfg.max_steps);
     };
     auto checkpoint = [&](int accepted, double time, double wall) {
         transfer(cp.current, false);
@@ -1285,53 +1343,7 @@ int main(int argc, char** argv) try {
                 CK(cudaStreamSynchronize(stream));
             }
             if (cfg.snap_interval > 0) next_snap = (std::floor(h_time / cfg.snap_interval) + 1) * cfg.snap_interval;
-            if (!cfg.write_fields()) continue;
-            const auto prefix = cfg.out_prefix + (cfg.is_neq ? "_neq" : "_eq");
-            const auto suffix = "_snap" + std::to_string(++snap_id);
-            cfg.check_snapshot(prefix, suffix, cfg.use_overset);
-            output::Tecplot dat(cfg.tecplot, prefix + suffix, h_time);
-            auto download = [](auto* dev, size_t count) {
-                std::vector<std::remove_pointer_t<decltype(dev)>> host(dev ? count : 0);
-                if (dev) CK(cudaMemcpy(host.data(), dev, count * sizeof(*dev), cudaMemcpyDeviceToHost));
-                return host;
-            };
-            auto write_zone = [&](bool fg, const CurvilinearGridHost& grid) {
-                const bool turbulence = cfg.full_out && turb_mode == 2;
-                const SSTDevice& model = fg ? fg_sst : sst;
-                const size_t count = fg ? ov.fg_size() : n;
-                auto k = download(turbulence ? model.d_k : nullptr, count);
-                auto w = download(turbulence ? model.d_omega : nullptr, count);
-                auto mut = download(turbulence ? model.d_mut : nullptr, count);
-                auto tau = download(cfg.full_out ? (fg ? d_fg_taum : d_taum) : nullptr, count);
-                auto diagnostics = [&](size_t i) -> output::Turbulence {
-                    if (!turbulence) return {};
-                    return {k[i], w[i], mut[i]};
-                };
-                output::zone2d(dat, prefix + (fg ? "_fg" : "") + suffix, fg, cfg, mp,
-                               fg ? grid.nx : nx, fg ? grid.ny : ny, grid, y_wall,
-                               download(fg ? ov.d_U_fg : d_U, count * NVAR),
-                               download(fg ? ov.d_pmax_fg : d_pmax, count),
-                               download(fg ? ov.d_fg_iblank : ov.d_bg_iblank, count),
-                               diagnostics, tau.empty() ? nullptr : tau.data(), pcfg.kappa_min);
-            };
-            write_zone(false, curv_host);
-            if (cfg.use_overset) {
-                CurvilinearGridHost grid;
-                grid.nx = ov.fg_nx;
-                grid.ny = ov.fg_ny;
-                for (int j = 0; j <= grid.ny; ++j)
-                    for (int i = 0; i <= grid.nx; ++i) {
-                        double x, y;
-                        ov.to_world(i * ov.fg_dx, j * ov.fg_dx, x, y);
-                        grid.x_node.push_back(x);
-                        grid.y_node.push_back(y);
-                    }
-                if (!curvilinear_detail::compute_metrics(grid, "overset"))
-                    throw std::runtime_error("Invalid foreground grid");
-                write_zone(true, grid);
-            }
-            dat.close();
-            if (cfg.tecplot) std::cout << "  -> Wrote " << prefix + suffix << ".dat\n";
+            if (cfg.write_fields()) write_snapshot("_snap" + std::to_string(++snap_id));
         }
     }
 

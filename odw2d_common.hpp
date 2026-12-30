@@ -5,6 +5,7 @@
 // 初场和均匀入口共用同一组守恒量，非均匀入口另按面采样。
 #pragma once
 #include "inflow_profile.cuh"
+#include "initial_conditions.hpp"
 #include "reliability.hpp"
 #include "thermo_vt.cuh"
 
@@ -61,6 +62,7 @@ inline int print_help(const char* program, bool three_d) {
                  "  --Ma1 M --p1 Pa       初始和来流马赫数、静压（基准值 7、101325 Pa）\n"
                  "  --T1 K                初始和来流温度（默认 300 K）\n"
                  "  --Tv1 K               双温初场及来流振动温度，默认跟随局部 T\n"
+                 "  --init_box SPEC       可重复设局部初场，如 x=0:0.001,T=900,Mach=0（长度 m）\n"
 #ifdef ODW_CUSTOM_MECH
                  "  --inflow_Y CSV        按机理顺序指定组分质量分数\n"
 #else
@@ -98,6 +100,7 @@ inline int print_help(const char* program, bool three_d) {
                  "  --restart_every N     每 N 个累计步原子替换检查点，结束时也保存\n"
                  "  --history_csv 文件 --history_every N   运行历史，默认每 100 步采样\n"
                  "  --dry_run 0|1 --perf_json 文件\n"
+                 "  --init_only 0|1        仅导出初始或读入状态，不推进时间\n"
                  "  --out 前缀 --snap S   文件名前缀和快照间隔\n"
                  "  --out_fmt vtk|tecplot|both|none   全场输出格式，none 仅停用全场文件\n"
                  "  --full_out 0|1        0 基本场，1 完整场（默认）\n";
@@ -108,11 +111,15 @@ inline int print_help(const char* program, bool three_d) {
 struct SimConfig {
     reliability::Options run;
     InflowOptions inflow;
+    std::vector<InitialBox> initial_boxes;
     bool chem = NR > 0;
     double phi = 1.;
     double Tv1 = 0.;
     double initial_tv() const { return Tv1 > 0 ? Tv1 : T1; }
-    bool independent_tv() const { return Tv1 > 0 || inflow.independent_tv(); }
+    bool independent_tv() const {
+        return Tv1 > 0 || inflow.independent_tv() ||
+               std::any_of(initial_boxes.begin(), initial_boxes.end(), [](const InitialBox& b) { return b.Tv > 0; });
+    }
 
     MechParams mechanism() const {
 #ifdef ODW_CUSTOM_MECH
@@ -150,7 +157,9 @@ struct SimConfig {
         if (value.empty() || value.rfind("--", 0) == 0)
             throw std::invalid_argument("Missing value for " + key);
         if (run.parse(key, value)) return true;
-        if (key == "--chem") {
+        if (key == "--init_box") {
+            initial_boxes.emplace_back(value);
+        } else if (key == "--chem") {
             if (value != "0" && value != "1") throw std::invalid_argument("--chem expects 0 or 1");
             chem = value == "1";
         } else if (key == "--mode") {

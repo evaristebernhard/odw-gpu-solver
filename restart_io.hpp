@@ -66,6 +66,12 @@ struct Inputs {
             inflow.fields(c.Tv1, p.Tv0, p.Tv1, p.amp.Tv);
             for (const auto& row : c.inflow.table) inflow.fields(row.value.Tv);
         }
+        if (!c.initial_boxes.empty()) {
+            inflow.name("initial_boxes");
+            inflow.fields(uint64_t(c.initial_boxes.size()));
+            for (const auto& b : c.initial_boxes)
+                inflow.fields(b.lo, b.hi, b.p, b.T, b.Tv, b.Mach, b.phi, b.has_theta, b.theta);
+        }
 #ifdef ODW_CUSTOM_MECH
         inflow.fields(mp.inflow_y);
 #endif
@@ -139,10 +145,11 @@ struct Checkpoint {
         const bool plane = layout.dimension == 2;
         const bool overset = layout.fx != 0;
         const auto prefix = cfg.out_prefix + (plane ? (cfg.is_neq ? "_neq" : "_eq") : "");
-        if (plane && cfg.grid_file.empty()) opts.separate_output(prefix + "_probes.csv");
+        if (opts.init_only) cfg.check_snapshot(prefix, "_init", overset);
+        if (plane && cfg.grid_file.empty() && !opts.init_only) opts.separate_output(prefix + "_probes.csv");
         const auto tag = plane || overset ? "_snap" : "_";
-        if (cfg.tecplot) opts.reserve_series(prefix + tag, ".dat");
-        if (cfg.vtk) {
+        if (!opts.init_only && cfg.tecplot) opts.reserve_series(prefix + tag, ".dat");
+        if (!opts.init_only && cfg.vtk) {
             opts.reserve_series(prefix + tag, ".vtk");
             if (overset) opts.reserve_series(prefix + "_fg" + tag, ".vtk");
         }
@@ -230,6 +237,8 @@ struct Checkpoint {
         if (end < current.time) throw std::runtime_error("--tend precedes checkpoint time");
     }
     void save(const std::string& path) {
+        // An initial checkpoint has no earlier CFL interval to replay.
+        if (current.step == 0 && previous.data.empty()) previous = current;
         auto tmp = path + ".tmp.XXXXXX";
         int fd = mkstemp(tmp.data());
         if (fd < 0) throw std::runtime_error("cannot create restart checkpoint " + path);

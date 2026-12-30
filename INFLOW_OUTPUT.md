@@ -9,9 +9,37 @@ All four executables use the same profile options. Run `make all` to rebuild.
     --out_fmt both --out /tmp/stratified
 ```
 
+## Initial regions
+
+By default the interior starts at the uniform base state. Repeat `--init_box`
+or supply a list under `init_box` in a case file to override the interior only.
+An example is `--init_box 'x=0:0.003,y=0.001:0.002,T=900,Mach=0'`.
+
+- Use metres and half-open intervals, lower bound included. Omit an axis to
+  span it. Only 3D accepts `z`. Selection uses physical cell centres at time
+  zero, including Plot3D, imported unstructured and rotated foreground grids.
+- Specify at least one of `p` (Pa), `T`, `Tv` (100 to 30000 K), `Mach`,
+  `theta` (degrees from +x toward −y) and built-in H₂/air `phi`. Velocity
+  is in the xy plane. Custom mechanisms retain their fixed composition.
+- Each region independently inherits missing entries from the uniform base.
+  Tv follows the region's T unless set by `--Tv1` or the region itself.
+  Independent Tv requires NEQ and vibrational modes. The last matching box
+  wins. A box covering no centres after overlap resolution is an error.
+- Both `--dry_run 1` and normal setup report geometric background and
+  foreground counts per region. These include overlap cells. Keep the same
+  region definitions and order for restart. Loading a checkpoint restores
+  the saved state without reapplying regions.
+
+Use `--init_only 1` to export the initial or loaded field without advancing
+the clock. The stem gains `_init` in place of the usual numeric suffix.
+The same VTK and Tecplot switches apply. The initial history row, diagnostics
+and checkpoint are optional. Turbulent viscosity is zero and PaSR uses the
+output default because transport scratch fields have not been evaluated.
+Combining with `--dry_run 1` only validates the setup and writes no files.
+
 ## Boundary conditions
 
-The initial interior stays at the uniform Wu Case 1 state. Profiles apply
+Profiles apply
 to the left and top of the 2D background and to all physical inflow faces
 in 3D. Heights use face centers in the grid frame, so a rigid ALE translation
 carries the profile with the mesh. Plot3D heights use the edge midpoints.

@@ -72,6 +72,18 @@ python3 tools/odw_case.py run examples/h2_sweep.json --resume-from runs/first \
 
 For timings, `python3 tools/hfoam_bench.py --suite quick` starts real runs. MCUPS, loop time, cell and step counts come from each solver's performance JSON. Process time includes startup and output. Device telemetry is sampled after exit and cannot measure peak VRAM.
 
+## Inspect initial regions without taking a time step
+
+```bash
+python3 tools/odw_case.py check examples/initial_regions.json
+python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/preview
+# Open runs/preview/case-0001/flow_neq_init.vtk in ParaView.
+./odw3d_cpu --nx 20 --ny 10 --nz 4 --init_only 1 --mode neq --Ma1 0 \
+    --init_box 'x=0:0.002,z=0:0.0002,T=900,Tv=600,p=110000' --out preview3d
+```
+
+The `init` action runs preflight and exports the starting state with `--init_only 1`. A supplied checkpoint is inspected at its stored time. No step is taken. See [initial field conventions](INFLOW_OUTPUT.md#initial-regions) for the overlap rule, available fields and output names. The [example](examples/initial_regions.json) covers 800 and 200 cells after resolving overlap.
+
 ## v0.3 restart, probes and performance
 
 All four executables support checkpoints and diagnostics. Keep the same mesh, mechanism, model, boundary conditions and time-stepping options when continuing. `--tend` and `--max_steps` are absolute limits. Use a fresh `--out` prefix to keep earlier snapshots and probe logs.

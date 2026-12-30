@@ -5,6 +5,25 @@
 #include "options_2d.hpp"
 
 namespace odw2d {
+struct InitialBuffers2D {
+    double *u = nullptr, *tv = nullptr, *peak = nullptr;
+};
+
+template <class ForegroundCentre>
+inline void initial_2d(const SimConfig& cfg, const MechParams& mp,
+                       const CurvilinearGridHost& grid, int nx, size_t n, size_t nf,
+                       ForegroundCentre centre, InitialBuffers2D bg = {}, InitialBuffers2D fg = {}) {
+    if (cfg.initial_boxes.empty()) return;
+    InitialField field(cfg.initial_boxes, mp, base_inflow(cfg), cfg.is_neq, cfg.theta_deg, 2);
+    const bool check_only = cfg.run.dry || !cfg.run.load.empty();
+    apply_boxes_2d(field, n, false, check_only, bg.u, bg.tv, bg.peak, [&](size_t p, double& x, double& y) {
+        x = grid.xc.empty() ? (p % nx + 0.5) * cfg.dx : grid.xc[p];
+        y = grid.yc.empty() ? (p / nx + 0.5) * cfg.dx : grid.yc[p];
+    });
+    if (nf) apply_boxes_2d(field, nf, true, check_only, fg.u, fg.tv, fg.peak, centre);
+    field.report();
+}
+
 struct History2D {
     const MechParams* mp;
     const double *state, *hint, *area;

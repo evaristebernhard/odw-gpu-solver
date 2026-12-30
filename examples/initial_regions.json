@@ -1,0 +1,21 @@
+{
+  "solver": "odw2d_cpu",
+  "options": {
+    "dx": 0.0001,
+    "mode": "neq",
+    "T1": 600,
+    "p1": 101325,
+    "Ma1": 1,
+    "theta": 0,
+    "init_box": [
+      "x=0:0.003,p=90000,T=800,Mach=0.4,phi=0.5",
+      "x=0.002:0.004,y=0.001:0.002,T=1500,Tv=700,p=130000,Mach=0,phi=0"
+    ],
+    "max_steps": 10,
+    "dt_max": 1e-8,
+    "snap": 0,
+    "history_every": 5,
+    "restart_every": 10,
+    "out_fmt": "both"
+  }
+}
