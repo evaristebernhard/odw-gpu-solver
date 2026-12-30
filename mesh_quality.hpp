@@ -175,7 +175,7 @@ Metrics unstructured(const Mesh& m) {
         const int a = m.owner[f], b = m.neighbour[f];
         if (b < 0) { ++q.boundary; continue; }
         q.observe_face(a, b, m.V[a], m.V[b], m.Sfx[f], m.Sfy[f], m.Sfz[f],
-                       m.xc[b]-m.xc[a], m.yc[b]-m.yc[a], m.zc[b]-m.zc[a]);
+                       m.xc[b]-m.xc[a], m.yc[b]-m.yc[a], m.span.dz(f, m.zc[a], m.zc[b]));
     }
     return q;
 }

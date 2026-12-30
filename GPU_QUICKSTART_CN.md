@@ -70,6 +70,17 @@ python3 tools/odw_report.py "$out/wall" -o "$out/wall.html" --view surfaces --fi
 
 [双壁示例](examples/wall_gpu.json)的气体初温为 800 K。底壁 400 K、顶壁 1000 K。底壁的 `wall_heat_W` 应为正，顶壁为负。该量只计导热。默认壁面绝热。二维对应的[底壁示例](examples/wedge_wall_gpu.json)按 1 m 展宽统计。
 
+### 三维展向周期边界
+
+[四层示例](examples/periodic_gpu.json)只有 72 个单元，关闭化学反应。零步预览时应当有 18 对周期面，只有 `first` 测点含氢。
+
+```bash
+python3 tools/odw_case.py init examples/periodic_gpu.json --bin-dir "$bin" --out-dir "$out/periodic"
+python3 tools/odw_report.py "$out/periodic" -o "$out/periodic.html" --view points --field Y_H2
+```
+
+需要验证跨端传输时，把 `init` 换成 `run` 并使用新目录。示例设为三步。检查 `next` 和 `last` 测点的氢气质量分数，两者应相等，`far` 应更小。详见[周期面的匹配要求](README_CN.md#三维-gpu-展向周期边界)。
+
 ### 三维重叠网格测点速率
 
 ```bash

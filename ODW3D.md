@@ -39,12 +39,46 @@ to inspect the starting field or a saved checkpoint without advancing time.
 | `--out prefix --snap seconds` | Write snapshots at the interval and at termination. Zero selects final output only. The parent directory must exist. |
 
 The left and top boundaries supply inflow, the right is outflow, the bottom
-is the wedge wall, and both spanwise boundaries use symmetry. Imported
+is the wedge wall, and both spanwise boundaries default to symmetry. Imported
 meshes recognize inlet/inflow, outlet/outflow, top, wedge, wall, symmetry
 and front/back names. OpenFOAM empty patches use symmetry. Unrecognized
 faces use the built-in convention according to the dominant outward normal.
 Check boundary names on rotated or non-box geometries. Mesh coordinates
 are read directly without unit conversion.
+
+## CUDA spanwise periodicity
+
+Use `--periodic_z 1` to join the two planar ends at the minimum and maximum
+z coordinates. The CUDA solver evaluates a single interior flux for each
+matched pair and gathers it with opposite signs. Reconstruction, viscous
+and species transport, non-orthogonality and the density gradient use the
+translated neighbour. Plane probes clip the original physical cells.
+External patch totals exclude the joined faces.
+
+- Built-in hex meshes allow any positive `--nz`, including one layer.
+  The alternating tet subdivision requires even `--nz`.
+- Imported ends must be symmetry faces with matching projected vertices
+  and opposite polygon orientation. Their x and y coordinates must match
+  exactly. Do not assign boundary overrides on these faces. The option
+  represents a pure translation in z. A mesh with different end shapes,
+  rotational coupling or a nonconforming triangulation requires remeshing.
+- Both overset grids must span the same z interval. Set `--ov_z0` to the
+  lower bound of a shifted background. Different layer counts are supported.
+  The donor search uses the shortest periodic distance for each distinct
+  background donor and the trilinear stencil wraps across foreground layers.
+  Overset interpolation still does not enforce conservation between grids.
+- Run `--dry_run 1` to inspect `periodic_z` pair counts before advancing.
+  A checkpoint must use the same topology on continuation.
+
+```bash
+python3 tools/odw_case.py init examples/periodic_gpu.json --out-dir runs/span
+python3 tools/odw_report.py runs/span -o span.html --view points --field Y_H2
+```
+
+The [example](examples/periodic_gpu.json) puts hydrogen in the first of
+four layers. For the optional three-step diffusion test, use the `run`
+action with a fresh directory. Compare the second and last layers and
+check the species inventories in `history.csv`.
 
 ## Rotated 3D overset grid
 

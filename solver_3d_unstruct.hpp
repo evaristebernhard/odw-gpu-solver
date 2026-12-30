@@ -13,6 +13,9 @@
 #include "overset_3d.cuh"
 #include "tecplot_mesh_3d.hpp"
 #include "gmsh_reader_3d.hpp"
+#ifdef __CUDACC__
+#include "periodic_3d.hpp"
+#endif
 #include "patch_stats_3d.hpp"
 #include "probes_3d.hpp"
 #include "restart_io.hpp"
@@ -38,6 +41,7 @@ struct Options {
     Overset3DConfig ov;
 #ifdef __CUDACC__
     int sync_batch = 0;
+    bool periodic_z = false;
     double schmidt_t = 0.70;
 #endif
     Options() { sim.out_prefix = "odw3d"; }
@@ -137,6 +141,8 @@ inline Options parse(int argc, char** argv) {
         else if (key == "--turb")
             o.turb = integer();
 #ifdef __CUDACC__
+        else if (key == "--periodic_z")
+            o.periodic_z = flag();
         else if (key == "--diff" || key == "--diffusion")
             s.use_diffusion = flag();
         else if (key == "--le" || key == "--lewis")
@@ -188,6 +194,10 @@ inline Options parse(int argc, char** argv) {
         throw std::invalid_argument("invalid --le diffusivity");
 #endif
     bool gmsh = o.kind == "gmsh";
+#ifdef __CUDACC__
+    if (o.periodic_z && o.msh.empty() && o.foam.empty() && o.kind == "tet" && (o.nz%2))
+        throw std::invalid_argument("--periodic_z requires even --nz for the built-in tetrahedral mesh");
+#endif
     if (gmsh != !o.mesh_file.empty() || (gmsh && (!o.foam.empty() || !o.msh.empty())))
         throw std::invalid_argument("use --mesh_type gmsh with --mesh_file <path.msh> only");
     for (auto& item : o.patches.specs) {
@@ -531,12 +541,14 @@ struct SnapshotMesh3D {
     const int *cell_face_off, *cell_face_idx, *owner, *neighbour;
     const double *xc, *yc, *zc;
     const State* u;
+    const int* sign;
+    PeriodicSpan span;
     __device__ double density(int i) const { return output::snapshot_density(u[i].u, 0, 1); }
 };
 inline SnapshotMesh3D snapshot_mesh(Storage& mem, const Step& d, const Mesh3D& m, const SimConfig& s) {
     if (!s.write_fields() || !s.full_out) return {};
     return {d.g.off, d.g.idx, d.g.owner, d.g.neighbour,
-            mem.copy(m.xc), mem.copy(m.yc), mem.copy(m.zc), d.base.u};
+            mem.copy(m.xc), mem.copy(m.yc), mem.copy(m.zc), d.base.u, d.g.sign, m.span};
 }
 #endif
 
@@ -554,6 +566,10 @@ inline double schlieren(const Mesh3D& m, int i, const output::Data& data) {
         int j = m.owner[f] == i ? m.neighbour[f] : m.owner[f];
         if (j < 0) continue;
         Vec r{m.xc[j] - m.xc[i], m.yc[j] - m.yc[i], m.zc[j] - m.zc[i]};
+#ifdef __CUDACC__
+        if (f >= m.span.first)
+            r.z = m.sign[k]*m.span.dz(f, m.zc[m.owner[f]], m.zc[m.neighbour[f]]);
+#endif
         Vec w = r * (1. / dot(r, r));
         a = a + w * r.x;
         b = b + w * r.y;
@@ -892,8 +908,14 @@ inline int solve(const Options& o) {
             : !o.foam.empty() ? read_polymesh_3d(o.foam, o.noslip, physical, overrides)
             : !o.msh.empty() ? read_gmsh_3d(o.msh, o.noslip, physical, overrides)
             : make_mesh_3d(o.nx, o.ny, o.nz, s.Lx, s.Ly, o.Lz, o.kind == "tet", o.noslip, physical, overrides);
+#ifdef __CUDACC__
+        if (o.periodic_z) join_span(m, overrides, "bg");
+#endif
         if (o.ov.enabled)
             ov.build(o.ov, m, generated ? o.nz : 0, walls);
+#ifdef __CUDACC__
+        if (o.periodic_z && o.ov.enabled) join_span(ov.fg, {}, "fg");
+#endif
     }
     std::cout << "cells=" << m.ncells << " faces=" << m.nfaces
               << " boundary=" << std::count(m.neighbour.begin(), m.neighbour.end(), -1)

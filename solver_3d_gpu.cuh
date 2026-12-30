@@ -116,7 +116,7 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
         for (int f = 0; f < nf; ++f) {
             int i = m.owner[f], j = m.neighbour[f];
             if (j < 0) continue;
-            Vec delta{m.xc[j]-m.xc[i], m.yc[j]-m.yc[i], m.zc[j]-m.zc[i]};
+            Vec delta{m.xc[j]-m.xc[i], m.yc[j]-m.yc[i], m.span.dz(f, m.zc[i], m.zc[j])};
             Vec normal = Vec{m.Sfx[f], m.Sfy[f], m.Sfz[f]} * (1./m.Sf[f]);
             double dn = dot(delta, normal);
             Vec skew = delta - normal*dn;
@@ -172,6 +172,10 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
             };
             int l = m.owner[i], r = m.neighbour[i];
             Vec x = offset(l), y = r >= 0 ? offset(r) : Vec{};
+            if (i >= m.span.first) {
+                x.z = m.span.high - m.zc[l];
+                y.z = m.span.low - m.zc[r];
+            }
             double dl = fabs(dot(x, a)), dr = fabs(dot(y, a)), den = fmax(dl + dr, 1.e-30);
             double wl =
                 r >= 0 ? dl / den : ((m.bc_type[i] == Inflow || m.bc_type[i] == PressureOutlet) ? 1. : 0.5);

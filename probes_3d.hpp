@@ -34,7 +34,12 @@ struct PlaneProbe {
         Vec center{m.xc[i], m.yc[i], m.zc[i]};
         for (int j = m.cell_face_off[i]; j < m.cell_face_off[i + 1]; ++j) {
             int f = m.cell_face_idx[j], start = m.face_off[f], end = m.face_off[f + 1];
-            Vec a = m.points[m.face_nodes[end - 1]], first{}, last{};
+            auto vertex = [&](int k) {
+                Vec v = m.points[m.face_nodes[k]];
+                if (f >= m.span.first && m.cell_face_sign[j] < 0) v.z = m.span.low;
+                return v;
+            };
+            Vec a = vertex(end - 1), first{}, last{};
             bool empty = true;
             double sum = 0;
             auto emit = [&](Vec point) {
@@ -47,7 +52,7 @@ struct PlaneProbe {
                 last = point;
             };
             for (int k = start; k < end; ++k) {
-                Vec b = m.points[m.face_nodes[k]];
+                Vec b = vertex(k);
                 double da = direction * (a.axis(axis) - cut), db = direction * (b.axis(axis) - cut);
                 if ((da < 0) != (db < 0)) emit(a + (b - a) * (da / (da - db)));
                 if (db < 0) {

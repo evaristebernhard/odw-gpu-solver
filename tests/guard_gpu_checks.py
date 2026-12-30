@@ -122,7 +122,7 @@ def check(advance, exhaustive):
             args = '--mode eq --conditions_csv samples.csv --rates 1 --rate_pairs 1 --out rates.csv --dt 1e-12 '
         else:
             z = ',0.0001' if dim == 3 else ''
-            grid = '--dx 1e-4 ' if dim == 2 else '--nx 30 --ny 15 --nz 2 --ov_nz 2 '
+            grid = '--dx 1e-4 ' if dim == 2 else '--nx 30 --ny 15 --nz 2 --ov_nz 2 --periodic_z 1 '
             args = (FLOW + grid + OVERSET + '--turb 2 '
                     f'--point_probe core:0.002,0.0008{z} --point_probe outer:0.0051,0.0015{z} ')
         if advance:

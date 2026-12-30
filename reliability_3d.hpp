@@ -85,6 +85,7 @@ inline restart::Layout layout3d(const Options& o, const Mesh3D& m, const Overset
         // The 3D integrator clips dt at snapshots, so their schedule affects the trajectory.
         inputs.model.fields(o.order, o.pasr.enabled, o.pasr.C_mix, o.pasr.kappa_min, s.snap_interval);
 #ifdef __CUDACC__
+        if (o.periodic_z) inputs.boundary.name("cuda_periodic_z_1");
         if (s.use_diffusion) {
             inputs.model.name("cuda_3d_fick_v1");
             inputs.model.fields(s.lewis_num);

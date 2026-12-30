@@ -77,10 +77,10 @@ class SpatialHash {
         }
     }
 
-    Donors3D<4> nearest(Vec p, int receptor) const {
-        using Candidate = std::pair<double, int>;
-        std::array<Candidate, 4> best;
-        best.fill({1e300, -1});
+  private:
+    using Candidate = std::pair<double, int>;
+    using Candidates = std::array<Candidate, 4>;
+    void search(Vec p, Candidates& best) const {
         int b[3] = {bin(p.x, 0), bin(p.y, 1), bin(p.z, 2)};
         // Visit successive shells until no unvisited bin can beat donor four.
         for (int previous = -1, r = 0;; previous = r, r = 2 * r + 1) {
@@ -103,14 +103,33 @@ class SpatialHash {
                             Vec d = center(m, c) - p;
                             Candidate item{dot(d, d), c};
                             if (item < best.back()) {
-                                best.back() = item;
-                                for (int t = 3; t > 0 && best[t] < best[t - 1]; --t)
+                                int slot = 3;
+                                if (m.span.enabled())
+                                    for (int t = 0; t < 3; ++t)
+                                        if (best[t].second == c) slot = t;
+                                if (item >= best[slot]) continue;
+                                best[slot] = item;
+                                for (int t = slot; t > 0 && best[t] < best[t - 1]; --t)
                                     std::swap(best[t], best[t - 1]);
                             }
                         }
                     }
             if (bound == 1e300 || bound * bound > best.back().first)
                 break;
+        }
+    }
+
+  public:
+    Donors3D<4> nearest(Vec p, int receptor) const {
+        Candidates best;
+        best.fill({1e300, -1});
+        search(p, best);
+        if (m.span.enabled()) {
+            // Keep the closest image of each distinct donor. Searching the
+            // two adjacent images suffices for a full-span foreground.
+            const double period = m.span.high-m.span.low;
+            if (p.z-m.span.low <= sqrt(best.back().first)) search({p.x, p.y, p.z+period}, best);
+            if (m.span.high-p.z <= sqrt(best.back().first)) search({p.x, p.y, p.z-period}, best);
         }
         mesh_detail::require(best[0].second >= 0, "overset needs active background donors");
         Donors3D<4> row{};
@@ -142,16 +161,17 @@ struct Box {
         Vec d = p - origin;
         return {(cs * d.x + sn * d.y) / dx, (cs * d.y - sn * d.x) / dy, d.z / dz};
     }
-    Donors3D<8> trilinear(Vec p, int receptor) const {
+    Donors3D<8> trilinear(Vec p, int receptor, bool periodic = false) const {
         Donors3D<8> row{};
         row.receptor = receptor;
-        // 展向两端取最近一层的值，单层网格也可沿用同一插值公式。
-        // Cell-centred interpolation, constant extension at the two z caps.
-        double z = std::clamp(p.z - 0.5, 0., double(nz - 1));
-        int i = int(p.x - 0.5), j = int(p.y - 0.5), k = int(z);
+        // Wrap the two end-centre intervals only on a periodic grid.
+        double z = periodic ? p.z - 0.5 : std::clamp(p.z - 0.5, 0., double(nz - 1));
+        int i = int(p.x - 0.5), j = int(p.y - 0.5), k = int(floor(z));
         double a = p.x - 0.5 - i, b = p.y - 0.5 - j, c = z - k;
         for (int t = 0; t < 8; ++t) {
-            int x = i + (t & 1), y = j + ((t >> 1) & 1), l = std::min(k + (t >> 2), nz - 1);
+            int x = i + (t & 1), y = j + ((t >> 1) & 1), l = k + (t >> 2);
+            if (periodic) l = l < 0 ? nz-1 : l == nz ? 0 : l;
+            else l = std::min(l, nz-1);
             row.idx[t] = x + nx * (y + ny * l);
             row.w[t] = (t & 1 ? a : 1 - a) * (t & 2 ? b : 1 - b) * (t & 4 ? c : 1 - c);
         }
@@ -175,6 +195,11 @@ struct Overset3D {
                                          [](Vec a, Vec b) { return a.z < b.z; });
         double lz = cfg.lz == -1. ? bounds.second->z - bounds.first->z : cfg.lz;
         mesh_detail::require(cfg.dx > 0 && lz > 0, "ov_dx must be positive and ov_lz positive or -1");
+        if (bg.span.enabled()) {
+            const double span = bg.span.high-bg.span.low;
+            mesh_detail::require(fabs(lz-span) <= 1.e-12*span && fabs(cfg.origin.z-bg.span.low) <= 1.e-12*span,
+                                 "--periodic_z requires equal background and foreground z bounds");
+        }
         auto count = [&](double length, int minimum) {
             // Keep decimal half-cell ties (e.g. 2.5 mm / 40 um) rounding up.
             double n = std::round(std::nextafter(length / cfg.dx, INFINITY));
@@ -209,7 +234,7 @@ struct Overset3D {
             Vec p = box.local(center(bg, c));
             if (p.x >= 1 && p.x <= nx - 1 && p.y >= 1 && p.y <= ny - 1 && p.z >= 0 && p.z <= nz) {
                 bg_iblank[c] = Fringe;
-                bg_donors.push_back(box.trilinear(p, c));
+                bg_donors.push_back(box.trilinear(p, c, bg.span.enabled()));
             }
         }
         SpatialHash hash(bg, bg_iblank);

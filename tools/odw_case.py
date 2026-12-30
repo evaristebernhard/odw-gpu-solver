@@ -305,7 +305,7 @@ def preflight(jobs):
                 for item in quality:
                     print(job['id'], 'mesh_quality=' + item, flush=True)
             for prefix, key in (('init_box=', 'initial_regions'), ('point_probe=', 'probes'),
-                                ('inflow_at=', 'inflow_samples'),
+                                ('inflow_at=', 'inflow_samples'), ('periodic_z grid=', 'periodic_z'),
                                 ('surface_cells=', 'surfaces')):
                 matches = [x for x in p.stdout.splitlines() if x.startswith(prefix)]
                 if matches:

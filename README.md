@@ -452,6 +452,10 @@ Both 2D backends accept `--turb 2 --sst_kin 100 --sst_win 1e5` for initial and i
 
 `--sct` controls turbulent species diffusion. Independent molecular diffusion uses `--diff`. Turbulent species fluxes carry enthalpy, and in two-temperature mode the total energy includes the diffused vibrational energy. Viscous momentum, heat and species use one coefficient per face and the smaller of the two local time steps. The selected transport model also runs on the foreground grid. The model check rejects older 2D viscous and turbulent checkpoints.
 
+## 3D CUDA spanwise periodicity
+
+Use `--periodic_z 1` to couple matching spanwise end faces. The [four-layer case](examples/periodic_gpu.json) demonstrates transport between the first and last layers. Built-in hex meshes support any positive layer count. The built-in tet subdivision needs an even layer count. See [mesh matching and overset requirements](ODW3D.md#cuda-spanwise-periodicity).
+
 ## 3D CUDA species diffusion
 
 `odw3d_gpu --diff 1` adds Fick fluxes in both Heun stages. The default is off. Try the [closed, nonreacting GPU mixing case](examples/species_gpu.json) with `python3 tools/odw_case.py init examples/species_gpu.json --out-dir runs/mixing-init`. Use `run` with a new directory for the optional 11-step smoke test. Open its report with `--view points --field Y_H2` to inspect the air side.

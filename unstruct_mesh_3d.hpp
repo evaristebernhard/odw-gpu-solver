@@ -45,6 +45,16 @@ ODW_HD Vec cross(Vec a, Vec b) {
 
 // 边界枚举从 Slip 起均为不可穿透面，通量计算依赖这个顺序。
 enum Boundary { Internal, Inflow, Outflow, PressureOutlet, Slip, NoSlip, Symmetry };
+// Shared spanwise faces are last. Their owner is at the upper end, and
+// their neighbour is the translated image of a cell at the lower end.
+struct PeriodicSpan {
+    int first = INT_MAX;
+    double low = 0., high = 0.;
+    bool enabled() const { return first != INT_MAX; }
+    ODW_HD double dz(int face, double owner, double neighbour) const {
+        return face < first ? neighbour-owner : (high-owner)+(neighbour-low);
+    }
+};
 // 每个面只存一次，单元通过偏移表查面号和相对该单元的方向符号。
 struct Mesh3D {
     int ncells = 0, nfaces = 0;
@@ -58,6 +68,7 @@ struct Mesh3D {
     bool named = false;
     Vec normal(int f) const { return Vec{Sfx[f], Sfy[f], Sfz[f]} * (1. / Sf[f]); }
     vector<double> Sfx, Sfy, Sfz, Sf, xf, yf, zf;
+    PeriodicSpan span;
 };
 
 namespace mesh_detail {

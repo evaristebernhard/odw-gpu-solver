@@ -39,6 +39,7 @@ inline int print_help(const char* program, bool three_d) {
                      "  --turb 0|2            0 层流，2 k-ω SST\n";
 #ifdef __CUDACC__
         std::cout << "  --sync_batch N        每次同步前的图回放次数，0 自动选择\n"
+                     "  --periodic_z 0|1      将展向两端的匹配面设为周期边界，默认关闭\n"
                      "  --bc wall:noslip_wall:tw=400   指定恒温壁，省略 tw 时绝热\n"
                      "  --diff 0|1 --le Le    内部面组分和能量扩散，Le≤0 时按组分取值\n"
                      "  --sct Sc              --diff 1 --turb 2 时的湍流施密特数，默认 0.70\n";
