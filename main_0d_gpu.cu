@@ -14,13 +14,14 @@ struct State {
     double u[NVAR];
     double T, Tv, p, rho, ev, hint;
     double rho0, threshold, ignition;
-    int cap_hits, error;
+    int cap_hits, error, forced, first_forced;
 };
 
 struct Model {
     double dt, end;
     int end_step;
     bool neq, chemistry, vt;
+    reliability::ChemBudget budget;
     ODW_HD double clock_at(int step) const { return step == end_step ? end : dt*step; }
 };
 
@@ -90,12 +91,16 @@ __global__ void advance(State* states, int n, Model model, const double* table, 
         if (model.vt)
             advance_vt_cell_v4(mechanism, vt_meta, table, a.u, remaining, a.hint);
         if (model.chemistry) {
-            for (int sub = 0; sub < 16 && remaining > 1.e-18; ++sub) {
-                if (sub == 15) ++a.cap_hits;
+            bool forced = false;
+            for (int sub = 0; sub < model.budget.limit && remaining > 1.e-18; ++sub) {
+                const bool last = sub == model.budget.limit-1;
+                if (last) ++a.cap_hits;
                 remaining = advance_chem_single_substep(mechanism, a.u, remaining, model.neq,
-                                                        sub == 15, a.hint);
+                                                        {last, model.budget.strict, &forced}, a.hint);
             }
+            if (remaining == chem_limit_error) { fail(failure, a, i, step, 5); break; }
             if (!(remaining >= 0 && remaining <= 1.e-18)) { fail(failure, a, i, step, 3); break; }
+            if (forced && ++a.forced == 1) a.first_forced = step;
         }
         if (!decode(a, model.neq)) { fail(failure, a, i, step, 4); break; }
         if (model.chemistry && a.ignition < 0 && old < a.threshold && a.T >= a.threshold)
@@ -150,7 +155,7 @@ int solve(const Settings& opt) {
     if (opt.separate_tv && !mp.n_total_modes)
         throw std::invalid_argument("mechanism has no vibrational modes for Tv_K");
     const Model model{opt.dt, cfg.t_end, opt.end_step, cfg.is_neq, cfg.reactions() && NR > 0,
-                      cfg.is_neq && cfg.chem && mp.n_total_modes > 0};
+                      cfg.is_neq && cfg.chem && mp.n_total_modes > 0, cfg.run.chem_budget};
     WuVtTableHost vt;
     if (model.vt) vt.build(mp);
     const int n = int(opt.ids.size());
@@ -190,10 +195,10 @@ int solve(const Settings& opt) {
         const int i = int(unsigned(status)), step = int(status >> 32);
         State bad;
         cuda_check(cudaMemcpy(&bad, states.ptr+i, sizeof(bad), cudaMemcpyDeviceToHost));
-        const char* cause = bad.error == 1 ? "invalid initial state" : bad.error == 2 ? "invalid time step" :
-                            bad.error == 3 ? "implicit chemistry solve failed" : "invalid reactor state";
-        throw reliability::divergence(i, step, model.clock_at(step), (std::string(cause) +
-                                      " id=" + opt.ids.at(i)).c_str());
+        const std::string cause = bad.error == 1 ? "invalid initial state" : bad.error == 2 ? "invalid time step" :
+                                  bad.error == 3 ? "implicit chemistry solve failed" :
+                                  bad.error == 5 ? model.budget.failure() : "invalid reactor state";
+        throw reliability::divergence(i, step, model.clock_at(step), (cause + " id=" + opt.ids.at(i)).c_str());
     };
     initialize<<<blocks, threads>>>(inputs.ptr, fractions.ptr, states.ptr, n, model.neq, opt.rise, failure.ptr);
     verify();
@@ -259,6 +264,9 @@ int solve(const Settings& opt) {
     }
     const double elapsed = std::chrono::duration<double>(reliability::Clock::now()-start).count();
     output.finish(opt.output);
+    perf.chemistry = {model.budget, {}, model.chemistry, true};
+    for (int i = 0; i < n; ++i)
+        perf.chemistry.counts.add_reactor(i, host[i].forced, host[i].first_forced);
     perf.write(cfg.run.perf, step, model.clock_at(step), elapsed, double(step)*n, control, step);
     const auto ignited = std::count_if(host.begin(), host.end(), [](const State& a){ return a.ignition >= 0; });
     std::cout << std::setprecision(17) << "steps=" << step << " time_s=" << model.clock_at(step)
@@ -274,6 +282,8 @@ int main(int argc, char** argv) try {
                      "  --list_gpus  show visible CUDA devices and exit (use alone)\n"
                      "  --device N  select a visible CUDA device by zero-based ordinal\n"
                      "  --mode eq|neq --chem 0|1 --vt_only 0|1 --T1 K --Tv1 K --p1 Pa\n"
+                     "  --chem_max_substeps N  chemistry substep limit per source update (default 16)\n"
+                     "  --chem_strict 1  stop instead of forcing the last substep at the limit\n"
 #ifdef ODW_CUSTOM_MECH
                      "  --inflow_Y LIST --conditions_csv FILE  id,p_Pa,T_K[,Tv_K]\n"
 #else

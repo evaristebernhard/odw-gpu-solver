@@ -191,6 +191,8 @@ struct Progress {
     int steps, retries, error, stop_step;
     long long substeps;
     bool done;
+    int limit_grid;
+    reliability::ChemCounts counts;
 };
 // 在设备端跟踪当前网格、阶段时刻和重试状态，重试时切换到一阶重构。
 struct Control {
@@ -199,6 +201,7 @@ struct Control {
     double cfl, dt_max, vy, amplitude, frequency, dt, end, target;
     float speed[2];
     int attempt, bad_rk, bad_chem, hot, stiff;
+    reliability::ChemBudget budget;
     bool second, overset, fg;
     __device__ const Step& current() const { return grid[fg]; }
     __device__ bool limited() const { return second && !attempt; }
@@ -389,10 +392,13 @@ __global__ void __launch_bounds__(128, 4) chemistry_3d_kernel(Control* c) {
     pack_chem(state.u, u);
     float tau = d.taum ? d.taum[cell] : 0.f;
     double rem;
+    const auto budget = c->budget;
+    bool forced = false;
     if constexpr (!tier2) {
         if constexpr (neq)
             advance_vt_cell_v4(mech, vt_meta, d.table, u, c->dt, tv);
-        rem = advance_chem_single_substep(mech, u, c->dt, neq, false, tv, tau, d.kmin);
+        rem = advance_chem_single_substep(mech, u, c->dt, neq,
+                  {budget.limit == 1, budget.strict, &forced}, tv, tau, d.kmin);
         if (rem > 1.e-18) {
             int pos = cuda_list_slot(&c->stiff);
             d.stiff[pos] = cell;
@@ -400,13 +406,16 @@ __global__ void __launch_bounds__(128, 4) chemistry_3d_kernel(Control* c) {
         }
     } else {
         rem = d.remaining[i];
-        for (int sub = 0; sub < 15 && rem > 1.e-18; ++sub)
-            rem = advance_chem_single_substep(mech, u, rem, neq, sub == 14, tv, tau, d.kmin);
+        for (int sub = 1; sub < budget.limit && rem > 1.e-18; ++sub)
+            rem = advance_chem_single_substep(mech, u, rem, neq,
+                      {sub == budget.limit-1, budget.strict, &forced}, tv, tau, d.kmin);
     }
     if (!(rem >= 0.)) {
-        mark_bad(&c->bad_chem, cell);
+        if (atomicCAS(&c->bad_chem, 0, cell+1) == 0 && rem == chem_limit_error)
+            c->p.limit_grid = c->fg ? 2 : 1;
         return;
     }
+    if (forced) c->p.counts.record(c->p.steps+1, c->fg, cell);
 #pragma unroll
     for (int s = 0; s < NS; ++s)
         state.u[s] = d.next.u[cell].u[s] = u[s];
@@ -479,6 +488,7 @@ struct Runner {
     Step &bg, &fg;
     Control* device;
     Progress last{};
+    reliability::ChemBudget budget;
     int batch;
     cudaStream_t stream{};
     cudaGraphExec_t exec{};
@@ -488,6 +498,7 @@ struct Runner {
         : bg(a), fg(b) {
         const auto& s = o.sim;
         Control init{};
+        budget = init.budget = s.run.chem_budget;
         init.grid[0] = a;
         init.grid[1] = b;
         init.cfl = s.cfl;
@@ -590,6 +601,9 @@ struct Runner {
         } while (!p.done);
         if (p.error == INT_MIN)
             throw std::runtime_error("time step underflow");
+        if (p.limit_grid)
+            throw reliability::divergence(std::abs(p.error)-1, p.steps+1, p.time,
+                                          budget.failure(p.limit_grid == 2).c_str());
         if (p.error)
             throw reliability::divergence(std::abs(p.error) - 1, p.steps + 1, p.time,
                                           p.error > 0 ? "invalid RK state" : "invalid chemistry");

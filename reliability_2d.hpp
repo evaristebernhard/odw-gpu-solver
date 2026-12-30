@@ -206,11 +206,16 @@ struct Failure2D {
     double time;
     int clipped;
     int chemistry = 0;
+    bool limit_error = false;
+    reliability::ChemBudget budget{};
+    reliability::ChemCounts counts{};
 };
-__device__ inline void chem_failure2d(Failure2D* failure, int cell, const double* time, bool foreground) {
+__device__ inline void chem_failure2d(Failure2D* failure, int cell, const double* time, bool foreground,
+                                       bool limit_error) {
     if (atomicCAS(&failure->cell, -1, cell) == -1) {
         failure->time = *time;
         failure->chemistry = foreground ? 2 : 1;
+        failure->limit_error = limit_error;
     }
 }
 __global__ void validate2d(const MechParams* mp, bool neq, int n, const double* u, const double* tv,

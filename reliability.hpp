@@ -16,6 +16,7 @@
 #include <vector>
 #ifdef __CUDACC__
 #include "cuda_device.cuh"
+#include "cuda_chem_control.cuh"
 #endif
 
 namespace reliability {
@@ -37,6 +38,7 @@ struct Options {
     bool dry = false, init_only = false, conservation = false;
 #ifdef __CUDACC__
     bool history_species = false, point_rates = false, rate_pairs = false;
+    ChemBudget chem_budget;
     DeviceChoice gpu;
 #endif
     int restart_every = 0, history_every = 0, point_every = 0, surface_every = 0;
@@ -175,6 +177,12 @@ struct Options {
 #ifdef __CUDACC__
         else if (key == "--device")
             gpu.parse(value);
+        else if (key == "--chem_max_substeps")
+            chem_budget.limit = interval(key, value);
+        else if (key == "--chem_strict") {
+            if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
+            chem_budget.strict = value == "1";
+        }
         else if (key == "--history_species" || key == "--point_rates" || key == "--rate_pairs") {
             if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
             if (key == "--history_species") history_species = value == "1";
@@ -270,6 +278,7 @@ struct Performance {
     size_t available{}, total{};
     int device_id{};
     cudaDeviceProp device{};
+    ChemReport chemistry{};
 #endif
     Performance(const char* name, size_t n, size_t storage) : binary(name), cells(n), bytes(storage) {
 #ifdef __CUDACC__
@@ -295,6 +304,9 @@ struct Performance {
     void write(const std::string& path, int steps, double time, double seconds, double updates,
                const RunControl& control, int final_step) const {
         if (control.running()) throw std::logic_error("missing stop reason");
+#ifdef __CUDACC__
+        chemistry.warn();
+#endif
         if (control.controlled())
             std::cout << "stop_reason=" << control.reason << " final_step=" << final_step << std::endl;
         if (path.empty()) return;
@@ -311,6 +323,7 @@ struct Performance {
         out << ",\n  \"device_id\": " << device_id << ",\n  \"compute_capability\": \""
             << device.major << '.' << device.minor << "\",\n  \"gpu_name\": " << std::quoted(device.name)
             << ",\n  \"vram_total_mb\": " << total / MB << ",\n  \"vram_free_mb\": " << available / MB;
+        chemistry.write(out);
 #endif
         if (!meshes.entries.empty()) out << ",\n  \"mesh_quality\": [" << meshes.entries << "]";
         out << "\n}\n";

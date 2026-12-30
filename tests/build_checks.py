@@ -55,6 +55,7 @@ class IsolatedBuild(unittest.TestCase):
             self.assertNotIn('_cpu', build)
         sources = self.make('-n', 'check-sources-gpu')
         self.assertIn('tests/source_gpu_checks.py', sources)
+        self.assertIn('tests/chem_budget_gpu_checks.py --advance', sources)
         self.assertNotIn('history_checks', sources)
         self.assertNotIn('_cpu', sources)
         rates = self.make('-n', 'check-rates-gpu')
@@ -74,6 +75,8 @@ class IsolatedBuild(unittest.TestCase):
             self.assertEqual('tests/motion_checks.py' in plan, 'build' not in target)
             self.assertEqual('tests/reactor_checks.py' in plan, target == 'check')
             if gpu:
+                self.assertIn('tests/chem_budget_gpu_checks.py', plan)
+                self.assertEqual('chem_budget_gpu_checks.py --advance' in plan, target == 'check-gpu')
                 self.assertIn('cuda_worklist', plan)
                 self.assertNotIn('_cpu', plan)
                 self.assertNotIn('--backend cpu', plan)

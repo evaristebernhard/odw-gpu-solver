@@ -65,6 +65,10 @@ struct Inputs {
             if (!c.independent_tv()) model.name("vt_all_active");
             model.name("h2_cvcv_shi_eq5");
         }
+        if (c.run.chem_budget.customized()) {
+            model.name("cuda_chem_substeps");
+            model.fields(c.run.chem_budget.limit, c.run.chem_budget.strict);
+        }
 #endif
         if (c.dt_max < std::numeric_limits<double>::max()) {
             model.name("dt_max");

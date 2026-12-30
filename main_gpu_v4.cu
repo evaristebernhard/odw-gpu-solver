@@ -382,8 +382,12 @@ void chem_tier1_gridstride_kernel(
             advance_vt_cell_v4(d_mp, d_vt_meta, d_vt_table, Uc, dt, tv);
         }
         float tau_m = d_taum_opt ? d_taum_opt[idx] : 0.0f;
-        double t_rem = advance_chem_single_substep(d_mp, Uc, dt, is_neq, false, tv, tau_m, pasr_kmin);
-        if (!(t_rem >= 0.)) chem_failure2d(failure, int(idx), time, foreground);
+        bool forced = false;
+        const auto budget = failure->budget;
+        double t_rem = advance_chem_single_substep(d_mp, Uc, dt, is_neq,
+                            {budget.limit == 1, budget.strict, &forced}, tv, tau_m, pasr_kmin);
+        if (!(t_rem >= 0.)) chem_failure2d(failure, int(idx), time, foreground, t_rem == chem_limit_error);
+        if (forced) failure->counts.record(failure->step+1, foreground, int(idx));
         Tv_hint[idx] = tv;
         #pragma unroll
         for (int s = 0; s < NS; ++s) U[static_cast<std::size_t>(s) * n + idx] = Uc[s];
@@ -417,12 +421,16 @@ void chem_tier2_stiff_kernel(
         for (int k = 0; k < NVAR; ++k) Uc[k] = U[static_cast<std::size_t>(k) * n + idx];
         double tv = Tv_hint[idx];
         double t_rem = stiff_trem[a];
+        bool forced = false;
+        const auto budget = failure->budget;
         #pragma unroll 1
-        for (int sub = 0; sub < 15 && t_rem > 1e-18; ++sub) {
+        for (int sub = 1; sub < budget.limit && t_rem > 1e-18; ++sub) {
             float tau_m = d_taum_opt ? d_taum_opt[idx] : 0.0f;
-            t_rem = advance_chem_single_substep(d_mp, Uc, t_rem, is_neq, sub == 14, tv, tau_m, pasr_kmin);
+            t_rem = advance_chem_single_substep(d_mp, Uc, t_rem, is_neq,
+                        {sub == budget.limit-1, budget.strict, &forced}, tv, tau_m, pasr_kmin);
         }
-        if (!(t_rem >= 0.)) chem_failure2d(failure, int(idx), time, foreground);
+        if (!(t_rem >= 0.)) chem_failure2d(failure, int(idx), time, foreground, t_rem == chem_limit_error);
+        if (forced) failure->counts.record(failure->step+1, foreground, int(idx));
         Tv_hint[idx] = tv;
         #pragma unroll
         for (int s = 0; s < NS; ++s) U[static_cast<std::size_t>(s) * n + idx] = Uc[s];
@@ -718,6 +726,7 @@ int main(int argc, char** argv) try {
     double* history = nullptr;
     if (history_bytes) CK(cudaMalloc(&history, history_bytes));
     Failure2D *failure, status{0, -1, 0, 0};
+    status.budget = cfg.run.chem_budget;
     CK(cudaMalloc(&failure, sizeof(status)));
     CK(cudaMemcpyToSymbol(d_mp,      &mp,      sizeof(MechParams)));
     CK(cudaMemcpyToSymbol(d_vt_meta, &vt.meta, sizeof(WuVtTableMeta)));
@@ -885,6 +894,9 @@ int main(int argc, char** argv) try {
     auto check_state = [&] {
         CK(cudaMemcpyAsync(&status, failure, sizeof(status), cudaMemcpyDeviceToHost, stream));
         CK(cudaStreamSynchronize(stream));
+        if (status.limit_error)
+            throw reliability::divergence(status.cell, status.step + 1, status.time,
+                                          status.budget.failure(status.chemistry == 2).c_str());
         if (status.chemistry)
             throw reliability::divergence(status.cell, status.step + 1, status.time, status.chemistry == 2 ?
                 "foreground implicit chemistry solve failed" : "implicit chemistry solve failed");
@@ -1347,6 +1359,7 @@ int main(int argc, char** argv) try {
         checkpoint(step, h_time, y_wall);
         cudaFree(history);
     }
+    perf.chemistry = {status.budget, status.counts, cfg.reactions() && NR > 0};
     perf.write(cfg.run.perf, step - first, h_time, seconds, double(step - first) * (n + nf * ov_substeps),
                control, step);
     cudaFree(failure);

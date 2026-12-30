@@ -1059,6 +1059,9 @@ inline int solve(const Options& o) {
     if (s.run.conservation || (!surfaces.enabled() && (o.forces || !o.probes.empty())))
         diagnostics3d(o, m, mp, mem, d, step, time, true);
     if (!s.run.save.empty()) checkpoint();
+#ifdef __CUDACC__
+    perf.chemistry = {s.run.chem_budget, runner.last.counts, s.reactions() && NR > 0};
+#endif
     perf.write(s.run.perf, step - first, time, wall_s,
                double(step - first) * m.ncells + double(ov_substeps) * ov.fg.ncells, control, step);
     std::cout << std::setprecision(10) << "steps=" << step << " retries=" << retries

@@ -77,6 +77,8 @@ inline int print_help(const char* program, bool three_d) {
                  "  --chem 0|1            化学和 V-T 弛豫（有反应时默认开启）\n"
 #ifdef __CUDACC__
                  "  --vt_only 0|1         仅 V-T 弛豫，需 --mode neq --chem 1\n"
+                 "  --chem_max_substeps N 每次反应源项更新的子步上限，默认 16\n"
+                 "  --chem_strict 0|1     超出上限时停止，默认用最后一个子步完成并告警\n"
 #endif
                  "  --mode eq|neq         EQ 单温，NEQ 双温非平衡（默认）\n"
                  "  --noslip 0|1          0 滑移壁，1 无滑移壁\n"
@@ -168,6 +170,8 @@ struct SimConfig {
 #ifdef __CUDACC__
         if (run.point_rates && (!reactions() || NR == 0))
             throw std::invalid_argument("--point_rates requires enabled reactions and a reacting mechanism");
+        if (run.chem_budget.customized() && (!reactions() || NR == 0))
+            throw std::invalid_argument("chemistry substep controls require enabled reactions");
 #endif
         if (independent_tv() && !is_neq)
             throw std::invalid_argument("independent Tv requires --mode neq");

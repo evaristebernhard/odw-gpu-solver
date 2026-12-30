@@ -315,14 +315,24 @@ ODW_HD double accumulate_reaction(const ReactionData& rx, float T, const float* 
     return k * net;
 }
 
+// The final allowed call may have to exceed the limit suggested by the
+// current chemistry. Distinguish that case from a naturally fitting step.
+constexpr double chem_limit_error = -2.;
+struct ChemSubstepEnd {
+    bool last, strict;
+    bool* forced;
+    ODW_HD ChemSubstepEnd(bool final_call, bool reject = false, bool* flag = nullptr)
+        : last(final_call), strict(reject), forced(flag) {}
+};
+
 // Single chemical substep helper: advances U by min(dt_sub, t_rem) and returns remaining time.
 // Enables 2-tier GPU execution:
 //   Tier 1: ALL active cells run exactly 1 substep (0 warp divergence across >90% of hot cells!).
 //   Tier 2: ONLY stiff reaction-front cells with t_rem > 1e-18 spill into d_stiff_idx and finish remaining substeps.
 // The diagnostic specialization returns the instantaneous PaSR factor without
 // changing the state or solving the implicit system. Cold chemistry is inactive.
-// Normal calls return unconsumed time. A negative value means the implicit
-// solve failed and must never be treated as an accepted source update.
+// Normal calls return unconsumed time. Negative values signal failure
+// (-1 for the implicit solve, -2 for a strict substep budget).
 // 正常调用推进一个化学子步，诊断模式只返回当前 PaSR 反应分数。
 // The optional read-only rate diagnostic uses the exact same branch as
 // production chemistry. Its first NS outputs are species production rates,
@@ -334,7 +344,7 @@ ODW_HD double advance_chem_single_substep(
     double U[NVAR],
     double t_rem,
     bool is_neq,
-    bool force_finish,
+    ChemSubstepEnd end,
     double& Tv_hint,
     float pasr_tau_m = 0.0f,
     float pasr_kmin = 0.05f,
@@ -506,7 +516,11 @@ ODW_HD double advance_chem_single_substep(
         if (t_s < tm) tm = t_s;
     }
     double dt_sub = 0.25 * tm;
-    if (dt_sub >= t_rem || force_finish) dt_sub = t_rem;
+    if (end.last && t_rem - dt_sub > 1.e-18) {
+        if (end.strict) return chem_limit_error;
+        if (end.forced) *end.forced = true;
+    }
+    if (dt_sub >= t_rem || end.last) dt_sub = t_rem;
 
     // PaSR 缩短有效反应时间，返回的剩余时间仍按实际子步扣除。
     const float kappa_pasr = (pasr_tau_m > 0.0f) ? pasr_kappa_f32(tm, pasr_tau_m, pasr_kmin) : 1.0f;
