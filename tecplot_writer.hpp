@@ -68,6 +68,8 @@ struct Data {
     int count;
     std::vector<Row> rows;
     const std::vector<int>* mask;
+    std::vector<double> heat;
+    static constexpr const char* heat_name = "heat_release_W_m3";
 
     Data(size_t n, bool three, bool full, const std::vector<int>* iblank)
         : count(full ? (three ? Count : VelZ) : (three ? Density : Mach)), rows(n), mask(iblank) {
@@ -75,6 +77,9 @@ struct Data {
     }
     // 只检查本次实际写出的列，发现非有限值时报告字段名。
     void check() const {
+        if (!heat.empty() && heat.size() != rows.size()) throw std::invalid_argument("Invalid heat field size");
+        for (double q : heat)
+            if (!std::isfinite(q)) throw std::runtime_error("Nonfinite heat_release_W_m3");
         for (const auto& row : rows)
             for (int j = 0; j < count; ++j)
                 if (!std::isfinite(row[j]))
@@ -95,9 +100,10 @@ class Tecplot {
             if (dim == 3) out << " \"Z\"";
             for (int k = 0; k < data.count; ++k)
                 out << " \"" << names[k] << '"';
+            if (!data.heat.empty()) out << " \"" << Data::heat_name << '"';
             if (data.mask) out << " \"iblank\"";
             out << '\n';
-            variables = dim + data.count + (data.mask != nullptr);
+            variables = dim + data.count + !data.heat.empty() + (data.mask != nullptr);
         }
         out << "ZONE T=\"" << title << "\"";
     }
@@ -123,6 +129,7 @@ class Tecplot {
             out << x(i) << ' ' << y(i);
             for (int k = 0; k < data.count; ++k)
                 out << ' ' << data.rows[i][k];
+            if (!data.heat.empty()) out << ' ' << data.heat[i];
             if (data.mask) out << ' ' << (*data.mask)[i];
             out << '\n';
         }
@@ -142,6 +149,9 @@ class Tecplot {
         for (int k = 0; k < data.count; ++k)
             for (const auto& cell : g.cells)
                 out << data.rows[cell.source][k] << '\n';
+        if (!data.heat.empty())
+            for (const auto& cell : g.cells)
+                out << data.heat[cell.source] << '\n';
         if (data.mask)
             for (const auto& cell : g.cells)
                 out << (*data.mask)[cell.source] << '\n';

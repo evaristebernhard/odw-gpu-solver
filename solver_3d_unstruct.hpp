@@ -554,7 +554,7 @@ inline double schlieren(const Mesh3D& m, int i, const output::Data& data) {
 inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, Storage& mem,
                      const Step& d, double time, int step, const string& stem, output::Tecplot& dat,
                      const vector<int>* iblank = nullptr, bool foreground = false,
-                     const PatchLayout* summary = nullptr) {
+                     const PatchLayout* summary = nullptr, vector<double> heat_values = {}) {
     int n = m.ncells;
     vector<State> state(n);
     vector<double> peak(n), tv(n);
@@ -571,6 +571,7 @@ inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, 
         if (!s.run.init_only) mem.download(tr.data(), d.tr, n);
     }
     output::Data data(n, true, s.full_out, iblank);
+    data.heat = std::move(heat_values);
     output::Row lo, hi;
     lo.fill(1e300);
     hi.fill(-1e300);
@@ -925,9 +926,28 @@ inline int solve(const Options& o) {
     }
     reliability::History log;
     log.open(s.run, m.ncells);
+#ifdef __CUDACC__
+    const size_t largest_grid = std::max(m.ncells, ov.fg.ncells);
+    reliability::heat_cuda::History heat;
+    heat.open(s.run, largest_grid);
+    auto point_view = [&] { return Points3D{d.base.u, fg.base.u, d.tv, fg.tv, &mp, d.neq}; };
+    auto heat_grid = [](const Step& state, bool foreground) -> reliability::heat_cuda::Grid {
+        return {state.iblank, Active, foreground, state.g.volume, 0.};
+    };
+#endif
     auto sample = [&](bool endpoint = true) {
 #ifdef __CUDACC__
         const double* volume = d.g.volume;
+        if (!s.run.heat_csv.empty() && (endpoint || s.run.heat_due(step))) {
+            const double dy = mesh_displacement(s, time);
+            auto scan = [&](const Mesh3D& grid, const Step& state, bool foreground) {
+                heat.sample(step, time, grid.ncells, point_view(), heat_grid(state, foreground), [&](int i) {
+                    return reliability::chem_preview::Location{grid.xc[i], grid.yc[i]+dy, grid.zc[i]};
+                });
+            };
+            scan(m, d, false);
+            if (o.ov.enabled) scan(ov.fg, fg, true);
+        }
 #else
         const double* volume = m.V.data();
 #endif
@@ -973,7 +993,8 @@ inline int solve(const Options& o) {
 #ifdef __CUDACC__
     gpu::Runner runner(mem, o, d, fg, to_fg, to_bg, nfg, nbg, time, step);
     reliability::Performance perf("odw3d_gpu", cells,
-                                  reliability::chem_preview::bytes(s.run.chem_preview_dt, std::max(m.ncells, ov.fg.ncells)) +
+                                  reliability::heat_cuda::History::bytes(s.run, largest_grid) +
+                                  reliability::chem_preview::bytes(s.run.chem_preview_dt, largest_grid) +
                                   mem.bytes + points.bytes() + reliability::History::bytes(s.run, m.ncells));
     perf.chem_preview = std::move(chem_preview);
     std::cout << "CUDA solver buffers (bytes)=" << perf.bytes << std::endl;
@@ -1012,11 +1033,17 @@ inline int solve(const Options& o) {
     auto write_snapshot = [&](const string& suffix, bool summary) {
         s.check_snapshot(s.out_prefix, suffix, o.ov.enabled);
         output::Tecplot dat(s.tecplot, s.out_prefix + suffix, time);
-        snapshot(m, mp, s, mem, d, time, step, s.out_prefix + suffix, dat,
-                 o.ov.enabled ? &ov.bg_iblank : nullptr, false, summary ? &layout : nullptr);
-        if (o.ov.enabled)
-            snapshot(ov.fg, mp, s, mem, fg, time, step, s.out_prefix + "_fg" + suffix, dat,
-                     &ov.fg_iblank, true);
+        auto zone = [&](const Mesh3D& mesh, const Step& state, bool foreground) {
+            const auto* mask = o.ov.enabled ? (foreground ? &ov.fg_iblank : &ov.bg_iblank) : nullptr;
+            vector<double> heat_values;
+#ifdef __CUDACC__
+            heat_values = heat.field(mesh.ncells, point_view(), heat_grid(state, foreground));
+#endif
+            snapshot(mesh, mp, s, mem, state, time, step, s.out_prefix + (foreground ? "_fg" : "") + suffix,
+                     dat, mask, foreground, !foreground && summary ? &layout : nullptr, std::move(heat_values));
+        };
+        zone(m, d, false);
+        if (o.ov.enabled) zone(ov.fg, fg, true);
         dat.close();
     };
     if (s.run.init_only && s.write_fields()) write_snapshot("_init", false);

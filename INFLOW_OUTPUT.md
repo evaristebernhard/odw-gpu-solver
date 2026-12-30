@@ -129,6 +129,8 @@ Uniform runs use the original constant inlet state.
 
 ## Snapshot formats
 
+On CUDA flow solvers, `--heat_field 1` adds the signed instantaneous chemical heat release field `heat_release_W_m3` to both full and basic snapshots. Its per-cell values use double precision, including in binary 2D VTK. Overset receptors and holes carry zero placeholders. The separate [per-grid power history](README.md#cuda-heat-release-across-a-grid) uses active volumes only.
+
 Use `--out_fmt vtk` (default), `tecplot`, `both`, or `none`. The last option
 disables field files, including the final snapshot. It keeps the step schedule,
 history, checkpoints and requested patch statistics. The 2D probe CSV is

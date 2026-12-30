@@ -26,6 +26,8 @@
       "cold:0.0051,0.0015,0.0001"
     ],
     "point_rates": true,
+    "heat_reactions": true,
+    "heat_every": 1,
     "chem_preview_dt": 1e-9,
     "rate_pairs": true,
     "point_every": 1,

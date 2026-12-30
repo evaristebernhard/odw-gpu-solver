@@ -7,6 +7,7 @@
 #include "cuda_sources.cuh"
 #include "cuda_run_resources.cuh"
 #include "cuda_chem_preview.cuh"
+#include "cuda_heat.cuh"
 #include "flux_hllc_fast.cuh"
 #include "diffusion_fick.cuh"
 #include "curvilinear_grid.cuh"
@@ -722,6 +723,7 @@ int main(int argc, char** argv) try {
     wall_cuda::History wall_history;
     wall_history.plan(options, nx, curv_host, ov);
     reliability::Performance perf("odw2d_gpu", n + nf,
+                                  reliability::heat_cuda::History::bytes(cfg.run, std::max(n, nf)) +
                                   reliability::chem_preview::bytes(cfg.run.chem_preview_dt, std::max(n,nf)) +
                                   history_bytes + diffusion_bytes + points.bytes() + wall_history.bytes() +
                                   reliability::History::bytes(cfg.run, n) +
@@ -917,21 +919,33 @@ int main(int argc, char** argv) try {
     CK(cudaMemcpy(failure, &status, sizeof(status), cudaMemcpyHostToDevice));
     validate();
     check_state();
+    auto centre = [&](bool fg, int i, double wall) {
+        double x, y;
+        if (fg) fg_centre(i, x, y);
+        else {
+            x = curv_host.xc.empty() ? (i%nx + .5)*cfg.dx : curv_host.xc[i];
+            y = curv_host.yc.empty() ? (i/nx + .5)*cfg.dx : curv_host.yc[i];
+        }
+        return reliability::chem_preview::Location{x, y+wall};
+    };
     if (const double trial = cfg.run.chem_preview_dt) {
         using namespace reliability::chem_preview;
         scan(perf.chem_preview, "bg", step, trial, n,
-             ChemPreview2D{d_U, d_Tv, ov.d_bg_iblank, n, cfg.is_neq}, [&](int i) {
-                 double x = curv_host.xc.empty() ? (i%nx + .5)*cfg.dx : curv_host.xc[i];
-                 double y = curv_host.yc.empty() ? (i/nx + .5)*cfg.dx : curv_host.yc[i];
-                 return Location{x, y + y_wall};
-             });
+             ChemPreview2D{d_U, d_Tv, ov.d_bg_iblank, n, cfg.is_neq},
+             [&](int i) { return centre(false, i, y_wall); });
         if (nf) scan(perf.chem_preview, "fg", step, trial, nf,
-                     ChemPreview2D{ov.d_U_fg, ov.d_Tv_fg, ov.d_fg_iblank, nf, cfg.is_neq}, [&](int i) {
-                         double x, y;
-                         fg_centre(i, x, y);
-                         return Location{x, y + y_wall};
-                     });
+                     ChemPreview2D{ov.d_U_fg, ov.d_Tv_fg, ov.d_fg_iblank, nf, cfg.is_neq},
+                     [&](int i) { return centre(true, i, y_wall); });
     }
+    reliability::heat_cuda::History heat;
+    heat.open(cfg.run, std::max(n, nf));
+    auto point_view = [&] {
+        return Points2D{d_mp_dev, d_U, ov.d_U_fg, d_Tv, ov.d_Tv_fg, n, nf, cfg.is_neq};
+    };
+    auto heat_grid = [&](bool fg) -> reliability::heat_cuda::Grid {
+        if (fg) return {ov.d_fg_iblank, overset_detail::field, true, nullptr, ov.fg_dx*ov.fg_dx};
+        return {ov.d_bg_iblank, overset_detail::field, false, curv_dev.d_area, cfg.dx*cfg.dx};
+    };
     reliability::History log;
     log.open(cfg.run, n);
     points.open(cfg.run);
@@ -943,8 +957,13 @@ int main(int argc, char** argv) try {
         if (endpoint || cfg.run.history_due(accepted))
             log.sample(accepted, time, History2D{d_mp_dev, d_U, d_Tv, curv_dev.d_area, n, cfg.dx, cfg.is_neq});
         if (endpoint || cfg.run.point_due(accepted))
-            points.sample(accepted, time, wall, Points2D{d_mp_dev, d_U, ov.d_U_fg, d_Tv, ov.d_Tv_fg,
-                                                        n, nf, cfg.is_neq});
+            points.sample(accepted, time, wall, point_view());
+        if (!cfg.run.heat_csv.empty() && (endpoint || cfg.run.heat_due(accepted))) {
+            heat.sample(accepted, time, n, point_view(), heat_grid(false),
+                        [&](int i) { return centre(false, i, wall); });
+            if (nf) heat.sample(accepted, time, nf, point_view(), heat_grid(true),
+                                [&](int i) { return centre(true, i, wall); });
+        }
         if (endpoint || cfg.run.surface_due(accepted))
             wall_history.sample(accepted, time, {bottom, d_U, d_Tv, eval_mesh_vy(cfg, time)});
     };
@@ -1243,7 +1262,8 @@ int main(int argc, char** argv) try {
                            download(fg ? ov.d_U_fg : d_U, count * NVAR),
                            download(fg ? ov.d_pmax_fg : d_pmax, count),
                            download(fg ? ov.d_fg_iblank : ov.d_bg_iblank, count),
-                           diagnostics, tau.empty() ? nullptr : tau.data(), pcfg.kappa_min);
+                           diagnostics, tau.empty() ? nullptr : tau.data(), pcfg.kappa_min,
+                           heat.field(count, point_view(), heat_grid(fg)));
         };
         write_zone(false, curv_host);
         if (cfg.use_overset) {

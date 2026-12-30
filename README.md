@@ -355,6 +355,14 @@ The solver records the original net value separately. Small rounding differences
 
 `--export_yaml` alone exports the built-in EQ rates, NASA7 data and mode metadata. Two-temperature corrections and V-T dynamics are outside that export.
 
+### CUDA heat release across a grid
+
+Use `--heat_csv heat.csv --heat_every 10 --heat_reactions 1` to integrate the instantaneous chemistry sampled by `--point_rates`. Each grid gets its own row at initialization or restart, every ten accepted background steps in this example, and at termination. The default interval is 100. The case runner supplies the path when `heat_every` is present or `heat_reactions` is enabled.
+
+The signed `heat_release_W` sums cell power over the active volume. `heat_positive_W` and `heat_negative_W` separate cells by the sign of their net heat release. The optional `heat_release_<index>_W` columns give the net contribution of each reaction. Local extrema retain their sign and include a zero-based cell index, moving coordinates, T and Tv. 2D uses one metre of span. Overset active volumes need not form an exact partition, so treat background and foreground separately.
+
+Independently enable `--heat_field 1` to append `heat_release_W_m3` to basic or full VTK and Tecplot snapshots. Inactive cells have a zero placeholder. Filter on `iblank=1` when using overset meshes. All heat diagnostics default off and exclude PaSR mixing, wall conduction and V-T relaxation.
+
 ### GPU chemistry substep preview
 
 Pass `--chem_preview_dt SEC` to any CUDA solver to evaluate a finite trial interval above 1e-18 s once on the initial or loaded state. Add `--init_only 1` to avoid advancing time. A dry run only checks the arguments and memory budget. This option requires enabled reactions, excludes V-T-only mode, and leaves integration settings and restart compatibility unchanged. There is no preview allocation when disabled.

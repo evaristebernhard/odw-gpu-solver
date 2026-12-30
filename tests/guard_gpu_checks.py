@@ -17,7 +17,8 @@ FLOW = ('--T1 1800 --Tv1 1200 --Ma1 1.2 --theta 0 --out_fmt none --snap 0 '
         '--init_box x=0.0018:0.0022,T=2300,Tv=700,Mach=0,p=88000,phi=0.5 '
         '--init_box x=0.0048:0.006,T=300,Tv=300 --diff 1 --mesh_quality 1 '
         '--point_csv points.csv --point_rates 1 --rate_pairs 1 --history_csv history.csv '
-        '--history_species 1 --check_conservation 1 --restart_save state.odwrst ')
+        '--history_species 1 --heat_csv heat.csv --heat_reactions 1 '
+        '--check_conservation 1 --restart_save state.odwrst ')
 OVERSET = '--overset 1 --ov_dx 8e-5 --ov_alpha 0 '
 
 
@@ -49,7 +50,9 @@ def exercise(tmp, dim, args, fill, *, self_test=False, fault='', error=None):
     keys = ('n_cells', 'chem_forced', 'chem_preview', 'final_step', 'final_time', 'mesh_quality')
     metrics = {k: perf.get(k) for k in keys}
     assert metrics['chem_preview'] and metrics['final_step'] == perf['steps']
-    names = ['rates.csv'] if not dim else ['points.csv', 'history.csv', 'state.odwrst']
+    names = ['rates.csv'] if not dim else ['points.csv', 'history.csv', 'heat.csv', 'state.odwrst']
+    if '--heat_field 1' in args:
+        names.append('preview_neq_init.vtk' if dim == 2 else 'preview_init.vtk')
     if '--surface_csv' in args:
         names.append('surface.csv')
     outputs = {name: (tmp/name).read_bytes() for name in names}
@@ -126,7 +129,8 @@ def check(advance, exhaustive):
             grid = ('--dx 1e-4 --noslip 1 --wall_T 400 --wedge_x 0.002 ' if dim == 2 else
                     '--nx 10 --ny 5 --nz 2 --mesh_type tet --bc wall:noslip_wall:tw=400 '
                     '--plane_probe cut:x=0.0025 --wall_forces 1 ')
-            args = FLOW+grid+f'--point_probe edge:0.00205,0.00005{z} --surface_csv surface.csv '
+            args = (FLOW+grid+f'--point_probe edge:0.00205,0.00005{z} --surface_csv surface.csv '
+                    '--heat_field 1 --out_fmt vtk --out preview ')
             init = args+'--init_only 1'
             count = compare(dim, 'wall sampling', init)
             if exhaustive:

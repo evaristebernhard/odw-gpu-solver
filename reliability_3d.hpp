@@ -6,6 +6,7 @@
 #include "point_probe.hpp"
 #ifdef __CUDACC__
 #include "cuda_chem_preview.cuh"
+#include "cuda_heat.cuh"
 #endif
 namespace odw3d {
 #ifdef __CUDACC__

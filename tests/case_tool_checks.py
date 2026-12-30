@@ -245,6 +245,19 @@ class Cases(unittest.TestCase):
                 finish.set()
             self.assertEqual(list(stream), [{'id': 'case-0002', 'status': 'ok'}])
 
+    def test_grid_heat(self):
+        for solver in ('odw2d_gpu', 'odw3d_gpu'):
+            for options, enabled in [({'heat_every': 3}, True), ({'heat_reactions': True}, True),
+                                     ({'heat_every': 2, 'heat_reactions': 1}, True),
+                                     ({'heat_reactions': '0'}, False), ({'heat_field': True}, False)]:
+                job, = case.expand(dict(solver=solver, options=options, sweep={}), self.spec, self.work)
+                args = job['argv']
+                self.assertEqual(args.count('--heat_csv'), int(enabled))
+                if enabled:
+                    self.assertEqual(args[args.index('--heat_csv')+1], 'heat.csv')
+        with self.assertRaisesRegex(ValueError, 'runner-managed'):
+            case.arguments({'heat_csv': 'another.csv'}, self.work)
+
     def test_species_history(self):
         spec = dict(solver='odw2d_gpu', options=dict(history_species=True), sweep={})
         for value in (True, 1, '1', False, 0, '0'):

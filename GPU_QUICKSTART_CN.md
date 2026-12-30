@@ -83,6 +83,18 @@ python3 tools/odw_report.py "$out/probes" -o "$out/probes.html" --view points --
 
 在 `rates.html` 或 `probes.html` 点击“查看放热率”。`heat_release_W_m3` 是总化学放热率，单位 W/m³。选择反应器或测点可查看末次采样时各反应的贡献。橙色表示放热，蓝色表示吸热。反应序号与导出机理中的顺序一致，从 1 开始。
 
+### 分网格查看功率和逐单元放热率
+
+三维示例同时输出 `heat.csv`。同一时刻的 `bg` 和 `fg` 分别记录背景和前景的活动体积、净功率、放热率极值位置和 19 条反应各自的功率。该示例起始状态中存在吸热反应，净值可以是负数。重叠网格两行应分别查看。
+
+可用另一份目录额外导出快照。ParaView 中打开 `*_init.vtk`，按 `iblank=1` 筛选，再显示 `heat_release_W_m3`。CSV 的功率单位是 W，空间场单位是 W/m³。详见[定义和统计范围](README_CN.md#gpu-放热功率和放热率场)。
+
+```bash
+python3 tools/odw_case.py init examples/probe_rates_gpu.json --bin-dir "$bin" \
+  --out-dir "$out/heat" --set heat_field=1 --set out_fmt=both
+head -n 3 "$out/heat/case-0001/heat.csv"
+```
+
 ### 零步查看化学子步
 
 上面的三维示例把 `chem_preview_dt` 设为 1 ns。打开 `probes.html` 的“化学子步”页，可查看背景和前景中各自的最小建议子步、限制组分和坐标。背景网格有 756 个活动单元，其中 180 个低于温度阈值。前景网格有 754 个活动单元。这个诊断扫描所有活动单元，和测点数量无关。

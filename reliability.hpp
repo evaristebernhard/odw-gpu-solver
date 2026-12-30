@@ -33,16 +33,17 @@ inline std::string csv_header(const std::string& name) {
 
 struct Options {
     mesh_quality::Limits quality;
-    std::string save, load, perf, history, point_csv, stop_file, surface_csv;
+    std::string save, load, perf, history, point_csv, stop_file, surface_csv, heat_csv;
     std::vector<std::string> inputs, point_specs;
     bool dry = false, init_only = false, conservation = false;
 #ifdef __CUDACC__
     bool history_species = false, point_rates = false, rate_pairs = false;
+    bool heat_reactions = false, heat_field = false;
     ChemBudget chem_budget;
     double chem_preview_dt = 0.;
     DeviceChoice gpu;
 #endif
-    int restart_every = 0, history_every = 0, point_every = 0, surface_every = 0;
+    int restart_every = 0, history_every = 0, point_every = 0, surface_every = 0, heat_every = 0;
     double point_max_dist = 0, wall_limit_s = 0;
 
     static int interval(const std::string& key, const std::string& value) {
@@ -65,14 +66,18 @@ struct Options {
     int sample_interval() const { return history.empty() ? 0 : (history_every ? history_every : 100); }
     int point_interval() const { return point_specs.empty() ? 0 : (point_every ? point_every : 100); }
     int surface_interval() const { return surface_csv.empty() ? 0 : (surface_every ? surface_every : 100); }
+    int heat_interval() const { return heat_csv.empty() ? 0 : (heat_every ? heat_every : 100); }
     bool history_due(int step) const { return !history.empty() && step % sample_interval() == 0; }
     bool point_due(int step) const { return !point_specs.empty() && step % point_interval() == 0; }
     bool surface_due(int step) const { return !surface_csv.empty() && step % surface_interval() == 0; }
-    bool sample_due(int step) const { return history_due(step) || point_due(step) || surface_due(step); }
+    bool heat_due(int step) const { return !heat_csv.empty() && step % heat_interval() == 0; }
+    bool sample_due(int step) const {
+        return history_due(step) || point_due(step) || surface_due(step) || heat_due(step);
+    }
     // A step boundary can stop a graph batch without modifying the numerical dt.
     int next_event(int step) const {
         int distance = INT_MAX - step;
-        for (int n : {restart_every, sample_interval(), point_interval(), surface_interval()})
+        for (int n : {restart_every, sample_interval(), point_interval(), surface_interval(), heat_interval()})
             if (n) distance = std::min(distance, n - step % n);
         return step + distance;
     }
@@ -86,7 +91,7 @@ struct Options {
             throw std::invalid_argument("conflicting file paths: " + a + " and " + b);
     }
     void separate_output(const std::string& path) const {
-        for (const auto* file : {&load, &save, &perf, &history, &point_csv, &stop_file, &surface_csv})
+        for (const auto* file : {&load, &save, &perf, &history, &point_csv, &stop_file, &surface_csv, &heat_csv})
             distinct(*file, path);
         for (const auto& input : inputs) distinct(input, path);
     }
@@ -106,7 +111,8 @@ struct Options {
                 fs::weakly_canonical(fs::absolute(stem).parent_path()))
                 throw std::invalid_argument("conflicting file paths: " + path + " matches snapshot series");
         };
-        for (const auto* file : {&load, &save, &perf, &history, &point_csv, &stop_file, &surface_csv}) check(*file);
+        for (const auto* file : {&load, &save, &perf, &history, &point_csv, &stop_file, &surface_csv, &heat_csv})
+            check(*file);
         for (const auto& input : inputs) check(input);
     }
     void validate() const {
@@ -121,6 +127,10 @@ struct Options {
             throw std::invalid_argument("--point_rates requires --point_probe");
         if (rate_pairs && !point_rates)
             throw std::invalid_argument("--rate_pairs requires --point_rates 1");
+        if (heat_every && heat_csv.empty())
+            throw std::invalid_argument("--heat_every requires --heat_csv");
+        if (heat_reactions && heat_csv.empty())
+            throw std::invalid_argument("--heat_reactions requires --heat_csv");
 #endif
         if (surface_every && surface_csv.empty())
             throw std::invalid_argument("--surface_every requires --surface_csv");
@@ -136,13 +146,15 @@ struct Options {
         for (const auto* file : {&load, &save, &perf, &history}) distinct(point_csv, *file);
         for (const auto* file : {&load, &save, &perf, &history, &point_csv, &stop_file})
             distinct(surface_csv, *file);
+        for (const auto* file : {&load, &save, &perf, &history, &point_csv, &stop_file, &surface_csv})
+            distinct(heat_csv, *file);
         if (!stop_file.empty()) {
             stop_requested();
             for (const auto* file : {&load, &save, &perf, &history, &point_csv}) distinct(stop_file, *file);
             for (const auto& input : inputs) distinct(stop_file, input);
         }
         for (const auto& input : inputs)
-            for (const auto* out : {&save, &perf, &history, &point_csv, &surface_csv}) distinct(input, *out);
+            for (const auto* out : {&save, &perf, &history, &point_csv, &surface_csv, &heat_csv}) distinct(input, *out);
     }
 
     bool parse(const std::string& key, const std::string& value) {
@@ -178,6 +190,14 @@ struct Options {
 #ifdef __CUDACC__
         else if (key == "--device")
             gpu.parse(value);
+        else if (key == "--heat_csv")
+            heat_csv = value;
+        else if (key == "--heat_every")
+            heat_every = interval(key, value);
+        else if (key == "--heat_reactions" || key == "--heat_field") {
+            if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
+            (key == "--heat_field" ? heat_field : heat_reactions) = value == "1";
+        }
         else if (key == "--chem_max_substeps")
             chem_budget.limit = interval(key, value);
         else if (key == "--chem_preview_dt") {

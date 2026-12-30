@@ -53,6 +53,11 @@ inline void vtk2d(const std::string& path, const Data& data, int nx, int ny, dou
         out.write(reinterpret_cast<const char*>(buffer.data()), n * sizeof(uint32_t));
         out << '\n';
     }
+    if (!data.heat.empty()) {
+        out << "SCALARS " << Data::heat_name << " double 1\nLOOKUP_TABLE default\n";
+        for (double q : data.heat) write_big_endian<uint64_t>(out, q);
+        out << '\n';
+    }
     out.close();
 }
 
@@ -71,9 +76,10 @@ inline void zone2d(Tecplot& dat, const std::string& stem, bool foreground, const
                    const MechParams& mp, int nx, int ny, const CurvilinearGridHost& grid, double dy,
                    const std::vector<double>& U, const std::vector<double>& peak,
                    const std::vector<int>& mask, Turb turbulence = {},
-                   const float* tau = nullptr, float kmin = 0.05f) {
+                   const float* tau = nullptr, float kmin = 0.05f, std::vector<double> heat = {}) {
     size_t n = size_t(nx) * ny;
     Data data(n, false, cfg.full_out, mask.empty() ? nullptr : &mask);
+    data.heat = std::move(heat);
     auto x = [&](size_t i) { return grid.xc.empty() ? (i % nx + 0.5) * cfg.dx : grid.xc[i]; };
     auto y = [&](size_t i) { return dy + (grid.yc.empty() ? (i / nx + 0.5) * cfg.dx : grid.yc[i]); };
     for (size_t i = 0; i < n; ++i) {

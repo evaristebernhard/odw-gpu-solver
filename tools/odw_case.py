@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOLVERS = {f'odw{d}d_{b}' for d in (2, 3) for b in ('cpu', 'gpu')}
 FILES = {'grid', 'inflow_csv', 'msh', 'mesh_file', 'polymesh', 'bc_file', 'restart_load'}
 REPEAT = {'bc', 'bc_file', 'plane_probe', 'point_probe', 'init_box', 'inflow_at'}
-MANAGED = {'out', 'perf_json', 'history_csv', 'point_csv', 'surface_csv', 'restart_save',
+MANAGED = {'out', 'perf_json', 'history_csv', 'point_csv', 'surface_csv', 'heat_csv', 'restart_save',
            'dry_run', 'init_only', 'help', 'list_gpus'}
 METRICS = ('n_cells', 'steps', 'final_time', 'wall_s', 'ms_per_step', 'mcups', 'est_mem_mb')
 GPU_INFO = ('device_id', 'gpu_name', 'compute_capability')
@@ -253,6 +253,8 @@ def expand(spec, case, binaries, overrides=(), backend=None, previous=None):
             argv += ['--point_csv', 'points.csv']
         if 'surface_every' in params:
             argv += ['--surface_csv', 'surfaces.csv']
+        if 'heat_every' in params or params.get('heat_reactions') in (1, '1'):
+            argv += ['--heat_csv', 'heat.csv']
         if {'restart_every', 'stop_file', 'wall_limit_s'} & params.keys():
             argv += ['--restart_save', 'state.odwrst']
         jobs.append({'id': name, 'sweep': varied, 'argv': argv})

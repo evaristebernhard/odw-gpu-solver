@@ -118,6 +118,9 @@ inline int print_help(const char* program, bool three_d) {
                  "  --device N             选择可见 CUDA 设备，序号从 0 开始\n"
                  "  --point_rates 0|1       GPU 测点追加机理净速率和放热率（不含 PaSR），需开启反应\n"
                  "  --rate_pairs 0|1        额外记录各反应的正逆速率，需 --point_rates 1\n"
+                 "  --heat_csv 文件 --heat_every N   各网格活动单元的化学放热功率和极值，默认每 100 步\n"
+                 "  --heat_reactions 0|1    在 --heat_csv 中追加每条反应的净功率（W），不含 PaSR\n"
+                 "  --heat_field 0|1        VTK 和 Tecplot 快照追加活动单元的 heat_release_W_m3\n"
 #endif
                  "  --dry_run 0|1 --perf_json 文件\n"
                  "  --mesh_quality 0|1 [--max_nonorth_deg 角度] [--max_cell_ratio 比值] [--min_cell_h 米]\n"
@@ -171,6 +174,12 @@ struct SimConfig {
 #ifdef __CUDACC__
         if (run.point_rates && (!reactions() || NR == 0))
             throw std::invalid_argument("--point_rates requires enabled reactions and a reacting mechanism");
+        if (!run.heat_csv.empty() && (!reactions() || NR == 0))
+            throw std::invalid_argument("--heat_csv requires enabled reactions and a reacting mechanism");
+        if (run.heat_field && (!reactions() || NR == 0))
+            throw std::invalid_argument("--heat_field requires enabled reactions and a reacting mechanism");
+        if (run.heat_field && !write_fields())
+            throw std::invalid_argument("--heat_field requires VTK or Tecplot output");
         if (run.chem_budget.customized() && (!reactions() || NR == 0))
             throw std::invalid_argument("chemistry substep controls require enabled reactions");
         if (run.chem_preview_dt && (!reactions() || NR == 0))
