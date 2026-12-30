@@ -19,8 +19,10 @@ import time
 
 if __package__:
     from .chem_metrics import CHEM_FIELDS, chemistry_metrics
+    from .cfl_metrics import CFL_FIELDS, cfl_metrics
 else:
     from chem_metrics import CHEM_FIELDS, chemistry_metrics
+    from cfl_metrics import CFL_FIELDS, cfl_metrics
 
 ROOT = Path(__file__).resolve().parents[1]
 SOLVERS = {f'odw{d}d_{b}' for d in (2, 3) for b in ('cpu', 'gpu')}
@@ -347,6 +349,11 @@ def read_metrics(folder, job):
         values.update({key: perf[key] for key in PROGRESS})
     if perf['binary'].endswith('_gpu'):
         values.update(chemistry_metrics(perf, folder/'perf.json'))
+        values.update(cfl_metrics(perf, folder/'perf.json'))
+        if '--cfl_preview' in job['argv']:
+            enabled = job['argv'][job['argv'].index('--cfl_preview')+1] == '1'
+            if enabled != bool(values.get('cfl_preview')):
+                raise ValueError('missing or unexpected CUDA CFL preview')
         if '--chem_preview_dt' in job['argv']:
             trial = float(job['argv'][job['argv'].index('--chem_preview_dt')+1])
             if not values.get('chem_preview') or values['chem_preview'][0]['trial_dt_s'] != trial:
@@ -435,6 +442,8 @@ def run_batch(jobs, target, case, keep_going, files=None):
     axes = ['param_' + key for key in jobs[0]['sweep']]
     with (target / 'summary.csv').open('x', encoding='utf-8', newline='') as out:
         gpu_info = GPU_INFO + CHEM_FIELDS if Path(jobs[0]['argv'][0]).name.endswith('_gpu') else ()
+        if Path(jobs[0]['argv'][0]).name in ('odw2d_gpu', 'odw3d_gpu'):
+            gpu_info += CFL_FIELDS
         writer = csv.DictWriter(out, fieldnames=['id', 'status', *axes, *METRICS, *PROGRESS, *gpu_info,
                                                  'process_s', 'result_dir', 'error'])
         writer.writeheader()
@@ -442,11 +451,14 @@ def run_batch(jobs, target, case, keep_going, files=None):
         for row in run_queue(jobs, target, keep_going):
             failed |= row['status'] == 'failed'
             paused |= row['status'] == 'paused'
-            if row.get('chem_preview'):
-                row = dict(row, chem_preview=json.dumps(row['chem_preview'], separators=(',', ':')))
+            for key in ('chem_preview', 'cfl_preview'):
+                if row.get(key):
+                    row = {**row, key: json.dumps(row[key], separators=(',', ':'))}
             writer.writerow(row)
             out.flush()
             print(row['id'], row['status'], row.get('error', ''), flush=True)
+            if row.get('cfl_preview'):
+                print(row['id'], f"cfl_dt_limit_s={row.get('cfl_dt_limit_s', 'none')}", flush=True)
             if row.get('chem_preview'):
                 print(row['id'], f"chem_preview_split={row['chem_preview_split']}",
                       f"min_substep_s={row.get('chem_preview_min_dt_s', 'none')}", flush=True)

@@ -157,6 +157,46 @@ class TestReport(unittest.TestCase):
         self.assertEqual(fields['rop_rev_1_kmol_m3_s'][-1][2], 2.5)
         self.assertIn('"field":"rop_rev_1_kmol_m3_s"', report.render(data, True))
 
+    def test_cfl_limits_and_grid_clocks(self):
+        q = dict(grid='bg', step=42, time_s=7.e-8, checked_cells=800, cfl=.1, interval_steps=1,
+                 substeps=1, dt_cfl_s=1.e-8, dt_limit_s=8.e-9, dt_max_limited=True,
+                 limiter='flow', cell=0, x_m=5.e-5, y_m=5.e-5, z_m=0.)
+        fg = dict(q, grid='fg', checked_cells=280, substeps=2, limiter='fick', dt_cfl_s=2.e-9,
+                  dt_limit_s=4.e-9, dt_max_limited=False)
+        perf = dict(binary='odw2d_gpu', n_cells=1200, loaded_step=42, steps=0, final_step=42)
+        entry = {}
+        report.set_metrics(entry, dict(perf, cfl_preview=[q, fg]), 'perf')
+        self.assertEqual(entry['cfl_dt_limit_s'], 4.e-9)
+        data = dict(cases=[entry, {}])
+        for key in ('cfl_dt_limit_s', 'cfl_fg_dt_limit_s', 'cfl_bg_dt_limit_s'):
+            report.select_view(data, 'cases', key)
+        report.select_view(data, 'cfl_preview', None)
+        with self.assertRaises(ValueError):
+            report.select_view(data, 'cfl_preview', 'T')
+        local = dict(fg, dt_limit_s=2.e-9)
+        del local['substeps']
+        three = dict(perf, binary='odw3d_gpu', cfl_preview=[q, local])
+        other = {}
+        report.set_metrics(other, three, 'perf')
+        self.assertEqual(other['cfl_dt_limit_s'], 8.e-9)
+        self.assertEqual(other['cfl_fg_dt_limit_s'], 2.e-9)
+        for bad in (dict(step=44), dict(checked_cells=402), dict(interval_steps=0), dict(cfl=.2),
+                    dict(substeps=0), dict(time_s=0), dict(dt_limit_s=9.e-9), dict(dt_max_limited=0),
+                    dict(limiter='none'), dict(cell=1200), dict(x_m=float('nan')), dict(y_m=10**400)):
+            with self.assertRaisesRegex(ValueError, 'CFL preview'):
+                report.set_metrics({}, dict(perf, cfl_preview=[q, dict(fg, **bad)]), 'bad')
+        for records in ([], [q], [fg], [q, local], [q, dict(fg, checked_cells=0)]):
+            with self.assertRaisesRegex(ValueError, 'CFL preview'):
+                report.set_metrics({}, dict(perf, cfl_preview=records), 'bad')
+        with self.assertRaisesRegex(ValueError, 'CFL preview'):
+            report.set_metrics({}, dict(three, cfl_dt_limit_s=2.e-9), 'bad')
+        with self.assertRaisesRegex(ValueError, 'CFL preview'):
+            report.set_metrics({}, dict(three, final_time=2.e-9), 'bad')
+        with self.assertRaisesRegex(ValueError, 'CFL preview'):
+            report.set_metrics({}, dict(three, final_time=8.e-8, stop_reason='init_only'), 'bad')
+        with self.assertRaisesRegex(ValueError, 'disagree'):
+            report.set_metrics(entry, dict(perf, cfl_preview=[q, dict(fg, cell=2)]), 'bad')
+
     def test_chem_preview_integrity(self):
         q = dict(grid='bg', trial_dt_s=1.e-8, step=42, active_cells=800, split_cells=13, cold_cells=200,
                  zero_rate_cells=0, min_substep_s=1.e-9, cell=4, species='HO2', x_m=.001, y_m=.0001, z_m=0.)

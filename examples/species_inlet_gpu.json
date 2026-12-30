@@ -30,6 +30,7 @@
     "history_every": 1,
     "history_species": true,
     "mesh_quality": true,
+    "cfl_preview": true,
     "max_steps": 3,
     "dt_max": 1e-9,
     "snap": 0,

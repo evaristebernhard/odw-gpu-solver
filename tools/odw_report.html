@@ -133,7 +133,7 @@ function dropdown(root,label,entries,value,change){
 function tabNames(){
   return {reactors:t('零维反应器','Reactors'),zones:t('二维场','2D fields'),points:t('测点','Points'),surfaces:t('边界与截面','Surfaces'),
     heat:t('放热功率','Heat release'),history:t('全域历史','History'),quality:t('网格质量','Mesh quality'),
-    chem_preview:t('化学子步','Chemistry steps'),cases:t('批次对比','Batch')};
+    cfl_preview:t('CFL 步长','CFL limits'),chem_preview:t('化学子步','Chemistry steps'),cases:t('批次对比','Batch')};
 }
 function status(j){
   if(j.reason==='init_only')return t('初场预览','Initial state');
@@ -212,6 +212,7 @@ function render(){
   if(state.tab==='zones')fieldView(ui);
   else if(state.tab==='quality')qualityView(ui);
   else if(state.tab==='chem_preview')chemistryView(ui);
+  else if(state.tab==='cfl_preview')cflView(ui);
   else if(state.tab==='cases')batchView(ui);
   else if(state.tab&&state.tab!=='summary')signalView(ui);
   else{
@@ -388,13 +389,50 @@ function qualityView(ui){
   if(blocks.length>1)ui.view.append(el('p','hint',t('每块网格包含洞区。重叠区域分别计入两块网格，不能直接求和得到物理域大小。',
     'Each block includes holes. Overlapping regions appear in both blocks, so totals cannot be added to measure the physical domain.')));
 }
+function duration(v){
+  for(const [scale,label] of [[1,'s'],[1e3,'ms'],[1e6,'μs'],[1e9,'ns'],[1e12,'ps'],[1e15,'fs']])
+    if(v*scale>=1)return fmt(v*scale)+' '+label;
+  return fmt(v)+' s';
+}
+function cflView(ui){
+  const j=job(),rows=j.cfl_preview,first=rows[0],three=j.solver==='odw3d_gpu'||rows.some(r=>r.substeps==null);
+  const shared=rows.length>1&&!three;
+  ui.heading.textContent=(shared?t('公共步长上限','Shared step limit'):t('背景步长上限','Background step limit'))+
+    ' · '+(j.cfl_dt_limit_s==null?'—':duration(j.cfl_dt_limit_s));
+  ui.meta.textContent=t('第 '+first.step+' 步','Step '+first.step)+' · t = '+duration(first.time_s)+
+    ' · CFL = '+fmt(first.cfl)+t(' · 重算间隔 '+first.interval_steps+' 步',' · Update interval '+first.interval_steps);
+  const cards=el('div','chem-grids');ui.view.append(cards);
+  for(const q of rows){
+    const card=el('section','chem-grid'),head=el('div','row'),fg=q.grid==='fg';
+    head.append(el('strong','',fg?t('前景网格','Foreground'):t('背景网格','Background')),el('span','grow'),
+      el('span','muted',integer(q.checked_cells)+t(' 个受检单元',' cells checked')));
+    cards.append(card);card.append(head);
+    if(!q.checked_cells){
+      card.append(el('p','muted',t('没有参与步长估计的单元。','No cells contribute to this estimate.')));continue;
+    }
+    const add=(label,value)=>{const row=el('div','kv');row.append(el('span','',label),value instanceof Node?value:el('span','',value));card.append(row)};
+    const line=el('div','reading',duration(q.dt_limit_s));
+    if(q.substeps&&q.dt_limit_s===j.cfl_dt_limit_s)line.style.color='#98530c';
+    card.append(line);
+    const cause=q.limiter==='fick'?t('组分扩散','Species diffusion'):t('流动','Flow');
+    add(t('局部 CFL 步长','Local CFL step'),duration(q.dt_cfl_s));
+    if(fg)add(t('子步数','Substeps'),q.substeps==null?t('自适应','Adaptive'):integer(q.substeps));
+    add(t('局部限制','Local limit'),cause);
+    add(t('受 dt_max 截断','Capped by dt_max'),q.dt_max_limited?t('是','Yes'):t('否','No'));
+    add(t('网格内单元','Cell index'),fieldCell(q.grid,q.time_s,q.cell,'T'));
+    const pos=[q.x_m,q.y_m,q.z_m].slice(0,three?3:2).map(v=>fmt(v*1000,7)).join(', ');
+    add(three?'x, y, z (mm)':'x, y (mm)',pos);
+  }
+  if(rows.length>1)ui.view.append(el('p','hint',three?t(
+    '三维前景按自己的 CFL 步长追赶背景时钟。前景上限只约束单个子步。',
+    'The 3D foreground uses its own CFL limit to catch up with the background clock. Its limit applies to one substep.'):t(
+    '二维前景上限已乘子步数。背景时钟取两个上限中较小的值。',
+    'The 2D foreground limit includes its substep count. The smaller grid limit controls the background clock.')));
+  ui.view.append(el('p','hint',t('按当前状态重算 CFL。实际步长还受结束时刻、断点回放、三维输出和重试影响。',
+    'Fresh estimate at the recorded state. End times, checkpoint replay, 3D output and retries can change the accepted step.')));
+}
 function chemistryView(ui){
   const rows=job().chem_preview,reactor=rows[0].grid==='reactor';
-  const duration=v=>{
-    for(const [scale,label] of [[1,'s'],[1e3,'ms'],[1e6,'μs'],[1e9,'ns'],[1e12,'ps'],[1e15,'fs']])
-      if(v*scale>=1)return fmt(v*scale)+' '+label;
-    return fmt(v)+' s';
-  };
   ui.heading.textContent=t('首个化学子步预览','First chemistry substep');
   ui.meta.textContent=t('第 '+rows[0].step+' 步 · 试探步长 ','Step '+rows[0].step+' · Trial interval ')+duration(rows[0].trial_dt_s);
   const cards=el('div','chem-grids');ui.view.append(cards);
@@ -467,9 +505,13 @@ function batchView(ui){
   ui.meta.textContent=jobs.length+t(' 组算例 · 点击编号查看记录',' cases · Select an ID to inspect its samples');
   const keys=['n_cells','final_step','final_time','wall_s','ms_per_step','mcups','est_mem_mb',
     'chem_forced','chem_forced_fg','chem_preview_split','chem_preview_min_dt_s',
+    'cfl_dt_limit_s','cfl_bg_dt_limit_s','cfl_fg_dt_limit_s',
     ...['bg','fg'].flatMap(g=>['W','max_W_m3','min_W_m3'].map(k=>'heat_'+g+'_'+k))].filter(k=>jobs.some(j=>j[k]!=null));
   if(keys.length){
     const metric=metricSelect(ui,keys,'est_mem_mb');
+    if(metric.startsWith('cfl_'))ui.meta.textContent=t(
+      '步长单位为秒。cfl_dt_limit_s 是背景时钟的估计上限。三维前景仅显示一个自适应子步的上限。',
+      'Steps in seconds. cfl_dt_limit_s bounds the background clock. The 3D foreground reports a single adaptive substep.');
     if(metric.startsWith('heat_'))ui.meta.textContent=t(
       '按网格比较。功率取末次采样，最大和最小放热率覆盖全部采样时刻。',
       'Grid comparison. Power uses the last sample. Max and min heat release rates span all samples.');
@@ -572,17 +614,17 @@ function heatBreakdown(ui,data,reactor,power=false){
   });
   draw();
 }
-function heatCell(grid,timestamp,cell){
+function fieldCell(grid,timestamp,cell,field){
   // A peak may be older than the last snapshot or missing at the display stride.
   // Link only when the exact grid, time, cell and field are available.
-  const at=job().zones?.findIndex(z=>z.grid===grid&&z.time===timestamp&&z.values.heat_release_W_m3);
+  const at=job().zones?.findIndex(z=>z.grid===grid&&z.time===timestamp&&z.values[field]);
   if(at==null||at<0)return integer(cell);
   const z=job().zones[at],x=cell%z.nx,y=Math.floor(cell/z.nx);
   if(y>=z.ny||x%z.stride||y%z.stride)return integer(cell);
   const index=(y/z.stride)*Math.ceil(z.nx/z.stride)+x/z.stride;
   if(z.values.iblank&&z.values.iblank[index]!==1)return integer(cell);
   const b=button('#'+integer(cell)+' ↗',()=>{
-    state.tab='zones';state.zone=at;state.metric.zones='heat_release_W_m3';
+    state.tab='zones';state.zone=at;state.metric.zones=field;
     state.cell=index;render();$('map').focus();
   });
   b.title=t('定位到二维场','Locate in 2D field');
@@ -604,7 +646,7 @@ function powerSummary(ui,groups){
       for(const side of ['max','min']){
         const peak=g.extrema[side],v=k=>full?peak[k]:last(g,k),stamp=full?peak.time_s:g.t;
         rows.push([gridName(g.name),side==='max'?t('最大值','Maximum'):t('最小值','Minimum'),
-          v('heat_release_'+side+'_W_m3'),heatCell(g.name,stamp,v(side+'_cell')),stamp*1e6,full?peak.step:g.step,
+          v('heat_release_'+side+'_W_m3'),fieldCell(g.name,stamp,v(side+'_cell'),'heat_release_W_m3'),stamp*1e6,full?peak.step:g.step,
           ...['x','y','z'].map(k=>v(side+'_'+k+'_m')*1000),v(side+'_T_K'),v(side+'_Tv_K')]);
       }
     }

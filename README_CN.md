@@ -250,6 +250,15 @@ CUDA 在每次重新估计步长时同时检查背景和前景。若前景每个
 - 二维取各网格 `dt_limit_s` 的最小值，每个值已考虑固定子步数和 `--dt_max`。本例背景约 14.16 纳秒，前景两个子步合计约 6.33 纳秒。按实际步长算法，背景检查全部单元，前景排除插值外圈。三维只检查活动单元，背景和前景各自报告单步上限。三维前景用自适应子步，没有固定的 `substeps`，不能用它直接约束背景。
 - `checked_cells` 为 0 时省略最小值和单元位置。预览假定现在重算 CFL，实际步长还会受到断点回放、终止时刻、三维输出时刻、前景子循环和重试缩步影响。若还想检查化学子步，可以在开启反应后同时指定 `--chem_preview_dt`。
 
+用下面两条命令生成离线报告。如有对应网格、时刻和分辨率的二维快照，可在「CFL 步长」里点击单元编号，直接定位到温度场。
+
+```bash
+python3 tools/odw_case.py init examples/cfl_gpu.json --out-dir runs/cfl
+python3 tools/odw_report.py runs/cfl --view cfl_preview --out runs/cfl.html
+```
+
+多工况比较可使用 `--view cases --field cfl_dt_limit_s`。该列给出公共时钟的预计步长上限，三维不将前景子步计入。`cfl_bg_dt_limit_s` 和 `cfl_fg_dt_limit_s` 各自保留一套网格的上限，完整记录以 JSON 形式写入 `summary.csv`。
+
 ## 二维 GPU 底壁换热和载荷
 
 ```bash

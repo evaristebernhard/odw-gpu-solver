@@ -29,6 +29,7 @@
     "heat_reactions": true,
     "heat_every": 1,
     "chem_preview_dt": 1e-9,
+    "cfl_preview": true,
     "rate_pairs": true,
     "point_every": 1,
     "mesh_quality": true,

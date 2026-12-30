@@ -70,6 +70,20 @@ python3 tools/odw_case.py init examples/radial_gpu.json --bin-dir "$bin" --out-d
 python3 tools/odw_report.py "$out/radial" -o "$out/radial.html" --view zones --field u
 ```
 
+### 零步定位限制 CFL 的单元
+
+```bash
+python3 tools/odw_case.py init examples/cfl_gpu.json --bin-dir "$bin" --out-dir "$out/cfl"
+python3 tools/odw_report.py "$out/cfl" -o "$out/cfl.html" --view cfl_preview
+python3 tools/odw_case.py init examples/h2_sweep.json --bin-dir "$bin" --out-dir "$out/cfl-batch" \
+    --set cfl_preview=1
+python3 tools/odw_report.py "$out/cfl-batch" -o "$out/cfl-batch.html" --view cases --field cfl_dt_limit_s
+```
+
+在 `cfl.html` 中点击前景单元 620，温度应为 1500 K。背景单独估计允许约 14.16 ns，前景每个子步约 3.17 ns，两个子步合计约 6.33 ns，决定公共时钟的上限。三维算例的前景子步数会随状态调整，只用背景限制公共时钟。`cfl-batch.html` 对比四组氢气和空气初态，步长单位为秒。
+
+二维可用 `--cfl_every 1` 每步重算，默认间隔 10 步，谐振时固定为 1。两种维度都可以用 `--cfl_preview 1 --init_only 1 --restart_load 文件` 预览断点。实际推进还会受回放、输出时刻和终止时刻影响。
+
 ### 三维壁面换热
 
 ```bash
@@ -206,6 +220,7 @@ python3 tools/odw_report.py "$out/mixing" -o "$out/mixing.html" --view points --
 - 求解器选项写在 `options` 里，算例工具自动管理输出路径。`--set max_steps=5` 可临时覆盖单个选项。每组参数对应一个 `case-0001` 形式的目录。
 - 长算例可在配置里设置 `restart_every`，并查看 `summary.csv` 与每个子目录的 `solver.log`。中断后用 `--recover-from` 恢复未完成任务，延长全部算例用 `--resume-from`。先用 `plan` 检查操作，输出到新目录。
 - 旧版 v1 检查点及部分旧版 v2 检查点无法直接续算。机理、网格、入口或壁面、时间推进和输运模型必须兼容。可先用 `--restart_load 文件 --dry_run 1` 检查。
+- 加入前景 CFL 限制前的二维重叠网格断点需要重新初始化。旧的二维非重叠网格若使用时变入口，续算时加 `--inflow_stages 1`。新算例默认用两阶段入口采样。续算时保持相同的有效 CFL 重算间隔。
 - 二维 Plot3D 与重叠网格不能同时启用。重叠网格插值不保证两套网格的合计守恒。三维边界和截面只统计一次背景网格表示。
 
 完整参数见[中文说明](README_CN.md)、[入口和输出](INFLOW_OUTPUT.md)、[三维网格和模型](ODW3D.md)。

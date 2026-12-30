@@ -92,6 +92,42 @@ class Cases(unittest.TestCase):
         self.assertEqual(row['chem_forced_fg'], '2')
         self.assertEqual(row['chem_strict'], 'False')
 
+    def test_cfl_preview_without_chemistry(self):
+        self.spec.write_text(json.dumps({'solver': 'odw2d_gpu', 'options': {'chem': False, 'cfl_preview': True}}))
+        q = dict(grid='bg', step=0, time_s=0, checked_cells=1800, cfl=.1, interval_steps=1,
+                 substeps=1, dt_cfl_s=1.e-8, dt_limit_s=1.e-8, dt_max_limited=False,
+                 limiter='flow', cell=0, x_m=5.e-5, y_m=5.e-5, z_m=0.)
+
+        def gpu(cmd, cwd, **kwargs):
+            result = fake_solver(cmd, cwd, **kwargs)
+            self.assertEqual(cmd[cmd.index('--cfl_preview')+1], '1')
+            if '--dry_run' not in cmd:
+                path = Path(cwd)/'perf.json'
+                values = json.loads(path.read_text())
+                values.update(loaded_step=0, final_step=0, stop_reason='init_only', cfl_preview=[q])
+                path.write_text(json.dumps(values))
+            return result
+
+        log = io.StringIO()
+        with patch('subprocess.run', side_effect=gpu), contextlib.redirect_stdout(log):
+            self.assertEqual(case.main(['init', str(self.spec), '--out-dir', str(self.out)]), 0)
+        self.assertIn('cfl_dt_limit_s=1e-08', log.getvalue())
+        with (self.out/'summary.csv').open(newline='') as stream:
+            row, = csv.DictReader(stream)
+        self.assertEqual(json.loads(row['cfl_preview']), [q])
+        self.assertEqual(float(row['cfl_dt_limit_s']), 1.e-8)
+        self.assertEqual(row['cfl_fg_dt_limit_s'], '')
+        import odw_report as report
+        result, = report.collect(self.out)['cases']
+        self.assertEqual(result['cfl_preview'], [q])
+        folder = self.out/'case-0001'
+        path = folder/'perf.json'
+        perf = json.loads(path.read_text())
+        del perf['cfl_preview']
+        path.write_text(json.dumps(perf))
+        with self.assertRaisesRegex(ValueError, 'CUDA CFL preview'):
+            case.read_metrics(folder, dict(argv=['odw2d_gpu', '--init_only', '1', '--cfl_preview', '1']))
+
     def test_gpu_preview_roundtrip(self):
         trial = 2.e-8
         self.spec.write_text(json.dumps({'solver': 'odw3d_gpu', 'options': {'chem_preview_dt': trial}}))

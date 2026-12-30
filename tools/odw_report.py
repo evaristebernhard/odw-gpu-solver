@@ -10,8 +10,10 @@ import sys
 
 if __package__:
     from .chem_metrics import chemistry_metrics
+    from .cfl_metrics import CFL_COMPARE, cfl_metrics
 else:
     from chem_metrics import chemistry_metrics
+    from cfl_metrics import CFL_COMPARE, cfl_metrics
 
 LOGS = {'history': 'history.csv', 'points': 'points.csv', 'surfaces': 'surfaces.csv', 'heat': 'heat.csv'}
 LABELS = {'step', 'time_s', 'name', 'kind', 'grid', 'cell', 'axis'}
@@ -354,6 +356,11 @@ def read_results(folder, entry, points, cells):
 
 
 def set_metrics(entry, values, where, *, csv=False):
+    source = dict(values, binary=entry['solver']) if csv and 'solver' in entry else values
+    cfl = cfl_metrics(source, where, csv=csv)
+    if any(key in entry and entry[key] != value for key, value in cfl.items()):
+        raise ValueError(f'{where}: CFL diagnostics disagree with summary')
+    entry.update(cfl)
     chemistry = chemistry_metrics(values, where, csv=csv)
     if any(key in entry and entry[key] != value for key, value in chemistry.items()):
         raise ValueError(f'{where}: chemistry diagnostics disagree with summary')
@@ -507,14 +514,15 @@ def select_view(data, view, field):
     if not view:
         return
     jobs = data['cases']
-    if view in ('quality', 'chem_preview'):
+    if view in ('quality', 'chem_preview', 'cfl_preview'):
         if field or not jobs[0].get(view):
             raise ValueError(f'--view {view} requires saved diagnostics and takes no --field')
         data['view'] = view
         return
     if view == 'cases':
         keys = {'n_cells', 'final_step', 'final_time', 'wall_s', 'ms_per_step', 'mcups', 'est_mem_mb',
-                'chem_forced', 'chem_forced_fg', 'chem_preview_split', 'chem_preview_min_dt_s', *HEAT_BATCH}
+                'chem_forced', 'chem_forced_fg', 'chem_preview_split', 'chem_preview_min_dt_s',
+                *CFL_COMPARE, *HEAT_BATCH}
         available = {k for k in keys if len(jobs) > 1 and any(k in job for job in jobs)}
     else:
         available = {key for group in jobs[0].get(view, []) for key in group['values']}
@@ -535,7 +543,7 @@ def main(argv=None):
     parser.add_argument('-o', '--output', type=Path, required=True, help='new .html or .json file')
     parser.add_argument('--title', help='display title (defaults to the input directory name)')
     parser.add_argument('--view', choices=('zones', 'points', 'surfaces', 'history', 'quality', 'cases',
-                                            'reactors', 'chem_preview', 'heat'),
+                                            'reactors', 'chem_preview', 'cfl_preview', 'heat'),
                         help='initial tab for the first case')
     parser.add_argument('--field', help='initial variable in --view, e.g. p_Pa for points')
     parser.add_argument('--max-points', type=int, default=512, help='sample limit per signal, including extrema')

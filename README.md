@@ -337,6 +337,15 @@ Both flow solvers accept `--cfl_preview 1`. The terminal and `perf.json` report 
 * In 2D take the smaller `dt_limit_s` across grids. Each value includes the fixed substep multiplier and the `--dt_max` cap. The example gives about 14.16 ns on the background and 6.33 ns on the foreground after two substeps. The CFL check covers the entire background and only evolved foreground cells. The 3D check covers active cells and reports the background step and an independent foreground substep. There is no fixed `substeps` count on the 3D foreground.
 * A grid with zero `checked_cells` has no limiting cell. This diagnostic estimates a fresh CFL update. Replay, end time, 3D output times, subcycling and retries can change the accepted step. It does not test chemical stiffness. For that, use `--chem_preview_dt` with reactions enabled.
 
+To review the example offline, run the following commands. In the CFL tab, click a cell number to open its temperature field when a matching 2D snapshot is available.
+
+```bash
+python3 tools/odw_case.py init examples/cfl_gpu.json --out-dir runs/cfl
+python3 tools/odw_report.py runs/cfl --view cfl_preview --out runs/cfl.html
+```
+
+In a batch, select `--view cases --field cfl_dt_limit_s` for the shared background clock. The columns `cfl_bg_dt_limit_s` and `cfl_fg_dt_limit_s` retain each grid's limit separately. The 3D foreground is excluded from the shared clock estimate. The CSV also preserves the complete per-grid records as JSON.
+
 ### Time-dependent spatial inlet profiles
 
 The 2D CUDA default `--inflow_stages 2` samples an unsteady inlet at the
