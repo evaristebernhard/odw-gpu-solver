@@ -1,0 +1,33 @@
+{
+  "solver": "odw2d_cpu",
+  "options": {
+    "dx": 0.0001,
+    "mode": "neq",
+    "chem": false,
+    "p1": 101325,
+    "T1": 700,
+    "Tv1": 500,
+    "Ma1": 2,
+    "theta": 0,
+    "inflow_csv": "time_height.csv",
+    "inflow_at": [
+      "0.001,0",
+      "0.001,1e-8",
+      "0.001,2e-8",
+      "0.002,3e-8",
+      "0.003,5e-8"
+    ],
+    "point_probe": [
+      "lower:0.00005,0.00005",
+      "middle:0.00005,0.00155",
+      "upper:0.00005,0.00295"
+    ],
+    "point_every": 1,
+    "history_every": 1,
+    "restart_every": 5,
+    "dt_max": 5e-9,
+    "max_steps": 11,
+    "snap": 0,
+    "out_fmt": "tecplot"
+  }
+}

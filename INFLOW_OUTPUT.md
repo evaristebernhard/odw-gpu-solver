@@ -61,7 +61,8 @@ The actual accepted step may be shorter due to stability, retries or a time limi
 | `--inflow_freq` | 200000 Hz | Sine frequency |
 | `--inflow_t_step` | 2e-6 s | Step onset or pulse center |
 | `--inflow_t_width` | 1e-6 s | Pulse standard deviation, floored at 1e-12 s |
-| `--inflow_csv` | absent | Spatial or temporal table |
+| `--inflow_csv` | absent | Spatial, temporal or time-height table |
+| `--inflow_at` | absent | Repeatable profile query `y_m,time_s`, also supported in preflight |
 
 Supply both endpoints of each linear profile. The interpolation fraction
 is `clamp(y/Ly,0,1)`. The default pressure is 101325 Pa. A CSV supplies the
@@ -70,12 +71,31 @@ modulated variable is multiplied by `1 + amplitude * f(t)` before applying
 the velocity layer. The step is inclusive at its onset. The mixture uses
 mole proportions `2*phi H2 + O2 + 3.76 N2` and the original inflow angle.
 
-CSV input takes 1–1024 numeric rows with strictly increasing first column.
+CSV input takes one or more numeric rows. One-dimensional tables require a strictly increasing first column.
 The header must follow the order `y_m,p_Pa,T_K,Mach,phi` (space) or
 `t_s,p_Pa,T_K,Mach,phi` (time). Short forms `y`, `t`, `p`, `T` and `Ma`
-are also accepted. An optional sixth column named `Tv_K` sets the NEQ
+are also accepted. An optional final column named `Tv_K` sets the NEQ
 vibration temperature. Interpolation is linear and holds
 the nearest endpoint outside the sampled range.
+
+For time-dependent spatial profiles use `t_s,y_m,p_Pa,T_K,Mach,phi[,Tv_K]`.
+Group rows by strictly increasing time. Within a group, heights must strictly
+increase. Each group may have its own height stations. A single row at a
+given time supplies a uniform profile. The solver interpolates in y within
+each of the two bounding times and then in t. Both dimensions hold their
+nearest endpoint outside the data. The GPU uses the same lookup on device.
+
+```bash
+python3 tools/odw_case.py check examples/time_height.json
+./odw2d_cpu --dx 1e-4 --mode neq --inflow_csv examples/time_height.csv \
+  --inflow_at 0.001,1e-8 --inflow_at 0.002,3e-8 --dry_run 1
+```
+
+These queries report the common inlet profile after endpoint overrides,
+time modulation and boundary-layer scaling, before any patch-specific
+boundary solve. They do not change the initial volume state or the checkpoint
+fingerprint. The time-height table itself is fingerprinted including times.
+See [the sample data](examples/time_height.csv) and [its case](examples/time_height.json).
 
 ```csv
 t_s,p_Pa,T_K,Mach,phi

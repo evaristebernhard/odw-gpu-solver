@@ -783,6 +783,7 @@ inline int solve(const Options& o) {
     mem.plan = s.run.dry;
     Step d{};
     MechParams mp = s.mechanism();
+    preview_inflow(s);
     bool independent_tv = s.independent_tv();
     for (const auto& item : o.patches.specs) independent_tv |= item.second.tv > 0;
     if (independent_tv && (!s.is_neq || !mp.n_total_modes))

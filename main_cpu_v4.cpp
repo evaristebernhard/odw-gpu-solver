@@ -1052,6 +1052,7 @@ int main(int argc, char** argv) try {
     tcfg.top_outflow=cfg.top_outflow;
     const size_t n=mesh.n;
     const MechParams mp=cfg.mechanism();
+    preview_inflow(cfg);
     WuVtTableHost vt;
     if (cfg.chem) vt.build(mp);
     double initial[NVAR];

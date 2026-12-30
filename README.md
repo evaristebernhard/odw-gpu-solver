@@ -209,6 +209,16 @@ The CSV contains the starting state, multiples of `--history_every` (default 100
 
 `rho_rel_l2` and `p_rel_l2` are volume-weighted relative L² changes from the preceding sample, zero for the first row. They depend on sample spacing and do not measure the discrete equation residual. Local time stepping uses pseudo-time. CUDA keeps two previous values per cell and reduces statistics on device. Without `--history_csv` these buffers and reductions are disabled.
 
+### Time-dependent spatial inlet profiles
+
+```bash
+python3 tools/odw_case.py check examples/time_height.json
+./odw2d_cpu --mode neq --dx 1e-4 --inflow_csv examples/time_height.csv \
+  --inflow_at 0.001,1e-8 --inflow_at 0.002,3e-8 --dry_run 1
+```
+
+All four binaries read [time-height tables](examples/time_height.csv). Each time slice may have different height stations. The solver interpolates along y first and then in time. Repeat `--inflow_at y_m,time_s` to query the common inlet without advancing the flow. Batch manifests store the samples under `inflow_samples`. See [inlet conventions](INFLOW_OUTPUT.md#boundary-conditions) for units and precedence.
+
 ## Homogeneous reactor
 
 Build `make odw0d_cpu` separately to exercise the flow solver's local source terms in an adiabatic, constant-volume cell.

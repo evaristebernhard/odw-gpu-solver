@@ -200,7 +200,19 @@ python3 tools/odw_case.py init examples/thermal_inlet.yaml --out-dir runs/inlet-
 
 ## 独立振动温度
 
-双温模式可用 `--mode neq --T1 1200 --Tv1 800` 分别设置平动转动温度和振动温度。未指定 Tv 时，默认跟随入口当地的 T。`--inflow_Tv_y0` 和 `--inflow_Tv_y1` 成对设置空间剖面，`--inflow_Tv_amp` 给出相对扰动幅值。入口 CSV 可增加第六列 `Tv_K`。三维总压和流量入口还可指定 `tv=800`。详见 [入口约定](INFLOW_OUTPUT.md)。
+双温模式可用 `--mode neq --T1 1200 --Tv1 800` 分别设置平动转动温度和振动温度。未指定 Tv 时，默认跟随入口当地的 T。`--inflow_Tv_y0` 和 `--inflow_Tv_y1` 成对设置空间剖面，`--inflow_Tv_amp` 给出相对扰动幅值。入口 CSV 可在最后增加一列 `Tv_K`。三维总压和流量入口还可指定 `tv=800`。详见 [入口约定](INFLOW_OUTPUT.md)。
+
+### 来流同时随高度和时间变化
+
+```bash
+python3 tools/odw_case.py check examples/time_height.json
+./odw2d_cpu --dx 1e-4 --mode neq --inflow_csv examples/time_height.csv \
+  --inflow_at 0.001,1e-8 --inflow_at 0.002,3e-8 --dry_run 1
+```
+
+[示例表](examples/time_height.csv) 的列为 `t_s,y_m,p_Pa,T_K,Mach,phi[,Tv_K]`。按时刻分组并递增排列，每组内高度严格递增。不同组可用不同数量和位置的测点。先对两组分别按高度插值，再按时间插值。超出范围时保持最近端点值。旧的单坐标表继续可用。
+
+`--inflow_at 高度,时间` 可重复使用，单位为米和秒。输出包含剖面覆盖、波形和边界层修正后的公共入口值，尚未应用三维分区边界条件。预检不会改变初场。例中第一个查询应得到 125000 Pa、900 K、Tv 650 K、Mach 3 和当量比 1.5。批次运行时，结果写入清单的 `inflow_samples`。自定义机理的组分仍由 `--inflow_Y` 或机理默认值确定。
 
 ## 零维定容反应器
 

@@ -89,7 +89,8 @@ inline int print_help(const char* program, bool three_d) {
                  "  --inflow_Tv_amp A     振动温度相对扰动幅值\n"
                  "  --inflow_M_y0 A --inflow_M_y1 B       马赫数端点（成对设置）\n"
                  "  --inflow_bl_delta D   入口边界层厚度\n"
-                 "  --inflow_csv 文件     首列 y_m 或 t_s，后接 p_Pa,T_K,Mach,phi[,Tv_K]\n"
+                 "  --inflow_csv 文件     y_m、t_s 或 t_s,y_m，后接 p_Pa,T_K,Mach,phi[,Tv_K]\n"
+                 "  --inflow_at Y,T       查询指定高度(m)和时刻(s)的入口值，可重复\n"
                  "  --inflow_unsteady none|sin|step|pulse   无扰动、正弦、阶跃或高斯脉冲\n"
                  "  --inflow_p_amp A --inflow_T_amp A     压力、温度的相对幅值\n"
                  "  --inflow_M_amp A --inflow_phi_amp A   马赫数、当量比的相对幅值\n"
@@ -123,6 +124,12 @@ struct SimConfig {
         if (!(T1 >= 100 && T1 <= 30000))
             throw reliability::divergence(0, 0, 0., "--T1 outside [100,30000] K");
         inflow.validate(T1, Tv1);
+        if (inflow.profile.wave == Wave::Sin) {
+            double end = t_end;
+            for (const auto& q : inflow.queries) end = std::max(end, q.time);
+            if (!std::isfinite(6.28318530717958647692 * inflow.profile.freq * end))
+                throw std::invalid_argument("invalid --inflow_freq or waveform phase");
+        }
     }
     bool independent_tv() const {
         return Tv1 > 0 || inflow.independent_tv() ||
@@ -297,6 +304,18 @@ inline double mesh_displacement(const SimConfig& cfg, double time) {
 // 基准混合物的当量比为 1，剖面和时变扰动在此基础上施加。
 inline InflowValues base_inflow(const SimConfig& cfg) {
     return {cfg.p1, cfg.T1, cfg.Ma1, cfg.phi, cfg.Tv1};
+}
+inline void preview_inflow(const SimConfig& cfg) {
+    const auto profile = cfg.inflow.view();
+    size_t id = 0;
+    for (const auto& query : cfg.inflow.queries) {
+        const auto v = profile.sample(query.y, query.time, cfg.Ly, base_inflow(cfg));
+        std::ostringstream row;
+        row << std::setprecision(17) << "inflow_at=" << ++id << " y_m=" << query.y
+            << " time_s=" << query.time << " p_Pa=" << v.p << " T_K=" << v.T
+            << " Tv_K=" << v.Tv << " Mach=" << v.Mach << " phi=" << v.phi;
+        std::cout << row.str() << '\n';
+    }
 }
 inline void compute_inflow_conserved(const MechParams& mp, const SimConfig& cfg, double U_in[NVAR]) {
     inflow_conserved(mp, base_inflow(cfg), cfg.is_neq, cfg.theta_deg, U_in);

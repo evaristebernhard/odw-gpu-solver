@@ -133,6 +133,7 @@ check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks eq_checks_cpu fick_check
 	$(PYTHON) tests/initial_checks.py
 	$(PYTHON) tests/point_checks.py
 	$(PYTHON) tests/transport_checks.py --init-only
+	$(PYTHON) tests/inlet_table_checks.py
 	$(PYTHON) tests/surface_checks.py
 	$(PYTHON) tools/odw_case.py check examples/h2_sweep.json --backend cpu --bin-dir "$(BUILD_DIR)"
 	$(BUILD_DIR)/odw3d_cpu --nx 12 --ny 6 --nz 2 --mode neq --inflow_csv examples/thermal_inlet.csv --dry_run 1
@@ -147,6 +148,8 @@ check check-gpu: check-build
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/motion_checks.py --backend gpu)
 	$(PYTHON) tests/peak_checks.py
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/peak_checks.py --backend gpu)
+	$(PYTHON) tests/inlet_table_checks.py --advance
+	$(if $(filter check-gpu,$@),$(PYTHON) tests/inlet_table_checks.py --advance --backend gpu)
 	$(PYTHON) tests/control_checks.py --advance
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/control_checks.py --advance --backend gpu)
 	$(PYTHON) tests/batch_checks.py
@@ -169,6 +172,7 @@ check-gpu-build: odw2d_gpu odw3d_gpu eq_checks_gpu check-build
 	$(PYTHON) tests/initial_checks.py --backend gpu
 	$(PYTHON) tests/point_checks.py --backend gpu
 	$(PYTHON) tests/transport_checks.py --init-only --backend gpu
+	$(PYTHON) tests/inlet_table_checks.py --backend gpu
 	$(PYTHON) tests/surface_checks.py --backend gpu
 
 check-reference: odw0d_cpu

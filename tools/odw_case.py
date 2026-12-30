@@ -18,7 +18,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 SOLVERS = {f'odw{d}d_{b}' for d in (2, 3) for b in ('cpu', 'gpu')}
 FILES = {'grid', 'inflow_csv', 'msh', 'mesh_file', 'polymesh', 'bc_file', 'restart_load'}
-REPEAT = {'bc', 'bc_file', 'plane_probe', 'point_probe', 'init_box'}
+REPEAT = {'bc', 'bc_file', 'plane_probe', 'point_probe', 'init_box', 'inflow_at'}
 MANAGED = {'out', 'perf_json', 'history_csv', 'point_csv', 'surface_csv', 'restart_save',
            'dry_run', 'init_only', 'help'}
 METRICS = ('n_cells', 'steps', 'final_time', 'wall_s', 'ms_per_step', 'mcups', 'est_mem_mb')
@@ -270,6 +270,7 @@ def preflight(jobs):
                 raise ValueError(f"{job['id']}: binary did not report a dry run")
             job['preflight'] = line
             for prefix, key in (('init_box=', 'initial_regions'), ('point_probe=', 'probes'),
+                                ('inflow_at=', 'inflow_samples'),
                                 ('surface_cells=', 'surfaces')):
                 matches = [x for x in p.stdout.splitlines() if x.startswith(prefix)]
                 if matches:

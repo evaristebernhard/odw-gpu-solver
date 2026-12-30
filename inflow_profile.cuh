@@ -1,11 +1,12 @@
 // 按入口面中心的高度 y 和时刻 t 构造氢气与空气的来流状态。
-// 输入为基准工况、空间端点值、时间波形或一维 CSV 表。
+// 输入为基准工况、空间端点值、时间波形或一维、时空 CSV 表。
 // 先插值再施加相对扰动，最后按边界层厚度修正马赫数。
 // 由当量比确定组分，用给定倾角分解速度，双温入口可独立指定 Tv。
 // 二维直接使用输出的守恒量，三维再补入展向分量。
 #pragma once
 #include "thermo_vt.cuh"
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -18,10 +19,13 @@ struct InflowValues {
     double p, T, Mach, phi;
     double Tv = 0;
 };
-// 同一张表的横坐标只能是高度（m）或时间（s）之一。
+// A space-time row has x=y and belongs to one contiguous time slice.
+// Indices rather than pointers keep the table relocatable on CUDA.
 struct InflowPoint {
     double x;
     InflowValues value;
+    double time = 0.;
+    int first = 0, last = 0;
 };
 enum class Wave { None, Sin, Step, Pulse };
 
@@ -37,7 +41,7 @@ struct InflowProfile {
     Wave wave = Wave::None;
     InflowValues amp{};
     double freq = 2e5, step = 2e-6, width = 1e-6;
-    bool time_series = false;
+    bool time_series = false, space_time = false;
     int count = 0;
     const InflowPoint* points = nullptr;
 
@@ -46,27 +50,45 @@ struct InflowProfile {
         return count || unsteady() || delta > 0 || phi0 >= 0 || T0 >= 0 || Tv0 >= 0 || M0 >= 0;
     }
     // 区间内用二分查找和线性插值，超出范围时保持最近端点值。
-    ODW_HD InflowValues lookup(double x) const {
-        int lo = 0, hi = count - 1;
+    ODW_HD static InflowValues blend(InflowValues a, InflowValues b, double f) {
+        return {interpolate(a.p, b.p, f), interpolate(a.T, b.T, f), interpolate(a.Mach, b.Mach, f),
+                interpolate(a.phi, b.phi, f), interpolate(a.Tv, b.Tv, f)};
+    }
+    ODW_HD InflowValues lookup(double x, int lo = 0, int hi = -1) const {
+        if (hi < 0) hi = count - 1;
         if (x <= points[lo].x) return points[lo].value;
         if (x >= points[hi].x) return points[hi].value;
         while (hi - lo > 1) {
-            int mid = (lo + hi) / 2;
+            const int mid = lo + (hi - lo) / 2;
             if (x < points[mid].x)
                 hi = mid;
             else
                 lo = mid;
         }
         double f = (x - points[lo].x) / (points[hi].x - points[lo].x);
-        auto a = points[lo].value, b = points[hi].value;
-        return {interpolate(a.p, b.p, f), interpolate(a.T, b.T, f), interpolate(a.Mach, b.Mach, f),
-                interpolate(a.phi, b.phi, f), interpolate(a.Tv, b.Tv, f)};
+        return blend(points[lo].value, points[hi].value, f);
+    }
+    // Interpolate height within each bracketing slice first. Height stations
+    // and their number may differ from one measurement time to the next.
+    ODW_HD InflowValues lookup_space_time(double y, double t) const {
+        int lo = 0, hi = count - 1;
+        if (t <= points[lo].time) return lookup(y, lo, points[lo].last);
+        if (t >= points[hi].time) return lookup(y, points[hi].first, hi);
+        while (hi - lo > 1) {
+            const int mid = lo + (hi - lo) / 2;
+            if (points[mid].time <= t) lo = mid;
+            else hi = mid;
+        }
+        const auto a = lookup(y, points[lo].first, lo);
+        if (t == points[lo].time) return a;
+        const auto b = lookup(y, hi, points[hi].last);
+        return blend(a, b, (t-points[lo].time)/(points[hi].time-points[lo].time));
     }
     // 显式指定的端点只覆盖对应物理量，其他量保留查表值或基准值。
     ODW_HD InflowValues sample(double y, double t, double Ly, InflowValues base) const {
         if (count) {
             const double uniform_tv = base.Tv;
-            base = lookup(time_series ? t : y);
+            base = space_time ? lookup_space_time(y, t) : lookup(time_series ? t : y);
             if (!base.Tv) base.Tv = uniform_tv;
         }
         double r = fmin(1., fmax(0., y / Ly));
@@ -115,6 +137,8 @@ struct InflowOptions {
     }
 #endif
     std::vector<InflowPoint> table;
+    struct Query { double y, time; };
+    std::vector<Query> queries;
     bool independent_tv() const {
         return profile.Tv0 >= 0 || profile.amp.Tv != 0 || (!table.empty() && table.front().value.Tv > 0);
     }
@@ -123,54 +147,76 @@ struct InflowOptions {
         v.points = table.data();
         return v;
     }
-    // 首列决定按 y 还是 t 查表，数据行按首列严格递增。
+    // 一维表按首列递增，时空表按时间分组，每组内按高度递增。
     void read_csv(const std::string& path) {
         std::ifstream in(path);
         std::string line;
         if (!std::getline(in, line)) throw std::runtime_error("Cannot read inflow CSV " + path);
         if (line.compare(0, 3, "\xef\xbb\xbf") == 0) line.erase(0, 3);
         const auto columns = std::count(line.begin(), line.end(), ',') + 1;
-        bool has_tv = columns == 6;
-        if (columns != 5 && !has_tv)
-            throw std::invalid_argument("inflow CSV expects y_m or t_s,p_Pa,T_K,Mach,phi[,Tv_K]");
-        // Check the order before assigning units. A swapped pressure and
-        // temperature column can otherwise consist entirely of valid numbers.
+        const char* expected = "inflow CSV header expects y_m, t_s or t_s,y_m followed by p_Pa,T_K,Mach,phi[,Tv_K]";
+        if (columns < 5 || columns > 7) throw std::invalid_argument(expected);
         std::istringstream header(line);
+        std::string names[7];
         for (int j = 0; j < columns; ++j) {
             std::string field;
             std::getline(header, field, ',');
             std::istringstream part(field);
-            std::string name;
-            if (!(part >> name) || !(part >> std::ws).eof() ||
-                (j == 0 && name != "t_s" && name != "y_m" && name != "t" && name != "y") ||
-                (j == 1 && name != "p_Pa" && name != "p") ||
-                (j == 2 && name != "T_K" && name != "T") ||
-                (j == 3 && name != "Mach" && name != "Ma") ||
-                (j == 4 && name != "phi") || (j == 5 && name != "Tv_K"))
-                throw std::invalid_argument("invalid inflow CSV header at column " + std::to_string(j + 1) +
-                                            " (expected y_m or t_s,p_Pa,T_K,Mach,phi[,Tv_K])");
-            if (!j) profile.time_series = name.front() == 't';
+            if (!(part >> names[j]) || !(part >> std::ws).eof()) throw std::invalid_argument(expected);
         }
+        auto height = [](const std::string& name) { return name == "y" || name == "y_m"; };
+        profile.time_series = names[0] == "t" || names[0] == "t_s";
+        profile.space_time = profile.time_series && height(names[1]);
+        const int offset = profile.space_time ? 2 : 1;
+        const bool has_tv = columns == offset+5;
+        if ((!profile.time_series && !height(names[0])) || (columns != offset+4 && !has_tv) ||
+            (names[offset] != "p_Pa" && names[offset] != "p") ||
+            (names[offset+1] != "T_K" && names[offset+1] != "T") ||
+            (names[offset+2] != "Mach" && names[offset+2] != "Ma") ||
+            names[offset+3] != "phi" || (has_tv && names[offset+4] != "Tv_K"))
+            throw std::invalid_argument(expected);
         table.clear();
+        size_t line_number = 1;
         while (std::getline(in, line)) {
+            ++line_number;
             if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
             std::istringstream row(line);
-            char a, b, c, d, e;
+            char a, b, c, d, e, split;
             InflowPoint pt{};
             auto& v = pt.value;
-            if (!(row >> pt.x >> a >> v.p >> b >> v.T >> c >> v.Mach >> d >> v.phi) || a != ',' ||
+            if ((profile.space_time && (!(row >> pt.time >> split) || split != ',' || !std::isfinite(pt.time))) ||
+                !(row >> pt.x >> a >> v.p >> b >> v.T >> c >> v.Mach >> d >> v.phi) || a != ',' ||
                 b != ',' || c != ',' || d != ',' ||
                 (has_tv && (!(row >> e >> v.Tv) || e != ',' || !(v.Tv >= 100 && v.Tv <= 30000))) ||
                 !(row >> std::ws).eof() || !std::isfinite(pt.x) ||
                 !(v.p > 0 && v.T >= 100 && v.T <= 30000 && v.Mach >= 0 && v.phi >= 0) ||
-                (!table.empty() && pt.x <= table.back().x))
-                throw std::invalid_argument("Invalid inflow CSV row " +
-                                            std::to_string(table.size() + 2));
-            if (table.size() == 1024) throw std::invalid_argument("Inflow CSV exceeds 1024 points");
+                !std::isfinite(v.p) || !std::isfinite(v.Mach) || !std::isfinite(v.phi))
+                throw std::invalid_argument("Invalid inflow CSV row " + std::to_string(line_number));
+            if (table.size() >= size_t(std::numeric_limits<int>::max()))
+                throw std::invalid_argument("inflow CSV exceeds index range");
+            if (!table.empty()) {
+                const auto& prev = table.back();
+                if (pt.time < prev.time || !std::isfinite(pt.time - prev.time) ||
+                    (pt.time == prev.time && (pt.x <= prev.x || !std::isfinite(pt.x - prev.x))))
+                    throw std::invalid_argument("Invalid inflow CSV row " + std::to_string(line_number) +
+                                                " (coordinates must be strictly increasing within each time slice)");
+            }
             table.push_back(pt);
         }
         if (table.empty() || in.bad()) throw std::invalid_argument("Empty or unreadable inflow CSV");
         profile.count = int(table.size());
+        if (profile.space_time) {
+            int first = 0;
+            while (first < profile.count) {
+                int end = first + 1;
+                while (end < profile.count && table[end].time == table[first].time) ++end;
+                for (int j = first; j < end; ++j) {
+                    table[j].first = first;
+                    table[j].last = end-1;
+                }
+                first = end;
+            }
+        }
     }
     // 先处理文件和波形名称，再把剩余参数解析为有限数值。
     void parse(const std::string& key, const std::string& value) {
@@ -179,6 +225,16 @@ struct InflowOptions {
         if (key == "--inflow_Y") return parse_mass_fractions(value);
 #endif
         if (key == "--inflow_csv") return read_csv(value);
+        if (key == "--inflow_at") {
+            Query q{};
+            char comma;
+            std::istringstream in(value);
+            if (!(in >> q.y >> comma >> q.time) || comma != ',' || !(in >> std::ws).eof() ||
+                !std::isfinite(q.y) || !std::isfinite(q.time) || q.time < 0)
+                throw std::invalid_argument("--inflow_at expects y_m,time_s with nonnegative time");
+            queries.push_back(q);
+            return;
+        }
         if (key == "--inflow_unsteady") {
             if (value == "none")
                 p.wave = Wave::None;
