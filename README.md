@@ -320,6 +320,11 @@ CUDA now evaluates non-equilibrium relaxation using the state after transport ev
 
 ### Time-dependent spatial inlet profiles
 
+The 2D CUDA default `--inflow_stages 2` samples an unsteady inlet at the
+predictor and corrector times, including an interval clipped by `--tend`.
+Use `--inflow_stages 1` to replay the previous start-only convention.
+Checkpoints with an unsteady inlet require the same convention.
+
 ```bash
 python3 tools/odw_case.py check examples/time_height.json
 ./odw2d_gpu --mode neq --dx 1e-4 --inflow_csv examples/time_height.csv \

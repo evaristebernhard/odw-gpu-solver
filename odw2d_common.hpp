@@ -59,6 +59,7 @@ inline int print_help(const char* program, bool three_d) {
                      "  --py1 Y --py2 Y       笛卡尔网格两条探针线的高度\n";
 #ifdef __CUDACC__
         std::cout << "  --nograph 1           关闭 CUDA Graph\n"
+                     "  --inflow_stages 1|2   二维非定常入口取步初和步末（默认 2），或只取步初（1）\n"
                      "  --wall_T K            无滑移底壁温度，默认绝热，需 --noslip 1\n"
                      "  --surface_csv 文件 --surface_every N   底壁载荷与导热，按 1 m 展宽统计\n";
 #endif
@@ -298,6 +299,12 @@ struct SimConfig {
         } else if (key == "--top_outflow") {
             if (value != "0" && value != "1") throw std::invalid_argument("--top_outflow expects 0 or 1");
             top_outflow = value == "1";
+#ifdef __CUDACC__
+        } else if (key == "--inflow_stages") {
+            if (value != "1" && value != "2")
+                throw std::invalid_argument("--inflow_stages expects 1 or 2");
+            inflow_stages = value == "2" ? 2 : 1;
+#endif
         } else
             return parse_shared(key, value);
         return true;
@@ -318,6 +325,9 @@ struct SimConfig {
     // 局部时间步用于加快稳态收敛，各单元推进的物理时间不同。
     // Local Time Stepping (LTS) for steady-state convergence acceleration
     bool use_lts = false;       // --lts 1 enables per-cell local time step
+#ifdef __CUDACC__
+    int inflow_stages = 2;
+#endif
     int max_steps = 0;          // --max_steps N (0 = use t_end; >0 = cap at N steps)
     // ALE Moving Mesh (rigid normal wall/grid motion, matching OpenFOAM stage3 hy2DyMFoam)
     double move_vy = 0.0;       // --move_vy <m/s> constant y-normal mesh velocity

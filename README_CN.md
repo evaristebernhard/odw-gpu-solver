@@ -302,6 +302,8 @@ GPU 双温模式按更新后的状态判断是否发生弛豫。即使入口处 
 
 ### 来流同时随高度和时间变化
 
+二维 GPU 默认用 `--inflow_stages 2`，预测时读取步初来流，校正时读取步末来流。末步截短时使用截短后的步长。静态入口只需读取一次。旧版二维非定常入口使用步初值完成两个阶段，继续此类断点时需指定 `--inflow_stages 1`。重叠网格另受前景 CFL 改动的兼容性限制。使用局部伪时间步时，入口按公共时钟采样。
+
 ```bash
 python3 tools/odw_case.py check examples/time_height.json
 ./odw2d_gpu --dx 1e-4 --mode neq --inflow_csv examples/time_height.csv \

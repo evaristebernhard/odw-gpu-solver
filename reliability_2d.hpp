@@ -118,6 +118,8 @@ inline restart::Layout layout2d(const Options2D& o, int nx, int ny, int fx, int 
         if (c.harmonic_motion()) inputs.model.fields(uint32_t(0x414c4502));
         if (t.enabled || t.noslip_wall) inputs.model.fields(uint32_t(0x56495302));
 #ifdef __CUDACC__
+        if (c.inflow.profile.unsteady() && c.inflow_stages == 2)
+            inputs.boundary.name("cuda_2d_rk_inlet");
         if (fx) {
             inputs.model.name("gpu_overset_fill_every_step");
             inputs.model.name("gpu_overset_foreground_cfl");

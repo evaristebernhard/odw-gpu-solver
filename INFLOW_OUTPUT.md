@@ -184,11 +184,13 @@ y_m,p_Pa,T_K,Mach,phi,Tv_K
 0.003,101325,1200,2,1,950
 ```
 
-The 2D solver samples at step start and shares the boundary state between RK
-stages. The GPU updates the compact face buffer from device time inside the
-graph and checks the CFL step before each ten-step replay. The 3D solver
-samples at both RK stage times, including retries. Static profiles are cached.
-Uniform runs use the original constant inlet state.
+Both CUDA solvers sample unsteady inlets at the start and end of the RK2
+step, including shortened final steps. In 2D, `--inflow_stages 2` uses the
+device clock and the current step inside CUDA Graph replay. Set
+`--inflow_stages 1` to reuse the start value in the corrector and replay
+older 2D unsteady checkpoints. Keep the same setting on continuation.
+Static profiles are cached. Local pseudo-time stepping uses the common
+clock for the inlet. Use global stepping to study time-varying boundaries.
 
 ## Snapshot formats
 

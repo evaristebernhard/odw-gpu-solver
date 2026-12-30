@@ -63,12 +63,14 @@ struct ChemPreview2D {
 
 // One compact allocation for left[ny][NVAR] followed by top[nx][NVAR].
 // 按设备时钟计算左侧及顶部入口状态。
-__global__ void update_inlet(int count, const double* y, const double* time, InflowProfile profile,
-                             InflowValues base, double Ly, bool neq, double theta, double* faces) {
+__global__ void update_inlet(int count, const double* y, const double* time, const double* offset,
+                             InflowProfile profile, InflowValues base, double Ly, bool neq,
+                             double theta, double* faces) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count) return;
     double fractions[NS];
-    const auto q = profile.sample_mixture(d_mp, y[i], *time, Ly, base, fractions);
+    const double t = *time + (offset ? *offset : 0.);
+    const auto q = profile.sample_mixture(d_mp, y[i], t, Ly, base, fractions);
     if (profile.fractions) inflow_from_mass(d_mp, q, neq, theta, fractions, faces + i * NVAR);
     else inflow_conserved(d_mp, q, neq, theta, faces + i * NVAR);
 }
@@ -893,9 +895,9 @@ int main(int argc, char** argv) try {
 
     const TransportFrame fg_frame{ov.d_fg_iblank, float(ov.cos_a), float(ov.sin_a), float(ov.y0)};
     init_field_kernel<<<cfl_blocks, 256, 0, stream>>>(n, cfg.initial_tv(), cfg.p1, d_U, d_Tv, d_pmax, d_time);
-    auto refresh_faces = [&]() {
+    auto refresh_faces = [&](const double* offset = nullptr) {
         update_inlet<<<(nx + ny + 127) / 128, 128, 0, stream>>>(
-            nx + ny, d_face_y, d_time, profile, base_inflow(cfg), cfg.Ly, cfg.is_neq, cfg.theta_deg,
+            nx + ny, d_face_y, d_time, offset, profile, base_inflow(cfg), cfg.Ly, cfg.is_neq, cfg.theta_deg,
             d_faces);
     };
     if (profile.active() && !profile.unsteady()) refresh_faces();
@@ -1154,9 +1156,10 @@ int main(int argc, char** argv) try {
     auto enqueue_one_step = [&](float wy_f) {
         tcfg.set_wall_velocity(wy_f);
         clip_step();
-        // Replay reads the actual device clock even inside a ten-step graph.
-        // 非定常入口每步刷新一次，两次 RK 计算共用同一组面值。
+        // The boundary for Heun's second evaluation uses the predictor
+        // time. Read the clipped dt directly inside the stream or graph.
         if (profile.unsteady()) refresh_faces();
+        const bool second_inlet = profile.unsteady() && cfg.inflow_stages == 2;
         auto convection = [&](auto profiled) {
             constexpr bool custom = decltype(profiled)::value;
             if (use_curv) {
@@ -1164,12 +1167,14 @@ int main(int argc, char** argv) try {
                 convective_rk2_curvilinear_tiled_kernel<1, custom><<<grd_conv, blk_conv, 0, stream>>>(
                     nx, ny, cfg.is_neq, cfg.use_lts, d_dt, d_dt_cell, curv_dev.d_area, curv_dev.d_Sxi,
                     curv_dev.d_Syi, curv_dev.d_Sxj, curv_dev.d_Syj, bc, d_mp_dev, d_U, d_U1, wy_f, cfg.top_outflow);
+                if (second_inlet) refresh_faces(d_dt);
                 convective_rk2_curvilinear_tiled_kernel<2, custom><<<grd_conv, blk_conv, 0, stream>>>(
                     nx, ny, cfg.is_neq, cfg.use_lts, d_dt, d_dt_cell, curv_dev.d_area, curv_dev.d_Sxi,
                     curv_dev.d_Syi, curv_dev.d_Sxj, curv_dev.d_Syj, bc, d_mp_dev, d_U, d_U1, wy_f, cfg.top_outflow);
             } else {
                 convective_rk2_fused_kernel<1, custom><<<grd_conv, blk_conv, 0, stream>>>(
                     nx, ny, inv_dx, cfg.is_neq, cfg.use_lts, wy_f, d_dt, d_dt_cell, d_U, d_U1, d_faces, cfg.top_outflow);
+                if (second_inlet) refresh_faces(d_dt);
                 convective_rk2_fused_kernel<2, custom><<<grd_conv, blk_conv, 0, stream>>>(
                     nx, ny, inv_dx, cfg.is_neq, cfg.use_lts, wy_f, d_dt, d_dt_cell, d_U, d_U1, d_faces, cfg.top_outflow);
             }

@@ -6,6 +6,7 @@ import re
 import tempfile
 
 from heat_gpu_checks import near
+from mesh_quality_checks import write_plot3d
 from point_rates_gpu_checks import compare
 from reactor_gpu_checks import BIN, read
 from restart_checks import BACKGROUNDS, ROOT, run
@@ -173,6 +174,44 @@ def uniform(tmp, dim, reference):
     print(exe, 'fixed mixture, initial overrides, reactor rates and checkpoint inputs OK', flush=True)
 
 
+def rk_times(tmp):
+    # Uniform N2 and supersonic inflow at t=0 give a zero predictor
+    # residual. The first column receives exactly half the H2 inflow
+    # evaluated at the end of a linear ramp during Heun correction.
+    exe, h = 'odw2d_gpu', 1.e-4
+    base = ('--mode neq --T1 300 --Ma1 2 --theta 0 --top_outflow 1 --inflow_mix Y_N2=1 '
+            '--inflow_csv ramp.csv --chem 0 --diff 0 --dt_max 1e-9 --out_fmt none --snap 0 ')
+    (tmp/'ramp.csv').write_text('t_s,p_Pa,T_K,Mach,Y_N2,Y_H2\n'
+                                '0,101325,300,2,1,0\n1e-9,101325,300,2,.995,.005\n')
+    write_plot3d(tmp/'ramp.xyz', 13, 9, [i*h for j in range(9) for i in range(13)],
+                 [j*h for j in range(9) for i in range(13)])
+    for grid in ('--dx 1e-4 ', '--grid ramp.xyz '):
+        options = grid+base+'--point_probe first:0.00005,0.00035 --point_csv point.csv --max_steps 1 '
+        for dt in (1.e-9, 4.e-10):
+            run(tmp, exe, options+f'--tend {dt}')
+            before, after = read(tmp/'point.csv')
+            assert float(before['Y_H2']) == 0. and float(after['time_s']) == dt
+            fraction = .005*dt/1.e-9
+            gas = 8314.462618*(fraction/2.01588+(1-fraction)/28.0134)
+            flux = 101325./(300*gas)*2*math.sqrt(1.4*300*gas)*fraction
+            near(float(after['rho_kg_m3'])*float(after['Y_H2']), .5*dt/h*flux, 3.e-6)
+        run(tmp, exe, options+'--inflow_stages 1 --restart_save previous')
+        assert float(read(tmp/'point.csv')[-1]['Y_H2']) == 0.
+        run(tmp, exe, options+'--restart_load previous --dry_run 1', 'checkpoint boundary')
+        run(tmp, exe, options+'--inflow_stages 3 --dry_run 1', 'expects 1 or 2')
+        replay = grid+base+'--max_steps 11 --tend 1.05e-8 --restart_save replay '
+        for stage in (1, 2):
+            opt = replay+f'--inflow_stages {stage} '
+            run(tmp, exe, opt)
+            graph = (tmp/'replay').read_bytes()
+            run(tmp, exe, opt+'--nograph 1')
+            assert (tmp/'replay').read_bytes() == graph
+            run(tmp, exe, opt+'--max_steps 4 --restart_save part')
+            run(tmp, exe, opt+'--restart_load part')
+            assert (tmp/'replay').read_bytes() == graph
+    print(exe, 'RK inlet flux at clipped predictor time, legacy mode, graph and restart OK', flush=True)
+
+
 def advance(tmp, dim):
     exe = f'odw{dim}d_gpu'
     z = ',0.0001' if dim == 3 else ''
@@ -206,6 +245,8 @@ if __name__ == '__main__':
         folder = Path(work)
         if not moving:
             row = single(folder)
+        else:
+            rk_times(folder)
         for dimension in (2, 3):
             if moving:
                 advance(folder, dimension)
