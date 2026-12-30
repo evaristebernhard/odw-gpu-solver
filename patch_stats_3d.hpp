@@ -62,11 +62,19 @@ inline void patch_summary(const Mesh3D& m, const PatchLayout& layout, const SimC
         t.mach += mach * area;
     }
     std::cout << "Patch summary (area m^2, mdot kg/s outward, p_avg and pt_avg Pa)\n";
+    double incoming = 0, outgoing = 0;
     for (size_t id = 0; id < totals.size(); ++id) {
         const auto& t = totals[id];
+        incoming += std::max(0., -t.mass);
+        outgoing += std::max(0., t.mass);
         std::cout << "patch=" << m.patch_names[id] << " area=" << t.area << " mdot=" << t.mass
                   << " p_avg=" << t.p / t.area << " pt_avg=" << t.pt / t.area
                   << " Ma_avg=" << t.mach / t.area << '\n';
+    }
+    if (s.run.conservation) {
+        double scale = incoming ? incoming : outgoing;
+        std::cout << "boundary_mass_imbalance_pct=" << (scale ? 100 * (outgoing - incoming) / scale : 0.)
+                  << '\n';
     }
 }
 } // namespace odw3d

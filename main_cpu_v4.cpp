@@ -8,6 +8,7 @@
 #include "k_omega_sst_gpu.cuh"
 #include "snapshot_2d.hpp"
 #include "options_2d.hpp"
+#include "reliability_2d.hpp"
 
 #include <algorithm>
 #include <array>
@@ -833,8 +834,8 @@ static void report(const MechParams& mp, bool neq, const Plane& U, const Plane& 
     const size_t n=Tv.size();
     constexpr int report_species = ODW_USE_REDUCED_H2_SOLVER ? 5 : 0;
     double maxT=0,maxDiff=0,maxY=0;
-    size_t bad=0;
-    #pragma omp parallel for reduction(max:maxT,maxDiff,maxY) reduction(+:bad)
+    size_t bad = 0, first_bad = n;
+#pragma omp parallel for reduction(max : maxT, maxDiff, maxY) reduction(+ : bad) reduction(min : first_bad)
     for (size_t p=0; p<n; ++p) {
         double state[NVAR],rho,Y[NS],u,v,P,T=1000,tv=Tv[p],a;
         bool ok=std::isfinite(tv);
@@ -846,8 +847,11 @@ static void report(const MechParams& mp, bool neq, const Plane& U, const Plane& 
         if (!tau_m.empty()) ok &= std::isfinite(tau_m[p]);
         conserved_to_primitive(mp,state,neq,rho,Y,u,v,P,T,tv,a);
         pmax[p]=std::max(pmax[p],P);
-        if (!ok || !std::isfinite(T) || !std::isfinite(tv) || !std::isfinite(P)
-            || !std::isfinite(pmax[p]) || !std::isfinite(a)) ++bad;
+        if (!ok || !std::isfinite(T) || !std::isfinite(tv) || !std::isfinite(P) || !std::isfinite(pmax[p]) ||
+            !std::isfinite(a) || P <= 0) {
+            ++bad;
+            first_bad = std::min(first_bad, p);
+        }
         maxT=std::max(maxT,T);
         maxDiff=std::max(maxDiff,T-tv);
         maxY=std::max(maxY,Y[report_species]);
@@ -860,7 +864,8 @@ static void report(const MechParams& mp, bool neq, const Plane& U, const Plane& 
               << "=" << std::setprecision(6) << maxY
               << " y_wall=" << wall*1e6 << "um nonfinite_cells=" << bad
               << " (" << ms/step << " ms/step)\n";
-    if (bad || !std::isfinite(t) || !std::isfinite(wall)) throw std::runtime_error("Non-finite solution");
+    if (bad || !std::isfinite(t) || !std::isfinite(wall))
+        throw reliability::divergence(bad ? first_bad : 0, step, t);
 }
 
 // Cartesian overset background and a rotated, subcycled foreground. Both
@@ -976,6 +981,7 @@ struct Overset {
             for (auto& w:st.w) w/=sum;
             donors.push_back(st);
         }
+        if (cfg.run.dry) return;
         if (!background.k_arr.empty()) {
             sst.kin=background.kin;
             sst.win=background.win;
@@ -1081,11 +1087,6 @@ int main(int argc, char** argv) try {
     double initial[NVAR];
     compute_inflow_conserved(mp,cfg,initial);
     State inflow;
-    Plane U(n*NVAR),U1(n*NVAR),Tv(n,cfg.T1),pmax(n,cfg.p1),local(cfg.use_lts ? n:0);
-    for (int k=0; k<NVAR; ++k) {
-        inflow[k]=float(initial[k]);
-        std::fill_n(U.data()+k*n,n,initial[k]);
-    }
     const auto profile = cfg.inflow.view();
     const auto face_y = profile.active() ? inlet_face_y(mesh.nx, mesh.ny, cfg.dx, mesh.grid) : Plane{};
     std::vector<State> faces(face_y.size());
@@ -1095,8 +1096,37 @@ int main(int argc, char** argv) try {
         std::cerr << "Disabling overset on a Plot3D background.\n";
         cfg.use_overset=false;
     }
-    if (mode==2) sst.init(n);
+    if (mode == 2 && !cfg.run.dry) sst.init(n);
     if (cfg.use_overset) ov.init(mesh,cfg,initial,sst,tcfg,pasr);
+    const size_t nf = size_t(ov.grid.nx) * ov.grid.ny;
+    auto grid_bytes = [](const CurvilinearGridHost& g) {
+        return (2 * g.x_node.size() + 5 * g.area.size() + 3 * (g.Sxi.size() + g.Sxj.size())) * sizeof(double);
+    };
+    // Persistent grid/solver arrays, including the full chemistry work list.
+    size_t bytes = vt.bytes() + cfg.inflow.table.size() * sizeof(InflowPoint) + grid_bytes(mesh.grid) +
+                   grid_bytes(ov.grid) + (mesh.fi.size() + mesh.fj.size()) * sizeof(Face) +
+                   (ov.holes.size() + ov.donors.size() + ov.receivers.size()) * sizeof(Overset::Stencil) +
+                   (ov.bg_mask.size() + ov.fg_mask.size()) * sizeof(int) +
+                   faces.size() * (sizeof(State) + sizeof(double)) +
+                   (n + nf) * ((2 * NVAR + 2) * sizeof(double) + (cfg.chem ? sizeof(size_t) : 0));
+    if (mode == 2)
+        bytes += (n + nf) * (4 * sizeof(float) + sizeof(SSTLocal)) + nf * (sizeof(Cell) + sizeof(double));
+    if (tcfg.enabled || tcfg.noslip_wall) bytes += n * sizeof(Cell);
+    if (pasr.enabled) bytes += (n + (mode == 2 ? nf : 0)) * sizeof(float);
+    if (cfg.use_lts) bytes += n * sizeof(double);
+    restart::Checkpoint cp(layout2d(options, mesh.nx, mesh.ny, ov.grid.nx, ov.grid.ny, mesh.grid));
+    if (!cfg.run.load.empty() || !cfg.run.save.empty()) bytes += 2 * cp.layout.count() * sizeof(double);
+    reliability::Performance perf("odw2d_cpu", n + nf, bytes);
+    cp.initialize(cfg.run, cfg.t_end);
+    if (cfg.run.dry) {
+        perf.preflight();
+        return 0;
+    }
+    Plane U(n * NVAR), U1(n * NVAR), Tv(n, cfg.T1), pmax(n, cfg.p1), local(cfg.use_lts ? n : 0);
+    for (int k = 0; k < NVAR; ++k) {
+        inflow[k] = float(initial[k]);
+        std::fill_n(U.data() + k * n, n, initial[k]);
+    }
     std::vector<Cell> cells(tcfg.enabled || tcfg.noslip_wall ? n:0);
     std::vector<float> tau_m(pasr.enabled ? n:0);
     Sources sources;
@@ -1120,10 +1150,48 @@ int main(int argc, char** argv) try {
     double t=0,y_wall=0,cfl_dt=0;
     double next_snap=cfg.snap_interval>0 ? cfg.snap_interval:std::numeric_limits<double>::infinity();
     int step=0,snap=0;
+    auto transfer = [&](restart::Frame& f, bool load) {
+        size_t pos = 0;
+        if (!load) {
+            f.data.clear();
+            f.data.reserve(cp.layout.count());
+            f.time = t;
+            f.wall = y_wall;
+            f.step = step;
+        } else {
+            t = f.time;
+            y_wall = f.wall;
+            step = f.step;
+        }
+        fields2d(f, load, pos, n, U.data(), Tv.data(), pmax.data(), sst.k_arr.data(), sst.w_arr.data());
+        if (nf)
+            fields2d(f, load, pos, nf, ov.U.data(), ov.Tv.data(), ov.pmax.data(), ov.sst.k_arr.data(),
+                     ov.sst.w_arr.data());
+    };
+    auto validate = [&](const Plane& u, const Plane& tv, const SST& model) {
+        size_t bad = tv.size();
+#pragma omp parallel for reduction(min : bad)
+        for (size_t i = 0; i < tv.size(); ++i)
+            if (!healthy2d(mp, cfg.is_neq, tv.size(), i, u.data(), tv.data(), model.k_arr.data(),
+                           model.w_arr.data()))
+                bad = std::min(bad, i);
+        if (bad < tv.size()) throw reliability::divergence(bad, step, t);
+    };
+    if (!cfg.run.load.empty()) {
+        transfer(cp.current, true);
+    }
+    validate(U, Tv, sst);
+    if (cfg.run.conservation) totals2d("initial", U.data(), n, cfg.dx, mesh.grid);
+    if (!cfg.run.load.empty() && cp.resume(cfg.t_end, cfg.max_steps)) transfer(cp.previous, true);
+    if (cfg.snap_interval > 0) next_snap = (std::floor(t / cfg.snap_interval) + 1) * cfg.snap_interval;
+    const int first = step;
     const auto start=std::chrono::steady_clock::now();
     auto running=[&] { return t<cfg.t_end && (!cfg.max_steps || step<cfg.max_steps); };
     // 每步先确定网格速度和步长，再推进输运、网格交换和化学源项。
+    // A local step can hit tend before the global minimum does.
+    bool clipped = false;
     while (running()) {
+        if (!cfg.run.save.empty() && !clipped && step % 10 == 0) transfer(cp.previous, false);
         const double wy=eval_mesh_vy(cfg,t);
         // Use the GPU's ten-step CFL cadence except when mesh speed varies.
         if (step%10==0 || cfg.move_amp!=0)
@@ -1131,12 +1199,15 @@ int main(int argc, char** argv) try {
         const double remaining=cfg.t_end-t;
         const double global=std::min(cfl_dt,remaining);
         if (cfg.use_lts)
-            for (auto& h:local) h=std::min(h,remaining);
+            for (auto& h : local) {
+                clipped |= h > remaining;
+                h = std::min(h, remaining);
+            }
         if (!(global>0 && std::isfinite(global) && t+global>t))
             throw std::runtime_error("Invalid CFL time step");
         const TimeStep dt{global,cfg.use_lts ? local.data():nullptr};
         // 定常剖面只在首步采样，非定常剖面每步更新一次。
-        if (profile.active() && (!step || profile.unsteady())) {
+        if (profile.active() && (step == first || profile.unsteady())) {
             for (size_t f = 0; f < faces.size(); ++f) {
                 double u[NVAR];
                 auto q = profile.sample(face_y[f], t, cfg.Ly, base_inflow(cfg));
@@ -1171,6 +1242,8 @@ int main(int argc, char** argv) try {
         t=global>=remaining ? cfg.t_end:t+global;
         y_wall+=wy*global;
         ++step;
+        validate(U, Tv, sst);
+        if (nf) validate(ov.U, ov.Tv, ov.sst);
         const bool done=!running(), output=done || t>=next_snap;
         // 只在写快照前补齐背景洞区，避免输出被遮盖的旧状态。
         if (output && cfg.use_overset) ov.exchange(ov.holes,ov.U,ov.Tv,U,Tv,ov.sst,sst);
@@ -1207,6 +1280,13 @@ int main(int argc, char** argv) try {
             if (cfg.tecplot) std::cout << "  -> Wrote " << prefix + suffix << ".dat\n";
             if (cfg.snap_interval>0) next_snap=(std::floor(t/cfg.snap_interval)+1)*cfg.snap_interval;
         }
+    }
+    const double seconds = std::chrono::duration<double>(reliability::Clock::now() - start).count();
+    perf.write(cfg.run.perf, step - first, t, seconds, double(step - first) * (n + nf * ov.substeps));
+    if (cfg.run.conservation) totals2d("final", U.data(), n, cfg.dx, mesh.grid);
+    if (!cfg.run.save.empty()) {
+        transfer(cp.current, false);
+        cp.save(cfg.run.save);
     }
     return 0;
 } catch (const std::exception& e) {

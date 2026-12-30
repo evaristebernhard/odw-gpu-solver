@@ -14,6 +14,8 @@
 #include "tecplot_mesh_3d.hpp"
 #include "gmsh_reader_3d.hpp"
 #include "patch_stats_3d.hpp"
+#include "probes_3d.hpp"
+#include "restart_io.hpp"
 #include <chrono>
 #include <memory>
 #include <limits>
@@ -29,6 +31,8 @@ struct Options {
     string kind = "hex", msh, foam;
     bool noslip = false, patch_stats = false;
     string mesh_file;
+    bool forces = false;
+    vector<PlaneProbe> probes;
     PatchOptions patches;
     PaSRConfig pasr;
     Overset3DConfig ov;
@@ -68,7 +72,12 @@ inline Options parse(int argc, char** argv) {
         };
         // 先解析共享参数，再选择内置网格或外部网格路径。
         if (s.parse_shared(key, value)) continue;
-        if (key == "--mesh_type")
+        if (key == "--wall_forces") {
+            if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
+            o.forces = value == "1";
+        } else if (key == "--plane_probe")
+            o.probes.emplace_back(value);
+        else if (key == "--mesh_type")
             o.kind = value;
         else if (key == "--mesh_file")
             o.mesh_file = value;
@@ -179,9 +188,12 @@ inline void checked(cudaError_t code) {
 struct Storage {
     vector<std::shared_ptr<void>> arrays;
     size_t bytes = 0;
+    bool plan = false;
+    template <class T> T* filled(int n, T value) { return plan ? allocate<T>(n) : copy(vector<T>(n, value)); }
     template <class T> T* allocate(size_t n, const T* src = nullptr) {
         T* p;
         bytes += n * sizeof(T);
+        if (plan) return nullptr;
 #ifdef __CUDACC__
         checked(cudaMalloc(&p, n * sizeof(T)));
         arrays.emplace_back(p, [](void* x) { cudaFree(x); });
@@ -239,7 +251,7 @@ struct Step {
     double *tv, *peak, *local_dt, *remaining;
     float* taum;
     int *stiff, *count, *bad;
-    bool neq, sst, second, corrector;
+    bool neq, sst, second, corrector, inlets_ready;
     float cmix, kmin;
     Vec mesh;
     double dt;
@@ -536,6 +548,10 @@ inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, 
     for (int i = 0; i < n; ++i) {
         double a;
         auto q = decode(mp, state[i], turbulence ? kw[i] : Pair{}, s.is_neq, tv[i], a);
+        if (!valid(state[i], mp, s.is_neq) || !std::isfinite(tv[i]) || !std::isfinite(peak[i]) ||
+            !std::isfinite(q.q[P]) || !(q.q[P] > 0) ||
+            (turbulence && (!std::isfinite(kw[i].k) || !std::isfinite(kw[i].w) || !std::isfinite(tr[i].mut))))
+            throw reliability::divergence(i, step, time);
         auto& r = data.rows[i];
         r = output::fields(q.q[Temp], tv[i], q.q[P], peak[i], q.q + Y0, q.q[Rho], q.q[U], q.q[V], q.q[W],
                            a);
@@ -580,7 +596,13 @@ inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, 
 inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimConfig& s,
                             const State& inlet, Pair kw, double tv) {
     int n = m.ncells, nf = m.nfaces;
-    {
+    if (mem.plan) {
+        mem.allocate<Cell>(n);
+        mem.allocate<Face>(nf);
+        mem.copy(m.cell_face_off);
+        mem.copy(m.cell_face_idx);
+        mem.copy(m.cell_face_sign);
+    } else {
         vector<Cell> cells(n);
         vector<Face> faces(nf);
         for (int i = 0; i < n; ++i)
@@ -593,11 +615,11 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
         d.g = {mem.copy(cells), mem.copy(faces), mem.copy(m.cell_face_off), mem.copy(m.cell_face_idx),
                mem.copy(m.cell_face_sign)};
     }
-    d.base = {mem.copy(vector<State>(n, inlet)), mem.copy(vector<Pair>(n, kw))};
+    d.base = {mem.filled(n, inlet), mem.filled(n, kw)};
     d.stage = {mem.allocate<State>(n), mem.allocate<Pair>(n)};
     d.next = {mem.allocate<State>(n), mem.allocate<Pair>(n)};
-    d.tv = mem.copy(vector<double>(n, tv));
-    d.peak = mem.copy(vector<double>(n, s.p1));
+    d.tv = mem.filled(n, tv);
+    d.peak = mem.filled(n, s.p1);
     d.q = mem.allocate<Primitive>(n);
     d.grad = mem.allocate<Grad>(n);
     d.tr = mem.allocate<Transport>(n);
@@ -617,15 +639,16 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
 // One accepted transport + chemistry step on either mesh, capped at stop.
 // Re-evaluate CFL on each foreground substep, including after a retry.
 // 将本步限制在 stop 以内，返回实际推进到的时刻。
-inline double advance_grid(Storage& mem, Step& d, const Mesh3D& m, const Options& o,
-                           double time, double stop, int& retries) {
+inline double advance_grid(Storage& mem, Step& d, const Mesh3D& m, const Options& o, double time, double stop,
+                           int& retries, int step) {
     int n = m.ncells, nf = m.nfaces;
     const auto& s = o.sim;
     // 定常入口仅在初始时刻计算，非定常入口在预测和校正阶段分别采样。
     auto refresh = [&](double t) {
         if (!d.faces.count) return;
         const auto profile = s.inflow.view();
-        if (t > 0 && !profile.unsteady()) return;
+        if (d.inlets_ready && !profile.unsteady()) return;
+        d.inlets_ready = true;
         for (int i = 0; i < d.faces.count; ++i) {
             auto q = profile.sample(d.faces.y[i], t, s.Ly, base_inflow(s));
             d.faces.values[i] = face_inflow(*d.mp, q, d.neq, s.theta_deg);
@@ -661,8 +684,7 @@ inline double advance_grid(Storage& mem, Step& d, const Mesh3D& m, const Options
         }
         if (!bad)
             break;
-        if (attempt >= 8)
-            throw std::runtime_error("invalid RK state in cell " + std::to_string(bad - 1));
+        if (attempt >= 8) throw reliability::divergence(bad - 1, step + 1, time, "invalid RK state");
         ++retries;
         d.second = false;
         d.dt *= 0.5;
@@ -673,8 +695,7 @@ inline double advance_grid(Storage& mem, Step& d, const Mesh3D& m, const Options
         launch<Task::Tier1>(d, n);
         launch<Task::Tier2>(d, n);
         int bad = mem.read(d.bad);
-        if (bad)
-            throw std::runtime_error("invalid chemistry in cell " + std::to_string(bad - 1));
+        if (bad) throw reliability::divergence(bad - 1, step + 1, time, "invalid chemistry");
     }
     std::swap(d.base, d.next);
     return d.dt >= stop - time ? stop : time + d.dt;
@@ -689,6 +710,9 @@ inline void overset3d_interp_fg_to_bg(const Step& fg, const Step& bg, const Dono
 
 #endif
 
+} // namespace odw3d
+#include "reliability_3d.hpp"
+namespace odw3d {
 // 生成或读取背景网格，需要 SST 重叠网格时保留物理壁面供前景查询。
 inline int solve(const Options& o) {
     const auto& s = o.sim;
@@ -711,12 +735,13 @@ inline int solve(const Options& o) {
               << " volume=" << std::accumulate(m.V.begin(), m.V.end(), 0.) << std::endl;
     PatchLayout layout(m, o.patches, s.inflow.profile.active());
     Storage mem;
+    mem.plan = s.run.dry;
     Step d{};
     MechParams mp = s.mechanism();
     WuVtTableHost vt;
     if (s.chem) vt.build(mp);
 #ifdef __CUDACC__
-    gpu::set_constants(mp, vt.meta, s.is_neq);
+    if (!mem.plan) gpu::set_constants(mp, vt.meta, s.is_neq);
 #else
     d.mp = mem.allocate(1, &mp);
     d.vt = mem.allocate(1, &vt.meta);
@@ -741,6 +766,7 @@ inline int solve(const Options& o) {
             kw.k = rho * inlet_k(u * u + v * v);
         }
     double tv = s.T1, a;
+    if (!valid(inlet, mp, d.neq)) throw reliability::divergence(0, 0, 0.);
     d.inlet = decode(mp, inlet, kw, d.neq, tv, a);
     // Copy only common settings and read-only chemistry tables before allocating grids.
     Step fg = d;
@@ -783,17 +809,44 @@ inline int solve(const Options& o) {
         if (!nbg)
             std::cerr << "overset warning: no background centroids in foreground interior\n";
     }
+    double time = 0, ms = 0;
+    int step = 0, retries = 0, snap = 0;
+    restart::Checkpoint cp(layout3d(o, m, ov));
+    cp.initialize(s.run, s.t_end);
+    auto transfer = [&](restart::Frame& f, bool load, bool history = false) {
+        transfer3d(f, cp.layout.count(), load, history, d, fg, m, ov, time, step);
+    };
+    if (!mem.plan) {
+        if (!s.run.load.empty()) {
+            transfer(cp.current, true);
+        }
+        if (!s.run.load.empty() || s.run.conservation) diagnostics3d(o, m, mp, mem, d, step, time, false);
+        if (!s.run.load.empty() && cp.resume(s.t_end, s.max_steps)) transfer(cp.previous, true);
+    }
+    const int first = step;
+    size_t cells = size_t(m.ncells) + ov.fg.ncells;
 #ifdef __CUDACC__
-    gpu::Runner runner(mem, o, d, fg, to_fg, to_bg, nfg, nbg);
+    gpu::Runner runner(mem, o, d, fg, to_fg, to_bg, nfg, nbg, time, step);
+    reliability::Performance perf("odw3d_gpu", cells, mem.bytes);
     std::cout << "CUDA solver buffers (bytes)=" << mem.bytes << std::endl;
 #else
+    size_t bytes = mem.bytes + host_bytes3d(m, ov, layout, s, vt);
+    if (!s.run.load.empty() || !s.run.save.empty()) bytes += 2 * cp.layout.count() * sizeof(double);
+    reliability::Performance perf("odw3d_cpu", cells, bytes);
     std::cout << "OpenMP threads=" << omp_get_max_threads() << std::endl;
 #endif
+    if (mem.plan) {
+        perf.preflight();
+        return 0;
+    }
     using Clock = std::chrono::steady_clock;
-    double time = 0, ms = 0;
     double next_snap = s.snap_interval > 0 ? s.snap_interval : s.t_end;
-    int step = 0, retries = 0;
-    int snap = 0;
+    if (s.snap_interval > 0)
+        while (next_snap <= time) {
+            next_snap += s.snap_interval;
+            ++snap;
+        }
+    const auto wall_start = Clock::now();
     long long ov_substeps = 0;
     // 终止时间和步数上限先到即停，单步不越过下一快照时刻。
     while (time < s.t_end && (!s.max_steps || step < s.max_steps)) {
@@ -806,12 +859,13 @@ inline int solve(const Options& o) {
         retries = progress.retries;
         ov_substeps = progress.substeps;
 #else
-        double end = advance_grid(mem, d, m, o, time, stop, retries);
+        if (!s.run.save.empty()) transfer(cp.previous, false);
+        double end = advance_grid(mem, d, m, o, time, stop, retries, step);
         if (o.ov.enabled) {
             overset3d_interp_bg_to_fg(d, fg, to_fg, nfg);
             // 前景从本步起点分步追到背景终点，然后把接收区状态传回背景。
             for (double t = time; t < end; ++ov_substeps)
-                t = advance_grid(mem, fg, ov.fg, o, t, end, retries);
+                t = advance_grid(mem, fg, ov.fg, o, t, end, retries, step);
             overset3d_interp_fg_to_bg(fg, d, to_bg, nbg);
         }
         time = end;
@@ -833,8 +887,31 @@ inline int solve(const Options& o) {
             next_snap += s.snap_interval;
         }
     }
+    if (step == first && (m.named || o.patch_stats || !o.patches.specs.empty())) {
+        vector<State> state(m.ncells);
+        vector<double> hints(m.ncells);
+        mem.download(state.data(), d.base.u, m.ncells);
+        mem.download(hints.data(), d.tv, m.ncells);
+        patch_summary(m, layout, s, mp, d.inlet, time, state, hints);
+    }
+    const double wall_s = std::chrono::duration<double>(Clock::now() - wall_start).count();
+    if (s.run.conservation || o.forces || !o.probes.empty())
+        diagnostics3d(o, m, mp, mem, d, step, time, true);
+    if (!s.run.save.empty()) {
+        transfer(cp.current, false);
+#ifdef __CUDACC__
+        if (step > first) {
+            cp.previous.time = runner.last.previous;
+            cp.previous.step = step - 1;
+            transfer(cp.previous, false, true);
+        }
+#endif
+        cp.save(s.run.save);
+    }
+    perf.write(s.run.perf, step - first, time, wall_s,
+               double(step - first) * m.ncells + double(ov_substeps) * ov.fg.ncells);
     std::cout << std::setprecision(10) << "steps=" << step << " retries=" << retries
-              << " ms/step=" << ms / step;
+              << " ms/step=" << (step > first ? ms / (step - first) : 0.);
     if (o.ov.enabled)
         std::cout << " ov_substeps=" << ov_substeps;
 #ifdef __CUDACC__

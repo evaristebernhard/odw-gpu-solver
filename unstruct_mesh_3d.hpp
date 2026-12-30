@@ -51,6 +51,7 @@ struct Mesh3D {
     vector<Vec> points;
     vector<double> V, xc, yc, zc, y_wall, h_min;
     vector<int> cell_face_off, cell_face_idx, cell_face_sign;
+    vector<int> face_off{0}, face_nodes;
     vector<int> vtk_cell_types, vtk_conn, vtk_off{0};
     vector<int> owner, neighbour, bc_type, patch;
     vector<string> patch_names;
@@ -263,6 +264,8 @@ struct Builder {
         Walls walls;
         for (int f = 0; f < nf; ++f) {
             const auto& v = faces[f];
+            m.face_nodes.insert(m.face_nodes.end(), v.begin(), v.end());
+            m.face_off.push_back(size32(m.face_nodes.size()));
             int l = m.owner[f], r = m.neighbour[f];
             require(l >= 0 && l < n && r >= -1 && r < n && l != r && v.size() >= 3, "invalid face");
             ++m.cell_face_off[l + 1];

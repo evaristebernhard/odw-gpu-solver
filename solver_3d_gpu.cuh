@@ -47,6 +47,8 @@ struct Step {
     const double* table;
     Primitive inlet;
     Flow base, stage, next;
+    Flow history;
+    double *old_tv, *old_peak;
     double *tv, *peak, *remaining, *min_dt;
     float *q, *taum;
     float4 *grad, *flux;
@@ -67,38 +69,54 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
                             const State& inlet, Pair kw, double tv) {
     int n = d.n = m.ncells, nf = d.nf = m.nfaces;
     d.stride = (n + 31) & ~31;
-    vector<float4> normal(nf), left(nf), right(nf);
-    vector<float2> lengths(n);
-    for (int i = 0; i < n; ++i)
-        lengths[i] = {float(m.y_wall[i]), float(m.h_min[i])};
-    // 先以双精度求面心与形心的偏移，刚体平移时这些偏移可复用。
-    // Rigid ALE translation leaves all offsets invariant. Subtract in FP64 before
-    // narrowing, especially for imported meshes far from the coordinate origin.
-    for (int i = 0; i < nf; ++i) {
-        Vec a = Vec{m.Sfx[i], m.Sfy[i], m.Sfz[i]} * (1. / m.Sf[i]);
-        normal[i] = {float(a.x), float(a.y), float(a.z), float(m.Sf[i])};
-        auto offset = [&](int c) -> Vec {
-            return {m.xf[i] - m.xc[c], m.yf[i] - m.yc[c], m.zf[i] - m.zc[c]};
-        };
-        int l = m.owner[i], r = m.neighbour[i];
-        Vec x = offset(l), y = r >= 0 ? offset(r) : Vec{};
-        double dl = fabs(dot(x, a)), dr = fabs(dot(y, a)), den = fmax(dl + dr, 1.e-30);
-        double wl = r >= 0 ? dl / den : ((m.bc_type[i] == Inflow || m.bc_type[i] == PressureOutlet) ? 1. : 0.5);
-        double wr = r >= 0 ? dr / den : 0.;
-        left[i] = {float(x.x), float(x.y), float(x.z), float(wl * m.Sf[i] / m.V[l])};
-        right[i] = {float(y.x), float(y.y), float(y.z), r >= 0 ? float(-wr * m.Sf[i] / m.V[r]) : 0.f};
+    if (mem.plan) {
+        mem.allocate<float4>(size_t(3) * nf);
+        mem.allocate<float2>(n);
+    } else {
+        vector<float4> normal(nf), left(nf), right(nf);
+        vector<float2> lengths(n);
+        for (int i = 0; i < n; ++i)
+            lengths[i] = {float(m.y_wall[i]), float(m.h_min[i])};
+        // 先以双精度求面心与形心的偏移，刚体平移时这些偏移可复用。
+        // Rigid ALE translation leaves all offsets invariant. Subtract in FP64 before
+        // narrowing, especially for imported meshes far from the coordinate origin.
+        for (int i = 0; i < nf; ++i) {
+            Vec a = Vec{m.Sfx[i], m.Sfy[i], m.Sfz[i]} * (1. / m.Sf[i]);
+            normal[i] = {float(a.x), float(a.y), float(a.z), float(m.Sf[i])};
+            auto offset = [&](int c) -> Vec {
+                return {m.xf[i] - m.xc[c], m.yf[i] - m.yc[c], m.zf[i] - m.zc[c]};
+            };
+            int l = m.owner[i], r = m.neighbour[i];
+            Vec x = offset(l), y = r >= 0 ? offset(r) : Vec{};
+            double dl = fabs(dot(x, a)), dr = fabs(dot(y, a)), den = fmax(dl + dr, 1.e-30);
+            double wl =
+                r >= 0 ? dl / den : ((m.bc_type[i] == Inflow || m.bc_type[i] == PressureOutlet) ? 1. : 0.5);
+            double wr = r >= 0 ? dr / den : 0.;
+            left[i] = {float(x.x), float(x.y), float(x.z), float(wl * m.Sf[i] / m.V[l])};
+            right[i] = {float(y.x), float(y.y), float(y.z), r >= 0 ? float(-wr * m.Sf[i] / m.V[r]) : 0.f};
+        }
+        d.g.normal = mem.copy(normal);
+        d.g.left = mem.copy(left);
+        d.g.right = mem.copy(right);
+        d.g.lengths = mem.copy(lengths);
     }
-    d.g = {mem.copy(m.owner),         mem.copy(m.neighbour),
-           mem.copy(m.bc_type),       mem.copy(m.cell_face_off),
-           mem.copy(m.cell_face_idx), mem.copy(m.cell_face_sign),
-           mem.copy(normal),          mem.copy(left),
-           mem.copy(right),           mem.copy(m.V),
-           mem.copy(lengths)};
-    d.base = {mem.copy(vector<State>(n, inlet)), mem.copy(vector<Pair>(n, kw))};
+    d.g.owner = mem.copy(m.owner);
+    d.g.neighbour = mem.copy(m.neighbour);
+    d.g.bc = mem.copy(m.bc_type);
+    d.g.off = mem.copy(m.cell_face_off);
+    d.g.idx = mem.copy(m.cell_face_idx);
+    d.g.sign = mem.copy(m.cell_face_sign);
+    d.g.volume = mem.copy(m.V);
+    if (!s.run.save.empty()) {
+        d.history = {mem.allocate<State>(n), d.sst ? mem.allocate<Pair>(n) : nullptr};
+        d.old_tv = mem.allocate<double>(n);
+        d.old_peak = mem.allocate<double>(n);
+    }
+    d.base = {mem.filled(n, inlet), mem.filled(n, kw)};
     d.stage = {mem.allocate<State>(n), mem.allocate<Pair>(n)};
     d.next = {mem.allocate<State>(n), mem.allocate<Pair>(n)};
-    d.tv = mem.copy(vector<double>(n, tv));
-    d.peak = mem.copy(vector<double>(n, s.p1));
+    d.tv = mem.filled(n, tv);
+    d.peak = mem.filled(n, s.p1);
     d.q = mem.allocate<float>(size_t(d.stride) * gpu::Fields);
     d.grad = mem.allocate<float4>(size_t(d.stride) * NQ);
     d.tr = mem.allocate<gpu::Coeff>(n);
@@ -115,7 +133,7 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
 namespace gpu {
 // 主机只需读取进度、重试次数和错误标记即可判断是否继续回放。
 struct Progress {
-    double time, stop;
+    double time, stop, previous;
     int steps, retries, error;
     long long substeps;
     bool done;
@@ -139,6 +157,22 @@ struct Control {
 #include "flux_3d_gpu.cuh"
 
 namespace odw3d::gpu {
+// Preserve the beginning of the last background step across graph batches,
+// including foreground fields before the first overset exchange.
+__global__ void remember(Control* c) {
+    if (c->p.done || c->fg || c->attempt) return;
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (!i) c->p.previous = c->p.time;
+    for (int j = 0; j <= int(c->overset); ++j) {
+        const Step& d = c->grid[j];
+        if (i >= d.n) continue;
+        d.history.u[i] = d.base.u[i];
+        if (d.sst) d.history.kw[i] = d.base.kw[i];
+        d.old_tv[i] = d.tv[i];
+        d.old_peak[i] = d.peak[i];
+    }
+}
+
 // 非定常来流分别按步初和预测步末时刻更新物理入口面。
 __global__ void update_inlets(Control* c, bool stage, InflowProfile profile, InflowValues base,
                               double Ly, double theta) {
@@ -381,7 +415,7 @@ struct Runner {
     cudaGraphExec_t exec{};
 
     Runner(Storage& mem, const Options& o, Step& a, Step& b, const Donors3D<4>* to_fg,
-           const Donors3D<8>* to_bg, int nfg, int nbg)
+           const Donors3D<8>* to_bg, int nfg, int nbg, double time, int step)
         : bg(a), fg(b) {
         const auto& s = o.sim;
         Control init{};
@@ -392,16 +426,21 @@ struct Runner {
         init.vy = s.move_vy;
         init.amplitude = s.move_amp;
         init.frequency = 6.28318530717958647692 * s.move_freq;
-        init.speed[0] = float(eval_mesh_vy(s, 0.));
+        init.p.time = time;
+        init.p.steps = step;
+        last = init.p;
+        init.speed[0] = float(eval_mesh_vy(s, time));
         init.second = o.order == 2;
         init.overset = o.ov.enabled;
         batch = o.sync_batch ? o.sync_batch : (s.move_amp || s.move_vy ? 20 : 64);
         device = mem.allocate(1, &init);
         int cells = (std::max(a.n, b.n) + block - 1) / block;
         int faces = (std::max(a.nf, b.nf) + block - 1) / block;
-        checked(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+
         auto profile = s.inflow.view();
         if (profile.count) profile.points = mem.copy(s.inflow.table);
+        if (mem.plan) return;
+        checked(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
         auto refresh = [&](bool stage) {
             update_inlets<<<(a.faces.count + 127) / 128, 128, 0, stream>>>(
                 device, stage, profile, base_inflow(s), s.Ly, s.theta_deg);
@@ -411,6 +450,7 @@ struct Runner {
             checked(cudaStreamSynchronize(stream));
         }
         checked(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+        if (a.history.u) remember<<<cells, block, 0, stream>>>(device);
         // 预测和校正都要重新取面状态和通量，步长只在预测阶段确定。
         for (int stage = 0; stage < 2; ++stage) {
             if (a.neq)
@@ -455,6 +495,7 @@ struct Runner {
     Runner(const Runner&) = delete;
     Runner& operator=(const Runner&) = delete;
     ~Runner() {
+        if (!stream) return;
         cudaGraphExecDestroy(exec);
         cudaStreamDestroy(stream);
     }
@@ -473,8 +514,8 @@ struct Runner {
         if (p.error == INT_MIN)
             throw std::runtime_error("time step underflow");
         if (p.error)
-            throw std::runtime_error(string(p.error > 0 ? "invalid RK state" : "invalid chemistry") +
-                                     " in cell " + std::to_string(std::abs(p.error) - 1));
+            throw reliability::divergence(std::abs(p.error) - 1, p.steps + 1, p.time,
+                                          p.error > 0 ? "invalid RK state" : "invalid chemistry");
         // 按成功步数的奇偶性同步主机端指针，使快照读取最新时间层。
         // Mirror the device buffer swaps for snapshot downloads only.
         if ((p.steps - last.steps) & 1)

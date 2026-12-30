@@ -1,0 +1,125 @@
+#pragma once
+#include "restart_io.hpp"
+#include "curvilinear_grid.cuh"
+#include "options_2d.hpp"
+
+namespace odw2d {
+inline restart::Layout layout2d(const Options2D& o, int nx, int ny, int fx, int fy,
+                                const CurvilinearGridHost& g) {
+    restart::Checksum hash;
+    const auto& c = o.cfg;
+    if (!c.run.load.empty() || !c.run.save.empty()) {
+        if (g.area.empty()) hash.add(&c.dx, sizeof(double));
+        hash.array(g.x_node);
+        hash.array(g.y_node);
+        if (fx)
+            for (double v : {c.ov_dx, c.ov_x0, c.ov_y0, c.ov_alpha})
+                hash.add(&v, sizeof(v));
+    }
+    return {2,        unsigned(nx),     unsigned(ny), unsigned(fx), unsigned(fy),
+            c.is_neq, unsigned(o.mode), hash.value};
+}
+
+template <class T>
+inline void fields2d(restart::Frame& f, bool load, size_t& pos, size_t n, double* u, double* tv, double* peak,
+                     T* k, T* w
+#ifdef __CUDACC__
+                     , double* history = nullptr, cudaStream_t stream = nullptr
+#endif
+) {
+    auto field = [&](auto* data, size_t count) {
+#ifdef __CUDACC__
+        if (history) {
+            auto err = cudaMemcpyAsync(history + pos, data, count * sizeof(double), cudaMemcpyDeviceToDevice,
+                                       stream);
+            if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+            pos += count;
+            return;
+        }
+#endif
+        if (load)
+            f.restore(pos, data, count);
+        else
+            f.append(data, count);
+    };
+    field(u, n * NVAR);
+    field(tv, n);
+    field(peak, n);
+    if (k) {
+        field(k, n);
+        field(w, n);
+    }
+}
+
+inline void totals2d(const char* phase, const double* u, size_t n, double dx, const CurvilinearGridHost& g) {
+#ifdef __CUDACC__
+    restart::Frame host;
+    host.append(u, n * NVAR);
+    u = host.data.data();
+#endif
+    reliability::Integrals sum;
+    for (size_t i = 0; i < n; ++i) {
+        double rho = 0;
+        for (int j = 0; j < NS; ++j)
+            rho += u[j * n + i];
+        sum.add(g.area.empty() ? dx * dx : g.area[i], rho, u[IDX_RHOU * n + i], u[IDX_RHOV * n + i], 0.,
+                u[IDX_RHOE * n + i]);
+    }
+    sum.print(phase);
+}
+
+// Check thermal energy before the primitive decoder's temperature floor.
+template <class T>
+ODW_HD bool healthy2d(const MechParams& mp, bool neq, size_t n, size_t i, const double* u, const double* tv,
+                      const T* k, const T* w) {
+    double rho = 0, hf = 0;
+    for (int j = 0; j < NVAR; ++j) {
+        double v = u[j * n + i];
+        if (!ODW_ISFINITE(v)) return false;
+        if (j < NS && v > 0) {
+            rho += v;
+            hf += v * mp.sp[j].hf0;
+        }
+    }
+    double x = u[IDX_RHOU * n + i], y = u[IDX_RHOV * n + i];
+    double e = u[IDX_RHOE * n + i] - hf - (neq ? fmax(0., u[IDX_RHOEV * n + i]) : 0.);
+    return ODW_ISFINITE(tv[i]) && (!k || (ODW_ISFINITE(k[i]) && ODW_ISFINITE(w[i]))) && rho > 0 &&
+           ODW_ISFINITE(e) && e > .5 * (x * x + y * y) / rho;
+}
+
+#ifdef __CUDACC__
+struct Failure2D {
+    int step, cell;
+    double time;
+    int clipped;
+};
+__global__ void validate2d(const MechParams* mp, bool neq, int n, const double* u, const double* tv,
+                           const double* k, const double* w, Failure2D* failure, const double* time) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n && !healthy2d(*mp, neq, n, i, u, tv, k, w) && atomicCAS(&failure->cell, -1, i) == -1)
+        failure->time = *time;
+}
+__global__ void count_step2d(Failure2D* failure) {
+    if (failure->cell < 0) ++failure->step;
+}
+
+inline size_t device_bytes2d(const Options2D& o, int nx, int ny, size_t fg, size_t table,
+                             const CurvilinearGridHost& grid) {
+    const auto& c = o.cfg;
+    size_t n = size_t(nx) * ny;
+    if (n > INT_MAX || fg > INT_MAX) throw std::invalid_argument("grid exceeds CUDA index range");
+    // Two conserved arrays, Tv, peak, CFL, reductions and scalar/probe buffers.
+    size_t doubles = (2 * NVAR + 3) * n + 3 * ((n + 255) / 256) + NVAR + 6 + 2 * output::probe_width;
+    if (fg) doubles += (2 * NVAR + 2) * fg;
+    if (!grid.area.empty()) doubles += 3 * n + 2 * (grid.Sxi.size() + grid.Sxj.size());
+    if (o.mode == 2) doubles += 6 * (n + fg);
+    if (c.inflow.profile.active()) doubles += (size_t(nx) + ny) * (NVAR + 1);
+    size_t bytes = sizeof(MechParams) + sizeof(Failure2D) + doubles * sizeof(double) +
+                   c.inflow.table.size() * sizeof(InflowPoint);
+    if (fg) bytes += (fg + n) * sizeof(int);
+    if (o.pasr.enabled) bytes += (n + (o.mode == 2 ? fg : 0)) * sizeof(float);
+    if (c.chem) bytes += table + 2 * sizeof(int) + (n + fg) * (2 * sizeof(int) + sizeof(double));
+    return bytes;
+}
+#endif
+} // namespace odw2d

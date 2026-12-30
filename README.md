@@ -39,6 +39,24 @@ make odw2d_cpu odw3d_cpu
 
 All four executables support `--help` / `-h`.
 
+## v0.3 restart, probes and performance
+
+All four executables support checkpoints and diagnostics. Keep the same mesh, mechanism, model, boundary conditions and time-stepping options when continuing. `--tend` and `--max_steps` are absolute limits. Use a fresh `--out` prefix to keep earlier snapshots and probe logs.
+
+```bash
+./odw3d_gpu --dry_run 1 --restart_save flow.bin
+./odw3d_gpu --tend 2e-7 --restart_save flow.bin --out first
+./odw3d_gpu --restart_load flow.bin --tend 5e-7 --out second --check_conservation 1 \
+  --wall_forces 1 --plane_probe throat:x=0.003 --plane_probe span:z=0.0002 --perf_json run.json
+```
+
+- The versioned binary includes a checksum, the final state and the start of the last affected CFL interval. Continuation replays that interval so a shortened final step does not change the subsequent solution.
+- `--dry_run 1` validates the setup and reports persistent solver array sizes in decimal MB. CPU estimates cover host arrays and GPU estimates cover device buffers. Allocator overhead, CUDA context and temporary output storage are excluded. GPU preflight fails above 95% of free VRAM. `--perf_json` records steps executed this invocation, including replay, elapsed loop time, MCUPS and memory.
+- `--check_conservation 1` prints initial and final background-domain integrals (unit depth in 2D) and 3D patch mass imbalance as a percentage of inflow.
+- In 3D, `--wall_forces 1` reports fluid loads in N per patch using adjacent-cell pressure and a one-sided tangential velocity gradient at no-slip walls. Repeat `--plane_probe name:x=coordinate` for x, y or z cuts in metres. Each cut uses cell intersection areas, positive-axis mass flow in kg/s, mean static and total pressures in Pa, Mach and speed uniformity.
+
+Run `python3 tests/v03_reliability_probes_checks.py` after building all four default targets.
+
 ## Custom gas mechanisms
 
 Choose either input format. Cantera `.yaml` and `.yml` require PyYAML. CHEMKIN uses the Python standard library. Omit `--therm` for an inline thermo section.

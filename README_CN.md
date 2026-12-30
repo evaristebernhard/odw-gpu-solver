@@ -20,6 +20,24 @@ for solver in odw2d_gpu odw2d_cpu; do
 done
 ```
 
+## v0.3 断点续算、探针与性能统计
+
+四个程序均支持断点续算。续算时保持网格、机理、模型、边界条件及时间推进参数一致。`--tend` 和 `--max_steps` 分别指定累计时间和步数上限。更换 `--out` 前缀可保留之前的快照与探针记录。
+
+```bash
+./odw3d_gpu --dry_run 1 --restart_save flow.bin
+./odw3d_gpu --tend 2e-7 --restart_save flow.bin --out first
+./odw3d_gpu --restart_load flow.bin --tend 5e-7 --out second --check_conservation 1 \
+  --wall_forces 1 --plane_probe throat:x=0.003 --plane_probe span:z=0.0002 --perf_json run.json
+```
+
+- 二进制检查点含版本、校验值、终态和受截止时间影响的最后一段 CFL 步长区间的起始状态。续算时重算该区间，消除末步截短引入的误差。
+- `--dry_run 1` 校验配置并统计常驻数组大小（十进制 MB）。CPU 版统计主机数组，GPU 版统计设备缓冲区，均不含分配器开销、CUDA 上下文及临时输出空间。预计用量超过空闲显存的 95% 时预检失败。`--perf_json` 记录本次实际执行的步数（含重算）、循环耗时、MCUPS 和内存用量。
+- `--check_conservation 1` 输出初态和终态的背景域守恒量积分（二维按单位厚度），并对三维边界统计净流出量占流入量的百分比。
+- 三维 `--wall_forces 1` 按壁面分区输出流体作用力（N），采用邻近单元压力和无滑移壁切向速度的单侧梯度。`--plane_probe name:x=坐标` 可重复指定 x、y、z 截面（m）。按单元与平面的相交面积计算沿正轴的质量流率（kg/s）、平均静压和总压（Pa）、平均马赫数及速度均匀度。
+
+编译四个默认目标后，运行 `python3 tests/v03_reliability_probes_checks.py` 验证。
+
 ## 自定义气相反应机理
 
 任选一种输入格式。Cantera 的 `.yaml` 和 `.yml` 文件需要 PyYAML。CHEMKIN 仅依赖 Python 标准库，若已内嵌热力学数据，可省略 `--therm`。

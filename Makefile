@@ -33,7 +33,7 @@ clean:
 .PHONY: all
 all: odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu
 
-ODW3D_HEADERS = gmsh_reader_3d.hpp patch_bc_3d.hpp patch_stats_3d.hpp solver_3d_unstruct.hpp overset_3d.cuh unstruct_mesh_3d.hpp flux_hllc_3d_unstruct.cuh \
+ODW3D_HEADERS = reliability_3d.hpp probes_3d.hpp gmsh_reader_3d.hpp patch_bc_3d.hpp patch_stats_3d.hpp solver_3d_unstruct.hpp overset_3d.cuh unstruct_mesh_3d.hpp flux_hllc_3d_unstruct.cuh \
                 turb_sst_3d_unstruct.cuh mech_data.cuh thermo_vt.cuh chem_step_v4.cuh \
                 pasr_tci.cuh odw2d_common.hpp
 
@@ -43,8 +43,8 @@ odw3d_gpu: main_3d_unstruct_gpu.cu solver_3d_gpu.cuh flux_3d_gpu.cuh $(ODW3D_HEA
 odw3d_cpu: main_3d_unstruct_cpu.cpp $(ODW3D_HEADERS)
 	$(CXX) $(MECH_FLAGS) -O3 -std=c++17 -fopenmp -o $@ $<
 
-odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu: inflow_profile.cuh tecplot_writer.hpp
-odw2d_gpu odw2d_cpu: snapshot_2d.hpp options_2d.hpp
+odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu: inflow_profile.cuh tecplot_writer.hpp reliability.hpp restart_io.hpp
+odw2d_gpu odw2d_cpu: snapshot_2d.hpp options_2d.hpp reliability_2d.hpp
 odw3d_gpu odw3d_cpu: tecplot_mesh_3d.hpp
 
 # Rebuild when switching headers, including switching back to the built-in mechanism.

@@ -5,6 +5,7 @@
 // 初场和均匀入口共用同一组守恒量，非均匀入口另按面采样。
 #pragma once
 #include "inflow_profile.cuh"
+#include "reliability.hpp"
 #include "thermo_vt.cuh"
 
 #include <cmath>
@@ -28,6 +29,7 @@ inline int print_help(const char* program, bool three_d) {
                      "  --Lx X --Ly Y --Lz Z  计算域尺寸，默认 0.006×0.003×0.0004\n"
                      "  --mesh_type gmsh --mesh_file 文件   Gmsh 4.1 ASCII\n"
                      "  --bc patch:type[:k=v,...] --bc_file 文件 --patch_stats 0|1\n"
+                     "  --wall_forces 0|1 --plane_probe name:x=coord\n"
                      "  --Ma1 M --p1 Pa       初始马赫数和静压\n"
                      "  --msh 文件            Gmsh 2.2 ASCII\n"
                      "  --polymesh 目录       OpenFOAM 串行 ASCII polyMesh\n"
@@ -87,6 +89,8 @@ inline int print_help(const char* program, bool three_d) {
                  "  --inflow_freq F       正弦频率\n"
                  "  --inflow_t_step T --inflow_t_width W  阶跃时刻或脉冲中心、脉宽\n"
                  "\n结果输出\n"
+                 "  --restart_load 文件 --restart_save 文件 --check_conservation 0|1\n"
+                 "  --dry_run 0|1 --perf_json 文件\n"
                  "  --out 前缀 --snap S   文件名前缀和快照间隔\n"
                  "  --out_fmt vtk|tecplot|both   VTK（默认）、Tecplot 或两者都写\n"
                  "  --full_out 0|1        0 基本场，1 完整场（默认）\n";
@@ -95,6 +99,7 @@ inline int print_help(const char* program, bool three_d) {
 
 // 二维 CPU 入口会重设 dx 和 t_end，三维入口另设网格尺寸和文件名前缀。
 struct SimConfig {
+    reliability::Options run;
     InflowOptions inflow;
     bool chem = NR > 0;
     double phi = 1.;
@@ -122,6 +127,7 @@ struct SimConfig {
     bool parse_shared(const std::string& key, const std::string& value) {
         if (value.empty() || value.rfind("--", 0) == 0)
             throw std::invalid_argument("Missing value for " + key);
+        if (run.parse(key, value)) return true;
         if (key == "--chem") {
             if (value != "0" && value != "1") throw std::invalid_argument("--chem expects 0 or 1");
             chem = value == "1";

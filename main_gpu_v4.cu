@@ -14,6 +14,7 @@
 #include "k_omega_sst_gpu.cuh"
 #include "snapshot_2d.hpp"
 #include "options_2d.hpp"
+#include "reliability_2d.hpp"
 #include <type_traits>
 
 #include <cuda_runtime.h>
@@ -634,12 +635,15 @@ __global__ void scale_dt_kernel(const double* d_dt, double factor, double* d_dt_
 }
 
 // Bound every local step by the same remaining time as the global step.
-__global__ void clip_step_kernel(double* dt, double* local, size_t count,
-                                 const double* time, double stop) {
+__global__ void clip_step_kernel(double* dt, double* local, size_t count, const double* time, double stop,
+                                 Failure2D* status) {
     size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
     double remaining = stop - *time;
     if (!i) *dt = fmin(*dt, remaining);
-    if (local && i < count) local[i] = fmin(local[i], remaining);
+    if (local && i < count && local[i] > remaining) {
+        if (status) atomicExch(&status->clipped, 1);
+        local[i] = remaining;
+    }
 }
 
 __global__ void add_time_device_kernel(const double* d_dt, double* d_time) {
@@ -723,7 +727,6 @@ int main(int argc, char** argv) try {
         }
         nx = curv_host.nx;
         ny = curv_host.ny;
-        curv_dev.upload(curv_host);
         if (cfg.use_overset) {
             std::cerr << "NOTE: --overset is supported on Cartesian background; disabling overset with --grid.\n";
             cfg.use_overset = false;
@@ -750,6 +753,34 @@ int main(int argc, char** argv) try {
     double U_in[NVAR];
     compute_inflow_conserved(mp, cfg, U_in);
 
+    OversetDevice ov;
+    OversetConfig ov_cfg;
+    if (cfg.use_overset) {
+        ov_cfg.enabled = true;
+        ov_cfg.x0 = cfg.ov_x0;
+        ov_cfg.y0 = cfg.ov_y0;
+        ov_cfg.Lx_fg = cfg.ov_lx;
+        ov_cfg.Ly_fg = cfg.ov_ly;
+        ov_cfg.dx_fg = cfg.ov_dx;
+        ov_cfg.alpha_deg = cfg.ov_alpha;
+        ov_cfg.vy_fg = cfg.move_vy;
+        CK(ov.allocate(nx, ny, cfg.dx, ov_cfg, true));
+    }
+    const size_t nf = ov.fg_size();
+    restart::Checkpoint cp(layout2d(options, nx, ny, ov.fg_nx, ov.fg_ny, curv_host));
+    cp.initialize(cfg.run, cfg.t_end);
+    const size_t history_bytes = cfg.run.save.empty() ? 0 : cp.layout.count() * sizeof(double);
+    reliability::Performance perf("odw2d_gpu", n + nf,
+                                  history_bytes + device_bytes2d(options, nx, ny, nf, vt.bytes(), curv_host));
+    if (cfg.run.dry) {
+        perf.preflight();
+        return 0;
+    }
+    if (use_curv) curv_dev.upload(curv_host);
+    double* history = nullptr;
+    if (history_bytes) CK(cudaMalloc(&history, history_bytes));
+    Failure2D *failure, status{0, -1, 0, 0};
+    CK(cudaMalloc(&failure, sizeof(status)));
     CK(cudaMemcpyToSymbol(d_mp,      &mp,      sizeof(MechParams)));
     CK(cudaMemcpyToSymbol(d_vt_meta, &vt.meta, sizeof(WuVtTableMeta)));
     CK(cudaMemcpyToSymbol(d_U_in,    U_in,     NVAR * sizeof(double)));
@@ -813,7 +844,6 @@ int main(int argc, char** argv) try {
     }
 
     // Optional Overset foreground subgrid setup
-    OversetDevice ov;
     SSTDevice fg_sst;
     GpuTurbConfig fg_tcfg = tcfg;
     float* d_fg_taum = nullptr;
@@ -822,15 +852,6 @@ int main(int argc, char** argv) try {
     double *d_fg_stiff_trem = nullptr;
     // 按两套网格的间距比确定每个背景步中的前景子步数。
     if (cfg.use_overset) {
-        OversetConfig ov_cfg;
-        ov_cfg.enabled = true;
-        ov_cfg.x0 = cfg.ov_x0;
-        ov_cfg.y0 = cfg.ov_y0;
-        ov_cfg.Lx_fg = cfg.ov_lx;
-        ov_cfg.Ly_fg = cfg.ov_ly;
-        ov_cfg.dx_fg = cfg.ov_dx;
-        ov_cfg.alpha_deg = cfg.ov_alpha;
-        ov_cfg.vy_fg = cfg.move_vy;
         CK(ov.allocate(nx, ny, cfg.dx, ov_cfg));
         if (turb_mode == 2) {
             std::vector<double> wall(ov.fg_size());
@@ -877,6 +898,53 @@ int main(int argc, char** argv) try {
             sst.d_k, sst.d_omega, fg_sst.d_k, fg_sst.d_omega);
     }
 
+    double h_time = 0., y_wall = 0.;
+    int step = 0;
+    auto transfer = [&](restart::Frame& f, bool load, double* staging = nullptr) {
+        if (!staging) CK(cudaStreamSynchronize(stream));
+        size_t pos = 0;
+        if (!load) {
+            f.data.clear();
+            if (!staging) f.data.reserve(cp.layout.count());
+            f.time = h_time;
+            f.wall = y_wall;
+            f.step = step;
+        } else {
+            h_time = f.time;
+            y_wall = f.wall;
+            step = f.step;
+            CK(cudaMemcpy(d_time, &h_time, sizeof(double), cudaMemcpyHostToDevice));
+        }
+        fields2d(f, load, pos, n, d_U, d_Tv, d_pmax, sst.d_k, sst.d_omega, staging, stream);
+        if (nf)
+            fields2d(f, load, pos, nf, ov.d_U_fg, ov.d_Tv_fg, ov.d_pmax_fg, fg_sst.d_k, fg_sst.d_omega,
+                     staging, stream);
+    };
+    if (!cfg.run.load.empty()) {
+        transfer(cp.current, true);
+    }
+    auto validate = [&] {
+        validate2d<<<cfl_blocks, 256, 0, stream>>>(d_mp_dev, cfg.is_neq, n, d_U, d_Tv, sst.d_k, sst.d_omega,
+                                                   failure, d_time);
+        if (nf)
+            validate2d<<<(nf + 255) / 256, 256, 0, stream>>>(d_mp_dev, cfg.is_neq, nf, ov.d_U_fg, ov.d_Tv_fg,
+                                                             fg_sst.d_k, fg_sst.d_omega, failure, d_time);
+    };
+    auto check_state = [&] {
+        CK(cudaMemcpyAsync(&status, failure, sizeof(status), cudaMemcpyDeviceToHost, stream));
+        CK(cudaStreamSynchronize(stream));
+        if (status.cell >= 0) throw reliability::divergence(status.cell, status.step, status.time);
+    };
+    status.step = step;
+    CK(cudaMemcpy(failure, &status, sizeof(status), cudaMemcpyHostToDevice));
+    validate();
+    check_state();
+    if (cfg.run.conservation) totals2d("initial", d_U, n, cfg.dx, curv_host);
+    if (!cfg.run.load.empty() && cp.resume(cfg.t_end, cfg.max_steps)) transfer(cp.previous, true);
+    const int first = step;
+    status.step = step;
+    CK(cudaMemcpy(failure, &status, sizeof(status), cudaMemcpyHostToDevice));
+    if (history && !step) transfer(cp.previous, false, history);
     auto update_cfl = [&](double wy) {
         cfl_and_smokefoil_kernel<<<cfl_blocks, 256, 0, stream>>>(
             n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dx, wy,
@@ -886,7 +954,7 @@ int main(int argc, char** argv) try {
     };
     auto clip_step = [&]() {
         clip_step_kernel<<<cfg.use_lts ? cfl_blocks : 1, 256, 0, stream>>>(
-            d_dt, cfg.use_lts ? d_dt_cell : nullptr, n, d_time, cfg.t_end);
+            d_dt, cfg.use_lts ? d_dt_cell : nullptr, n, d_time, cfg.t_end, history ? failure : nullptr);
     };
 
     const char* turb_tag = (turb_mode == 2) ? (tcfg.use_pysr ? ", kOmegaSST+PySR" : ", kOmegaSST")
@@ -897,7 +965,7 @@ int main(int argc, char** argv) try {
         CK(cudaMalloc(&d_taum, n * sizeof(float)));
         CK(cudaMemset(d_taum, 0, n * sizeof(float)));
     }
-    double vram_mb = (2.0 * n * NVAR * 8 + 4.0 * n * 8 + (cfg.chem ? 2.0 * n * 4 : 0.) + vt.bytes() + (turb_mode == 2 ? 6.0 * n * 8 : 0.0)) / (1024.0 * 1024.0);
+    double vram_mb = perf.bytes / 1048576.;
     std::cout << "GPU: " << prop.name << " (SM " << prop.major << "." << prop.minor << ", " << prop.multiProcessorCount << " SMs)\n"
               << "ODW2D GPU V4-OPT (" << (cfg.is_neq ? "NEQ" : "EQ")
               << (cfg.use_diffusion ? ", Fick-Diff" : "")
@@ -1069,11 +1137,13 @@ int main(int argc, char** argv) try {
                        cfg.use_overset ? ov.d_bg_iblank : nullptr,
                        d_active_idx, d_stiff_idx, d_stiff_trem, d_U, d_Tv, d_taum);
         add_time_device_kernel<<<1, 1, 0, stream>>>(d_dt, d_time);
+        count_step2d<<<1, 1, 0, stream>>>(failure);
+        validate();
     };
 
     // Preserve the legacy initial half-step (zero for cold H2/air).
     // Custom mixtures can react immediately. Match the CPU's one source update per step.
-    if constexpr (ODW_USE_REDUCED_H2_SOLVER) {
+    if (!step && ODW_USE_REDUCED_H2_SOLVER) {
         update_cfl(eval_mesh_vy(cfg, 0.));
         clip_step();
         enqueue_source(0.5, n, cfg.use_lts, d_dt, d_dt_cell,
@@ -1096,9 +1166,10 @@ int main(int argc, char** argv) try {
         CK(cudaGraphInstantiate(&step10_exec, step10_graph, nullptr, nullptr, 0));
     }
 
-    double h_time = 0.0, y_wall = 0.0, next_snap = cfg.snap_interval > 0 ? cfg.snap_interval : cfg.t_end;
+    double next_snap =
+        cfg.snap_interval > 0 ? (std::floor(h_time / cfg.snap_interval) + 1) * cfg.snap_interval : cfg.t_end;
     double h_stats3[3]{}, h_probe[2 * output::probe_width]{};
-    int h_act = 0, h_stiff = 0, step = 0, snap_id = 0;
+    int h_act = 0, h_stiff = 0, snap_id = 0;
     auto wall0 = std::chrono::steady_clock::now();
 
     auto should_continue = [&]() {
@@ -1109,9 +1180,13 @@ int main(int argc, char** argv) try {
     // replay, so an increase in dt cannot leave extra steps in the graph.
     while (should_continue()) {
         double wy_now = moving ? eval_mesh_vy(cfg, h_time) : 0.0;
+        if (history && step) {
+            if (cfg.use_lts) check_state();
+            if (!status.clipped) transfer(cp.previous, false, history);
+        }
         update_cfl(wy_now);
         CK(cudaMemcpyAsync(h_stats3, d_stats3, sizeof(h_stats3), cudaMemcpyDeviceToHost, stream));
-        CK(cudaStreamSynchronize(stream));
+        check_state();
         double dt = h_stats3[0];
         if (!(std::isfinite(dt) && h_time + dt > h_time))
             throw std::runtime_error("Invalid CFL time step");
@@ -1146,7 +1221,7 @@ int main(int argc, char** argv) try {
             CK(cudaMemcpyAsync(&h_act,   d_active_cnt, sizeof(int),        cudaMemcpyDeviceToHost, stream));
             CK(cudaMemcpyAsync(&h_stiff, d_stiff_cnt,  sizeof(int),        cudaMemcpyDeviceToHost, stream));
         }
-        CK(cudaStreamSynchronize(stream));
+        check_state();
         if (!use_curv) {
             fprobe << std::setprecision(8) << h_time * 1e6;
             for (double v : h_probe) fprobe << ',' << v;
@@ -1220,6 +1295,16 @@ int main(int argc, char** argv) try {
         }
     }
 
+    const double seconds = std::chrono::duration<double>(reliability::Clock::now() - wall0).count();
+    perf.write(cfg.run.perf, step - first, h_time, seconds, double(step - first) * (n + nf * ov_substeps));
+    if (cfg.run.conservation) totals2d("final", d_U, n, cfg.dx, curv_host);
+    if (history) {
+        transfer(cp.current, false);
+        if (step > first) cp.previous.append(history, cp.layout.count());
+        cp.save(cfg.run.save);
+        cudaFree(history);
+    }
+    cudaFree(failure);
     if (step10_exec) cudaGraphExecDestroy(step10_exec);
     if (step10_graph) cudaGraphDestroy(step10_graph);
     cudaStreamDestroy(stream);

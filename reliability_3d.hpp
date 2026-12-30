@@ -1,0 +1,101 @@
+#pragma once
+// Included after the host or CUDA Step definition in solver_3d_unstruct.hpp.
+#include "restart_io.hpp"
+namespace odw3d {
+inline restart::Layout layout3d(const Options& o, const Mesh3D& m, const Overset3D& ov) {
+    const auto& s = o.sim;
+    restart::Checksum hash;
+    if (!s.run.load.empty() || !s.run.save.empty()) {
+        for (auto grid : {&m, &ov.fg}) {
+            hash.array(grid->points);
+            hash.array(grid->vtk_conn);
+            hash.array(grid->vtk_off);
+        }
+    }
+    return {3, unsigned(m.ncells), 1, unsigned(ov.fg.ncells), 1, s.is_neq, unsigned(o.turb), hash.value};
+}
+
+inline void transfer3d(restart::Frame& f, size_t count, bool load, bool history, Step& d, Step& fg,
+                       const Mesh3D& m, const Overset3D& ov, double& time, int& step) {
+    size_t pos = 0;
+    if (load) {
+        time = f.time;
+        step = f.step;
+    } else {
+        f.data.clear();
+        f.data.reserve(count);
+        if (!history) {
+            f.time = time;
+            f.step = step;
+        }
+    }
+    auto field = [&](auto* data, size_t count) {
+        if (load)
+            f.restore(pos, data, count);
+        else
+            f.append(data, count);
+    };
+    auto grid = [&](Step& grid_step, size_t n) {
+        Flow flow = grid_step.base;
+        double *hint = grid_step.tv, *peak = grid_step.peak;
+#ifdef __CUDACC__
+        if (history) {
+            flow = grid_step.history;
+            hint = grid_step.old_tv;
+            peak = grid_step.old_peak;
+        }
+#endif
+        field(flow.u, n);
+        field(hint, n);
+        field(peak, n);
+        if (d.sst) field(flow.kw, n);
+    };
+    grid(d, m.ncells);
+    if (ov.fg.ncells) grid(fg, ov.fg.ncells);
+}
+
+inline void diagnostics3d(const Options& o, const Mesh3D& m, const MechParams& mp, Storage& mem,
+                          const Step& d, int step, double time, bool final) {
+    const auto& s = o.sim;
+    double a;
+    vector<State> u(m.ncells);
+    mem.download(u.data(), d.base.u, m.ncells);
+    reliability::Integrals sum;
+    for (int i = 0; i < m.ncells; ++i) {
+        if (!valid(u[i], mp, d.neq)) throw reliability::divergence(i, step, time);
+        auto v = u[i].u;
+        sum.add(m.V[i], std::accumulate(v, v + NS, 0.), v[IDX3_RHOU], v[IDX3_RHOV], v[IDX3_RHOW],
+                v[IDX3_RHOE]);
+    }
+    if (s.run.conservation) sum.print(final ? "final" : "initial");
+    if (!final || (!o.forces && o.probes.empty())) return;
+    vector<Primitive> cells(m.ncells);
+    vector<double> hints(m.ncells);
+    mem.download(hints.data(), d.tv, m.ncells);
+    for (int i = 0; i < m.ncells; ++i)
+        cells[i] = decode(mp, u[i], {}, d.neq, hints[i], a);
+    if (o.forces) wall_forces(m, cells, {0., eval_mesh_vy(s, time), 0.});
+    double freq = 6.28318530717958647692 * s.move_freq;
+    double dy = s.move_vy * time + (freq > 0 ? s.move_amp * (1. - cos(freq * time)) / freq : 0.);
+    for (const auto& probe : o.probes)
+        probe.report(m, cells, mp, d.neq, dy);
+}
+
+#ifndef __CUDACC__
+// Persistent host arrays in addition to those owned by Storage.
+template <class... T> size_t payload(const vector<T>&... v) {
+    return ((v.size() * sizeof(T)) + ...);
+}
+inline size_t mesh_bytes(const Mesh3D& g) {
+    return payload(g.points, g.V, g.xc, g.yc, g.zc, g.y_wall, g.h_min, g.cell_face_off, g.cell_face_idx,
+                   g.cell_face_sign, g.face_off, g.face_nodes, g.vtk_cell_types, g.vtk_conn, g.vtk_off,
+                   g.owner, g.neighbour, g.bc_type, g.patch, g.Sfx, g.Sfy, g.Sfz, g.Sf, g.xf, g.yf, g.zf);
+}
+inline size_t host_bytes3d(const Mesh3D& m, const Overset3D& ov, const PatchLayout& layout,
+                           const SimConfig& s, const WuVtTableHost& vt) {
+    return mesh_bytes(m) + mesh_bytes(ov.fg) +
+           payload(ov.bg_iblank, ov.fg_iblank, ov.fg_donors, ov.bg_donors, layout.slots, layout.y,
+                   layout.ranges, layout.faces, s.inflow.table, vt.table);
+}
+#endif
+} // namespace odw3d

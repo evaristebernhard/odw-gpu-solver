@@ -89,7 +89,7 @@ struct OversetDevice : OversetGeometry {
     // The caller uses cfg.enabled to decide whether to allocate. After success,
     // classify the masks and initialize U/Tv from the background before stepping.
     // 按目标间距取整得到前景单元数，再按实际尺寸分配显存。
-    cudaError_t allocate(int nx, int ny, double dx, const OversetConfig& cfg) {
+    cudaError_t allocate(int nx, int ny, double dx, const OversetConfig& cfg, bool plan_only = false) {
         const double fg_spacing = cfg.dx_fg <= 0.0 ? 0.5 * dx : cfg.dx_fg;
         if (nx <= 0 || ny <= 0 || !std::isfinite(dx) || dx <= 0.0 ||
             !std::isfinite(cfg.dx_fg) || !std::isfinite(fg_spacing) || fg_spacing <= 0.0 ||
@@ -127,6 +127,7 @@ struct OversetDevice : OversetGeometry {
             grid.bg_size() > std::numeric_limits<std::size_t>::max() / sizeof(int)) {
             return cudaErrorInvalidValue;
         }
+        if (plan_only) { static_cast<OversetGeometry&>(*this) = grid; return cudaSuccess; }
         cudaError_t status = free_dev();
         if (status != cudaSuccess) return status;
         status = cudaMalloc(&d_bg_iblank, grid.bg_size() * sizeof(int));
