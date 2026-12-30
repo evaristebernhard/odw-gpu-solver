@@ -91,6 +91,9 @@ inline restart::Layout layout2d(const Options2D& o, int nx, int ny, int fx, int 
         inputs.model.fields(c.use_lts, c.use_diffusion, c.lewis_num, t.Pr_t, t.Sc_t, t.use_pysr,
                             t.c0, t.c1, t.c2, t.c3, o.kin, o.win, o.pasr.enabled, o.pasr.C_mix,
                             o.pasr.kappa_min);
+        // Older executables silently omitted diffusion on Plot3D and the
+        // foreground grid and used a different Cartesian face update.
+        if (c.use_diffusion) inputs.model.fields(uint32_t(2));
         if (g.area.empty()) hash.add(&c.dx, sizeof(double));
         hash.array(g.x_node);
         hash.array(g.y_node);

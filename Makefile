@@ -19,7 +19,7 @@ B := $(if $(filter . ./,$(BUILD_DIR)),,$(patsubst %/,%,$(BUILD_DIR))/)
 export ODW_BIN_DIR := $(abspath $(BUILD_DIR))
 
 FLOW := odw2d_cpu odw2d_gpu odw3d_cpu odw3d_gpu
-PROGRAMS := $(FLOW) odw0d_cpu odw3d_checks eq_checks_cpu eq_checks_gpu
+PROGRAMS := $(FLOW) odw0d_cpu odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks
 .PHONY: all cpu gpu clean mech FORCE
 all: $(FLOW)
 cpu: odw2d_cpu
@@ -55,7 +55,7 @@ COMMON := mech_data.cuh thermo_vt.cuh chem_step_v4.cuh pasr_tci.cuh odw2d_common
           initial_conditions.hpp inflow_profile.cuh reliability.hpp $(MECH_HEADER) $(B).odw-mech
 FLOW_HEADERS := tecplot_writer.hpp restart_io.hpp run_history.hpp point_probe.hpp
 ODW2D_HEADERS := $(COMMON) $(FLOW_HEADERS) snapshot_2d.hpp options_2d.hpp reliability_2d.hpp \
-                 flux_hllc_fast.cuh diffusion_fick.cuh curvilinear_grid.cuh \
+                 flux_hllc_fast.cuh diffusion_fick.cuh fick_transport_2d.cuh curvilinear_grid.cuh \
                  k_omega_sst_gpu.cuh turbulence_pysr_gpu.cuh
 ODW3D_HEADERS := $(COMMON) $(FLOW_HEADERS) reliability_3d.hpp probes_3d.hpp gmsh_reader_3d.hpp \
                  surface_integral_3d.hpp surface_history_3d.hpp \
@@ -83,6 +83,9 @@ $(B)eq_checks_cpu: tests/eq_checks.cu $(COMMON) flux_hllc_fast.cuh diffusion_fic
 $(B)eq_checks_gpu: tests/eq_checks.cu $(COMMON) flux_hllc_fast.cuh diffusion_fick.cuh $(B).odw-nvcc
 	$(NVCC) $(NVCCFLAGS) $< -o "$@"
 
+$(B)fick_checks: tests/fick_checks.cpp $(ODW2D_HEADERS) $(B).odw-cxx
+	$(CXX) $(CXXFLAGS) -Wno-unknown-pragmas -UNDEBUG $< -o "$@"
+
 mech: | $(B)
 	$(PYTHON) tools/mech_gen.py "$(INPUT)" -o "$(or $(MECH_HEADER),$(B)custom_mech.cuh)" $(MECH_ARGS)
 
@@ -92,7 +95,7 @@ clean:
 # These tests assume the built-in H2 mechanism. The mechanism generator has
 # separate tests that build custom targets in temporary directories.
 ifneq ($(strip $(MECH)),)
-ifneq ($(filter check check-gpu check-build check-gpu-build check-reference odw3d_checks eq_checks_cpu eq_checks_gpu,$(MAKECMDGOALS)),)
+ifneq ($(filter check check-gpu check-build check-gpu-build check-reference odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks,$(MAKECMDGOALS)),)
 $(error Unset MECH for the built-in H2 checks)
 endif
 endif
@@ -113,9 +116,10 @@ check-sod check-sod-gpu:
 	$(PYTHON) tests/sod_solver_checks.py --bin-dir "$(SOD_BUILD_DIR)" $(if $(filter check-sod-gpu,$@),--gpu)
 
 # Compile and validate the setup without starting a flow time loop.
-check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks eq_checks_cpu check-tools
+check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks eq_checks_cpu fick_checks check-tools
 	OMP_NUM_THREADS=2 $(BUILD_DIR)/odw3d_checks
 	$(BUILD_DIR)/eq_checks_cpu
+	$(BUILD_DIR)/fick_checks
 	$(PYTHON) tests/preflight_checks.py
 	$(PYTHON) tests/control_checks.py
 	$(PYTHON) tests/initial_checks.py
@@ -136,6 +140,8 @@ check check-gpu: check-build
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/batch_checks.py --backend gpu)
 	$(PYTHON) tests/surface_checks.py --advance
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/surface_checks.py --advance --backend gpu)
+	$(PYTHON) tests/fick_solver_checks.py
+	$(if $(filter check-gpu,$@),$(PYTHON) tests/fick_solver_checks.py --backend gpu)
 
 check-gpu: check-gpu-build
 

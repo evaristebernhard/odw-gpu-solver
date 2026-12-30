@@ -5,6 +5,7 @@
 // 输出步长与场量统计、笛卡尔网格探针以及 VTK 或 Tecplot 快照。
 #include "chem_step_v4.cuh"
 #include "curvilinear_grid.cuh"
+#include "fick_transport_2d.cuh"
 #include "k_omega_sst_gpu.cuh"
 #include "snapshot_2d.hpp"
 #include "options_2d.hpp"
@@ -41,6 +42,7 @@ struct Mesh {
     double dx;
     CurvilinearGridHost grid;
     std::vector<Face> fi, fj;
+    std::vector<fick::Metric> diffusion;
 
     TransportFrame frame;
     Mesh(int x, int y, double h, TransportFrame axes)
@@ -62,6 +64,7 @@ struct Mesh {
             };
             normals(grid.Sxi, grid.Syi, fi);
             normals(grid.Sxj, grid.Syj, fj);
+            if (cfg.use_diffusion) diffusion = fick::metrics(grid);
         } else {
             nx = dimension(cfg.Lx/dx);
             ny = dimension(cfg.Ly/dx);
@@ -631,52 +634,18 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
     }
 }
 
-// 独立扩散步只处理笛卡尔网格的内部面。
-static void species_diffusion_cpu(
-    int nx, int ny, double dt_global, double inv_dx,
-    bool use_lts, const std::vector<double>& dt_cell,
-    const MechParams& mp, bool is_neq, double le_override,
-    const std::vector<double>& Tv_hint,
-    const std::vector<double>& U_in, std::vector<double>& U_out) {
-    const std::size_t n = static_cast<std::size_t>(nx) * ny;
-    const int di[4] = {1, -1, 0, 0};
-    const int dj[4] = {0, 0, 1, -1};
+// Use the spare RK buffer for the primitive cache. No update reads a
+// neighboring conserved state after the first parallel loop finishes.
+static void species_diffusion_cpu(fick::Grid grid, double dt, const double* local,
+                                  const MechParams& mp, bool neq, double le,
+                                  const Plane& hints, Plane& u, Plane& cache) {
+    const auto n = grid.size();
     #pragma omp parallel for schedule(static)
-    for (int j = 0; j < ny; ++j) {
-        for (int i = 0; i < nx; ++i) {
-            std::size_t idx = static_cast<std::size_t>(j) * nx + i;
-            double Uc[NVAR], YC[NS], TC = 1000.0, TvC = 1000.0;
-            for (int k = 0; k < NVAR; ++k) Uc[k] = U_in[static_cast<std::size_t>(k) * n + idx];
-            fast_cell_Y_T(mp, Uc, Tv_hint[idx], is_neq, YC, TC, TvC);
-            double dU[NS]{}, dE = 0.0, dev = 0.0;
-            for (int dir = 0; dir < 4; ++dir) {
-                int ni = i + di[dir], nj = j + dj[dir];
-                if (ni < 0 || ni >= nx || nj < 0 || nj >= ny) continue;
-                std::size_t id = static_cast<std::size_t>(nj) * nx + ni;
-                double Unb[NVAR], YN[NS], TN = 1000.0, TvN = 1000.0;
-                for (int k = 0; k < NVAR; ++k) Unb[k] = U_in[static_cast<std::size_t>(k) * n + id];
-                fast_cell_Y_T(mp, Unb, Tv_hint[id], is_neq, YN, TN, TvN);
-                add_fick_inward_flux(mp, is_neq, le_override, inv_dx, YC, TC, TvC, YN, TN, TvN, dU, dE, dev);
-            }
-            double fac = (use_lts ? dt_cell[idx] : dt_global) * inv_dx;
-            double rho_old = 0.0, rho_new = 0.0, Un[NS];
-            for (int s = 0; s < NS; ++s) {
-                rho_old += Uc[s];
-                double v = Uc[s] + fac * dU[s];
-                if (v < 0.0) v = 0.0;
-                Un[s] = v;
-                rho_new += v;
-            }
-            double scale = (rho_new > 1e-30) ? (rho_old / rho_new) : 1.0;
-            for (int s = 0; s < NS; ++s) U_out[static_cast<std::size_t>(s) * n + idx] = Un[s] * scale;
-            U_out[IDX_RHOU  * n + idx] = Uc[IDX_RHOU];
-            U_out[IDX_RHOV * n + idx] = Uc[IDX_RHOV];
-            U_out[IDX_RHOE * n + idx] = Uc[IDX_RHOE] + fac * dE;
-            double ev_new = is_neq ? (Uc[IDX_RHOEV] + fac * dev) : Uc[IDX_RHOEV];
-            if (ev_new < 0.0) ev_new = 0.0;
-            U_out[IDX_RHOEV * n + idx] = ev_new;
-        }
-    }
+    for (size_t p = 0; p < n; ++p)
+        fick::prepare(mp, neq, n, p, u.data(), hints.data(), cache.data());
+    #pragma omp parallel for schedule(static)
+    for (size_t p = 0; p < n; ++p)
+        fick::update(grid, mp, neq, le, cache.data(), dt, local, p, u.data());
 }
 
 // 按局部网格尺度和相对速度求稳定步长，同时记录压力峰值。
@@ -690,8 +659,10 @@ static double cfl_step(const Mesh& m, const SimConfig& cfg, const MechParams& mp
         pmax[p]=std::max(pmax[p],q.rho*q.R*q.T);
         const double h=m.h(p);
         double speed=std::abs(q.u)+std::abs(q.v-wy)+2*q.a;
-        if (cfg.use_diffusion && !m.curved())
-            speed=std::max(speed,4*max_species_diffusivity(q.rho,q.T,cfg.lewis_num)/h);
+        if (cfg.use_diffusion) {
+            const double bound = m.curved() ? std::max(4./h, h*m.diffusion[p].stiffness) : 4./h;
+            speed=std::max(speed, bound*max_species_diffusivity(q.rho,q.T,cfg.lewis_num));
+        }
         const double d=std::min(cfg.cfl*h/std::max(speed,1.), cfg.dt_max);
         if (cfg.use_lts) local[p]=d;
         dt=std::min(dt,d);
@@ -1011,12 +982,13 @@ struct Overset {
         for (int k=0; k<NVAR; ++k) std::fill_n(U.data()+k*n,n,initial[k]);
     }
 
-    void advance(const MechParams& mp, const WuVtTableHost& vt, bool neq, bool chem, float wy,
+    void advance(const MechParams& mp, const WuVtTableHost& vt, const SimConfig& cfg, float wy,
                  double global, Plane& bg, Plane& hint, SST& background, const PaSRConfig& pasr,
                  int step, double time) {
         const size_t n=Tv.size();
         const int nx=grid.nx,ny=grid.ny;
         const double dt=global/substeps;
+        const bool neq=cfg.is_neq, chem=cfg.chem;
         // 每个子步先接收背景数据，RK2 只推进前景计算区。
         for (int sub=0; sub<substeps; ++sub) {
             exchange(donors,bg,hint,U,Tv,background,sst);
@@ -1063,6 +1035,9 @@ struct Overset {
                 turbulent_step<false>(*transport,{dt,nullptr},wy,mp,neq,tcfg,sst,cells,Tv,U,U1);
                 U.swap(U1);
             }
+            if (cfg.use_diffusion)
+                species_diffusion_cpu({nx, ny, dx, nullptr, nullptr, fg_mask.data()}, dt, nullptr,
+                                      mp, neq, cfg.lewis_num, Tv, U, U1);
             if (chem) {
                 sources.filter(mp,neq,U,fg_mask);
                 if (!tau_m.empty())
@@ -1090,8 +1065,6 @@ int main(int argc, char** argv) try {
     tcfg.i_wedge=wedge_start(mesh.nx, cfg.dx, mesh.grid, cfg.wedge_x);
     tcfg.top_outflow=cfg.top_outflow;
     const size_t n=mesh.n;
-    if (mesh.curved() && cfg.use_diffusion)
-        std::cerr << "Separate Fick diffusion is Cartesian only, as in the GPU solver.\n";
     const MechParams mp=cfg.mechanism();
     WuVtTableHost vt;
     if (cfg.chem) vt.build(mp);
@@ -1102,11 +1075,6 @@ int main(int argc, char** argv) try {
     const auto face_y = profile.active() ? inlet_face_y(mesh.nx, mesh.ny, cfg.dx, mesh.grid) : Plane{};
     std::vector<State> faces(face_y.size());
     Overset ov;
-    // 二维前景插值依赖等距背景，读入 Plot3D 时停用重叠网格。
-    if (mesh.curved() && cfg.use_overset) {
-        std::cerr << "Disabling overset on a Plot3D background.\n";
-        cfg.use_overset=false;
-    }
     if (mode == 2 && !cfg.run.dry) sst.init(n);
     if (cfg.use_overset) ov.init(mesh,cfg,initial,sst,tcfg,pasr);
     const size_t nf = size_t(ov.grid.nx) * ov.grid.ny;
@@ -1116,6 +1084,7 @@ int main(int argc, char** argv) try {
     // Persistent grid/solver arrays, including the full chemistry work list.
     size_t bytes = vt.bytes() + cfg.inflow.table.size() * sizeof(InflowPoint) + grid_bytes(mesh.grid) +
                    grid_bytes(ov.grid) + (mesh.fi.size() + mesh.fj.size()) * sizeof(Face) +
+                   mesh.diffusion.size() * sizeof(fick::Metric) +
                    (ov.holes.size() + ov.donors.size() + ov.receivers.size()) * sizeof(Overset::Stencil) +
                    (ov.bg_mask.size() + ov.fg_mask.size()) * sizeof(int) +
                    faces.size() * (sizeof(State) + sizeof(double)) +
@@ -1153,7 +1122,7 @@ int main(int argc, char** argv) try {
     sources.independent_tv = cfg.independent_tv();
     const bool moving=cfg.move_vy!=0 || cfg.move_amp!=0;
     std::cout << "ODW2D CPU V4 (" << (cfg.is_neq ? "NEQ":"EQ")
-              << (cfg.use_diffusion && !mesh.curved() ? ", Fick-Diff":"")
+              << (cfg.use_diffusion ? ", Fick-Diff":"")
               << (cfg.use_lts ? ", LTS":", Global-dt")
               << (moving ? ", ALE-Moving":"") << (mesh.curved() ? ", Plot3D-Curvilinear":"")
               << (cfg.use_overset ? ", Overset-2D":"")
@@ -1281,18 +1250,21 @@ int main(int argc, char** argv) try {
         else
             convection<false>(mesh, dt, wy, mp, cfg.is_neq, inflow, U, U1,
                               faces.empty() ? nullptr : faces.data(), cfg.top_outflow);
-        // 黏性和独立扩散均写入另一套数组，计算完成后交换指针。
+        // 黏性步交换数组。组分扩散借用 U1 缓存面通量所需的步前状态。
         if (tcfg.enabled || tcfg.noslip_wall) {
             if (mesh.curved()) turbulent_step<true>(mesh,dt,wy,mp,cfg.is_neq,tcfg,sst,cells,Tv,U,U1);
             else turbulent_step<false>(mesh,dt,wy,mp,cfg.is_neq,tcfg,sst,cells,Tv,U,U1);
             U.swap(U1);
         }
-        if (cfg.use_diffusion && !mesh.curved()) {
-            species_diffusion_cpu(mesh.nx,mesh.ny,global,1/cfg.dx,cfg.use_lts,local,
-                                  mp,cfg.is_neq,cfg.lewis_num,Tv,U,U1);
-            U.swap(U1);
+        if (cfg.use_diffusion) {
+            fick::Grid grid{mesh.nx, mesh.ny, cfg.dx,
+                            mesh.curved() ? mesh.grid.area.data() : nullptr,
+                            mesh.curved() ? mesh.diffusion.data() : nullptr,
+                            cfg.use_overset ? ov.bg_mask.data() : nullptr};
+            species_diffusion_cpu(grid, global, cfg.use_lts ? local.data() : nullptr,
+                                  mp, cfg.is_neq, cfg.lewis_num, Tv, U, U1);
         }
-        if (cfg.use_overset) ov.advance(mp,vt,cfg.is_neq,cfg.chem,wy,global,U,Tv,sst,pasr,step+1,t);
+        if (cfg.use_overset) ov.advance(mp,vt,cfg,wy,global,U,Tv,sst,pasr,step+1,t);
         // 背景先接收前景插值，再筛选本步需要积分的活动单元。
         if (cfg.chem) {
             sources.filter(mp,cfg.is_neq,U,ov.bg_mask);

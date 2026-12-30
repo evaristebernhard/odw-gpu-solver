@@ -7,6 +7,7 @@
 #include "flux_hllc_fast.cuh"
 #include "diffusion_fick.cuh"
 #include "curvilinear_grid.cuh"
+#include "fick_transport_2d.cuh"
 #include "overset_2d.cuh"
 #include "turbulence_pysr_gpu.cuh"
 #include "turb_tiled_fast.cuh"
@@ -212,61 +213,16 @@ __global__ __launch_bounds__(BX* BY) void convective_rk2_fused_kernel(
     }
 }
 
-// 独立的 Fick 扩散步，更新组分、总能和振动能，动量保持不变。
-__global__ void species_diffusion_kernel(
-    int nx, int ny, double inv_dx, bool is_neq, double le_override,
-    bool use_lts,
-    const double* __restrict__ d_dt,
-    const double* __restrict__ d_dt_cell,
-    const double* __restrict__ d_Tv,
-    const double* __restrict__ U_in,
-    double* __restrict__ U_out) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    int j = blockIdx.y * blockDim.y + threadIdx.y;
-    if (i >= nx || j >= ny) return;
+// The two kernels share the same primitive cache and face operator as OpenMP.
+__global__ void diffusion_cache(std::size_t n, bool neq, const double* u, const double* hints, double* cache) {
+    const std::size_t p = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (p < n) fick::prepare(d_mp, neq, n, p, u, hints, cache);
+}
 
-    const std::size_t n = static_cast<std::size_t>(nx) * ny;
-    const std::size_t idx = static_cast<std::size_t>(j) * nx + i;
-    double Uc[NVAR], YC[NS], TC = 1000.0, TvC = 1000.0;
-    for (int k = 0; k < NVAR; ++k) Uc[k] = U_in[static_cast<std::size_t>(k) * n + idx];
-    fast_cell_Y_T(d_mp, Uc, d_Tv[idx], is_neq, YC, TC, TvC);
-
-    double dU[NS];
-    for (int s = 0; s < NS; ++s) dU[s] = 0.0;
-    double dE = 0.0, dev = 0.0;
-
-    const int di[4] = {1, -1, 0, 0};
-    const int dj[4] = {0, 0, 1, -1};
-    #pragma unroll 1
-    for (int dir = 0; dir < 4; ++dir) {
-        int ni = i + di[dir], nj = j + dj[dir];
-        // 跳过域外邻居，相当于外边界上的组分扩散通量为零。
-        if (ni < 0 || ni >= nx || nj < 0 || nj >= ny) continue;
-        std::size_t id = static_cast<std::size_t>(nj) * nx + ni;
-        double Unb[NVAR], YN[NS], TN = 1000.0, TvN = 1000.0;
-        for (int k = 0; k < NVAR; ++k) Unb[k] = U_in[static_cast<std::size_t>(k) * n + id];
-        fast_cell_Y_T(d_mp, Unb, d_Tv[id], is_neq, YN, TN, TvN);
-        add_fick_inward_flux(d_mp, is_neq, le_override, inv_dx, YC, TC, TvC, YN, TN, TvN, dU, dE, dev);
-    }
-
-    double dt_loc = use_lts ? d_dt_cell[idx] : (*d_dt);
-    double fac = dt_loc * inv_dx;
-    double rho_old = 0.0, rho_new = 0.0, Un[NS];
-    for (int s = 0; s < NS; ++s) {
-        rho_old += Uc[s];
-        double v = Uc[s] + fac * dU[s];
-        if (v < 0.0) v = 0.0;
-        Un[s] = v;
-        rho_new += v;
-    }
-    double scale = (rho_new > 1e-30) ? (rho_old / rho_new) : 1.0;
-    for (int s = 0; s < NS; ++s) U_out[static_cast<std::size_t>(s) * n + idx] = Un[s] * scale;
-    U_out[IDX_RHOU  * n + idx] = Uc[IDX_RHOU];
-    U_out[IDX_RHOV * n + idx] = Uc[IDX_RHOV];
-    U_out[IDX_RHOE * n + idx] = Uc[IDX_RHOE] + fac * dE;
-    double ev_new = is_neq ? (Uc[IDX_RHOEV] + fac * dev) : Uc[IDX_RHOEV];
-    if (ev_new < 0.0) ev_new = 0.0;
-    U_out[IDX_RHOEV * n + idx] = ev_new;
+__global__ void species_diffusion_kernel(fick::Grid grid, bool neq, double le, const double* cache,
+                                          const double* dt, const double* local, double* u) {
+    const std::size_t p = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (p < grid.size()) fick::update(grid, d_mp, neq, le, cache, *dt, local, p, u);
 }
 
 // 每次处理源项前清空两级计数器，背景和前景依次复用。
@@ -525,7 +481,7 @@ __global__ __launch_bounds__(256)
 void cfl_and_smokefoil_kernel(
     std::size_t n, bool is_neq, bool use_diff, double le_override,
     double cfl, double dt_max, double dx_uniform, double wy_mesh,
-    const double* __restrict__ d_hmin_opt,
+    const double* __restrict__ d_hmin_opt, const fick::Metric* __restrict__ diffusion,
     const double* __restrict__ U,
     double* __restrict__ Tv_hint,
     double* __restrict__ p_max,
@@ -575,7 +531,8 @@ void cfl_and_smokefoil_kernel(
         const float h = static_cast<float>(d_hmin_opt ? d_hmin_opt[idx] : dx_uniform);
         float spd = fabsf(u) + fabsf(v - static_cast<float>(wy_mesh)) + 2.0f * a;
         if (use_diff) {
-            float d_spd = 4.0f * static_cast<float>(max_species_diffusivity(rho, T, le_override)) / h;
+            const float bound = diffusion ? fmaxf(4.f / h, h * float(diffusion[idx].stiffness)) : 4.f / h;
+            float d_spd = bound * static_cast<float>(max_species_diffusivity(rho, T, le_override));
             if (d_spd > spd) spd = d_spd;
         }
         my_dt = static_cast<float>(cfl) * h / fmaxf(spd, 1.0f);
@@ -731,10 +688,6 @@ int main(int argc, char** argv) try {
         }
         nx = curv_host.nx;
         ny = curv_host.ny;
-        if (cfg.use_overset) {
-            std::cerr << "NOTE: --overset is supported on Cartesian background; disabling overset with --grid.\n";
-            cfg.use_overset = false;
-        }
     } else {
         if (std::round(cfg.Lx / cfg.dx) > INT_MAX-32 || std::round(cfg.Ly / cfg.dx) < 1)
             throw std::invalid_argument("Invalid grid dimension for --dx");
@@ -781,8 +734,12 @@ int main(int argc, char** argv) try {
         return (fg ? overset_fg_kind(ov, i) : overset_bg_kind(ov, i)) == overset_detail::field;
     });
     const size_t history_bytes = cfg.run.save.empty() ? 0 : cp.layout.count() * sizeof(double);
+    std::vector<fick::Metric> host_diffusion;
+    if (cfg.use_diffusion && use_curv) host_diffusion = fick::metrics(curv_host);
+    const size_t diffusion_bytes = host_diffusion.size() * sizeof(fick::Metric);
     reliability::Performance perf("odw2d_gpu", n + nf,
-                                  history_bytes + points.bytes() + reliability::History::bytes(cfg.run, n) +
+                                  history_bytes + diffusion_bytes + points.bytes() +
+                                  reliability::History::bytes(cfg.run, n) +
                                   device_bytes2d(options, nx, ny, nf, vt.bytes(), curv_host));
     if (cfg.run.dry) {
         initial_2d(cfg, mp, curv_host, nx, n, nf, fg_centre);
@@ -790,6 +747,12 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (use_curv) curv_dev.upload(curv_host);
+    fick::Metric* diffusion = nullptr;
+    if (diffusion_bytes) {
+        CK(cudaMalloc(&diffusion, diffusion_bytes));
+        CK(cudaMemcpy(diffusion, host_diffusion.data(), diffusion_bytes, cudaMemcpyHostToDevice));
+        std::vector<fick::Metric>().swap(host_diffusion);
+    }
     double* history = nullptr;
     if (history_bytes) CK(cudaMalloc(&history, history_bytes));
     Failure2D *failure, status{0, -1, 0, 0};
@@ -982,7 +945,7 @@ int main(int argc, char** argv) try {
     auto update_cfl = [&](double wy) {
         cfl_and_smokefoil_kernel<<<cfl_blocks, 256, 0, stream>>>(
             n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dt_max, cfg.dx, wy,
-            use_curv ? curv_dev.d_hmin : nullptr,
+            use_curv ? curv_dev.d_hmin : nullptr, diffusion,
             d_U, d_Tv, d_pmax, d_dt_cell, d_bdt, d_bT, d_bdT);
         update_dt_device_kernel<<<1, 256, 0, stream>>>(cfl_blocks, d_bdt, d_bT, d_bdT, d_dt, d_stats3);
     };
@@ -1132,11 +1095,16 @@ int main(int argc, char** argv) try {
             std::swap(d_U, d_U1);
         }
 
-        if (cfg.use_diffusion && !use_curv) {
-            species_diffusion_kernel<<<grd_conv, blk_conv, 0, stream>>>(
-                nx, ny, inv_dx, cfg.is_neq, cfg.lewis_num, cfg.use_lts, d_dt, d_dt_cell, d_Tv, d_U, d_U1);
-            std::swap(d_U, d_U1);
-        }
+        auto diffuse = [&](fick::Grid grid, const double* dt, const double* local,
+                           double* u, const double* tv, double* cache) {
+            const int blocks = int((grid.size() + 255) / 256);
+            diffusion_cache<<<blocks, 256, 0, stream>>>(grid.size(), cfg.is_neq, u, tv, cache);
+            species_diffusion_kernel<<<blocks, 256, 0, stream>>>(
+                grid, cfg.is_neq, cfg.lewis_num, cache, dt, local, u);
+        };
+        if (cfg.use_diffusion)
+            diffuse({nx, ny, cfg.dx, curv_dev.d_area, diffusion, cfg.use_overset ? ov.d_bg_iblank : nullptr},
+                    d_dt, cfg.use_lts ? d_dt_cell : nullptr, d_U, d_Tv, d_U1);
 
         // 每个子步开始前由背景填前景边缘，全部子步完成后回填背景。
         if (cfg.use_overset) {
@@ -1165,6 +1133,9 @@ int main(int argc, char** argv) try {
                         d_mp_dev, ov.d_Tv_fg, fg_sst.d_mut, ov.d_U_fg, ov.d_U1_fg, frame);
                     std::swap(ov.d_U_fg, ov.d_U1_fg);
                 }
+                if (cfg.use_diffusion)
+                    diffuse({ov.fg_nx, ov.fg_ny, ov.fg_dx, nullptr, nullptr, ov.d_fg_iblank},
+                            d_dt_fg, nullptr, ov.d_U_fg, ov.d_Tv_fg, ov.d_U1_fg);
                 enqueue_source(1.0, ov.fg_size(), false, d_dt_fg, nullptr,
                                ov.d_fg_iblank, d_fg_act_idx, d_fg_stiff_idx, d_fg_stiff_trem,
                                ov.d_U_fg, ov.d_Tv_fg, d_fg_taum, true);
@@ -1373,6 +1344,7 @@ int main(int argc, char** argv) try {
     if (step10_exec) cudaGraphExecDestroy(step10_exec);
     if (step10_graph) cudaGraphDestroy(step10_graph);
     cudaStreamDestroy(stream);
+    if (diffusion) cudaFree(diffusion);
     curv_dev.free_dev();
     sst.free_dev();
     if (cfg.use_overset) {

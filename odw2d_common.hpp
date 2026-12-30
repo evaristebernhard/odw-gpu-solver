@@ -46,7 +46,7 @@ inline int print_help(const char* program, bool three_d) {
                      "  --grid 文件.xyz       导入单块 Plot3D 曲线网格，停用 Overset\n"
                      "  --wedge_x X           底壁起点（m），此前为对称边界（默认 -1e30，全段为壁）\n"
                      "  --top_outflow 0|1     顶边 0 指定来流（默认），1 零梯度出流\n"
-                     "  --diff 0|1 --le Le    笛卡尔网格 Fick 扩散，Le≤0 时按组分取值\n"
+                     "  --diff 0|1 --le Le    笛卡尔、Plot3D 及重叠网格 Fick 扩散，Le≤0 时按组分取值\n"
                      "  --lts 0|1             局部时间步，供稳态计算使用\n"
                      "  --turb 0|1|2          0 层流，1 代数模型，2 k-ω SST\n"
                      "  --pysr 0|1            修正涡黏度，系数用 --pysr_c0 至 --pysr_c3\n"

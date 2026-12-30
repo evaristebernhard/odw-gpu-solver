@@ -185,6 +185,19 @@ The CSV records both temperatures, pressure, density, energy densities and every
 
 Only the built-in single-temperature mechanism can be exported. The optional `python3 tests/cantera_checks.py` comparison uses [Cantera production rates](https://cantera.org/stable/python/kinetics.html#cantera.Kinetics.net_production_rates) and [SciPy BDF](https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.solve_ivp.html) with the solver's translational, rotational and vibrational energy law. It checks integration of the same rate data, leaving the mechanism parameters and two-temperature corrections unvalidated against experiments. These libraries are optional for the solver.
 
+## 2D species diffusion
+
+```bash
+python3 gen_plot3d_sample.py channel.xyz --nx 40 --ny 20
+./odw2d_cpu --grid channel.xyz --diff 1 --mode neq --T1 700 --Tv1 500 \
+  --init_box x=0:0.002,phi=1.8 --dry_run 1
+```
+
+- `--diff 1` enables a separate explicit mixture diffusion step with enthalpy transport and, in NEQ mode, vibrational energy transport. Use `--le 1` to set a uniform Lewis number. The default uses the built-in H₂/air table or unity for a custom mechanism. The exterior diffusive flux is zero. These flags are for the 2D programs.
+- Cartesian, single-block Plot3D and Cartesian backgrounds with rotated overset patches use the same CPU/CUDA face operator. Plot3D uses area-weighted faces with a transverse correction on nonorthogonal grids. Degenerate face geometry is rejected in preflight. A Plot3D background and `--overset 1` cannot be combined.
+- A correction velocity removes net species mass flux. Both sides use the smaller local step for diffusion under LTS. A common per-face limiter restricts outgoing species and vibrational energy to the available inventory. Each foreground substep uses its own spacing and time increment. Interpolation between overset grids can still change the composite inventory.
+- Earlier diffusion checkpoints used a different face update and could omit the Plot3D or foreground step. The model check rejects these. Start a fresh case when switching to the new diffusion operator.
+
 ## Custom gas mechanisms
 
 Choose either input format. Cantera `.yaml` and `.yml` require PyYAML. CHEMKIN uses the Python standard library. Omit `--therm` for an inline thermo section.
