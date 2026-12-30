@@ -11,12 +11,38 @@
 
 namespace odw2d {
 
+// Both owners of an interior face must apply the same diffusive impulse,
+// including when their local steps or transport coefficients differ.
+ODW_HD float viscous_weight(float q, float mass, float heat, float mu, float kappa, float D) {
+    return fminf(q, fminf(0.2f*mass/fmaxf(2.f*mu, D), 0.2f*heat/fmaxf(kappa, 1e-30f)));
+}
+
+ODW_HD float turbulent_vib(const SpeciesData& sp, float T) {
+    float e = 0.f;
+    #pragma unroll 1
+    for (int m = 0; m < sp.n_modes; ++m) {
+        const float theta = float(sp.theta_v[m]);
+        e += float(sp.g_v[m])*float(sp.R)*theta*oscillator_population(theta/fmaxf(T, 50.f));
+    }
+    return e;
+}
+
+ODW_HD float turbulent_enthalpy(const SpeciesData& sp, float T, bool neq) {
+    const float h = float(sp.hf0) + (float(sp.cv_tr) + float(sp.R))*T;
+    // In 2T the separately transported vibrational energy is added once to E.
+    return neq ? h : h + turbulent_vib(sp, T);
+}
+
 // Foreground stencils use local axes. Stored momentum stays in world axes.
 struct TransportFrame {
     const int* mask = nullptr;
     float c = 1, s = 0;
+    float y0 = 0.f;
 
     ODW_HD bool receptor(std::size_t p) const { return mask && mask[p] != 1; }
+    ODW_HD float wall_distance(int i, int j, float dx) const {
+        return fmaxf(.5f*dx, y0 + ((i+.5f)*s + (j+.5f)*c)*dx);
+    }
     ODW_HD void local(float& u, float& v) const {
         if (!mask) return;
         float x = c*u + s*v;

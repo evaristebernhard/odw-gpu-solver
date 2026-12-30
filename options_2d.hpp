@@ -63,10 +63,8 @@ inline Options2D parse_options_2d(int argc, char** argv) {
         else if (arg == "--prt") tcfg.Pr_t = number();
         else if (arg == "--sct") tcfg.Sc_t = number();
         // 入口湍流量和 PaSR 混合参数在此设置。
-#ifndef __CUDACC__
         else if (arg == "--sst_kin") kin = number();
         else if (arg == "--sst_win") win = number();
-#endif
         else if (arg == "--pasr") pasr.enabled = flag();
         else if (arg == "--pasr_cmix") pasr.C_mix = float(number());
         else if (arg == "--pasr_kmin") pasr.kappa_min = float(number());
@@ -86,7 +84,8 @@ inline Options2D parse_options_2d(int argc, char** argv) {
     if (cfg.use_overset && !cfg.grid_file.empty())
         throw std::invalid_argument("--overset requires a Cartesian background and cannot be combined with --grid");
     if (mode > 2 || cfg.snap_interval < 0 || !std::isfinite(pasr.C_mix)
-        || !(tcfg.Pr_t > 0 && tcfg.Sc_t > 0 && kin > 0 && win > 0)
+        || !(tcfg.Pr_t > 0 && tcfg.Sc_t > 0 && float(kin) > 0 && float(win) > 0
+             && std::isfinite(float(kin)) && std::isfinite(float(win)))
         || !(pasr.C_mix >= 0 && pasr.kappa_min >= 0 && pasr.kappa_min <= 1))
         throw std::invalid_argument("Invalid simulation parameters");
     tcfg.enabled = mode != 0;

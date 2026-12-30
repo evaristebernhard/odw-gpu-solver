@@ -305,7 +305,7 @@ void vt_active_gridstride_kernel(
 __global__ __launch_bounds__(256)
 void compute_pasr_taum_kernel(
     int nx, int ny, double inv_dx, bool is_neq,
-    int turb_mode, GpuTurbConfig tcfg, PaSRConfig pcfg,
+    int turb_mode, GpuTurbConfig tcfg, PaSRConfig pcfg, TransportFrame frame,
     const int* __restrict__ d_active_cnt,
     const int* __restrict__ active_idx,
     const double* __restrict__ d_hmin_opt,
@@ -321,11 +321,13 @@ void compute_pasr_taum_kernel(
     const std::size_t idx = static_cast<std::size_t>(active_idx[a_it]);
     if (!pcfg.enabled || turb_mode <= 0) { d_taum[idx] = 0.0f; continue; }
 
-    float rho = 0.0f, cv_r = 0.0f, hf0_r = 0.0f;
+    float rho = 0.0f, cv_r = 0.0f, hf0_r = 0.0f, R_r = 0.0f, species[NS];
     #pragma unroll 1
     for (int sp = 0; sp < NS; ++sp) {
         float rs = static_cast<float>(d_U[static_cast<std::size_t>(sp) * n + idx]);
         if (rs < 0.0f) rs = 0.0f;
+        species[sp] = rs;
+        R_r += rs * float(d_mp.sp[sp].R);
         rho   += rs;
         cv_r  += rs * static_cast<float>(d_mp.sp[sp].cv_tr);
         hf0_r += rs * static_cast<float>(d_mp.sp[sp].hf0);
@@ -338,7 +340,9 @@ void compute_pasr_taum_kernel(
     const float hf0   = hf0_r * inv_rho;
     const float e_int = static_cast<float>(d_U[IDX_RHOE * n + idx]) * inv_rho - 0.5f * (u * u + v * v);
     const float ev = is_neq ? fmaxf(0.0f, static_cast<float>(d_U[IDX_RHOEV * n + idx]) * inv_rho) : 0.0f;
-    const float T  = fminf(fmaxf((e_int - ev - hf0) / cv_tr, 100.0f), 30000.0f);
+    float cv = cv_tr;
+    const float T = is_neq ? fminf(fmaxf((e_int - ev - hf0) / cv_tr, 100.0f), 30000.0f)
+                           : solve_T_eq_f32(&d_mp, species, inv_rho, cv_tr, hf0, e_int, 0.f, &cv);
     const float mu_lam = sutherland_mu_f32(T);
 
     if (turb_mode == 2 && d_k_opt && d_w_opt) {
@@ -364,6 +368,7 @@ void compute_pasr_taum_kernel(
         }
         if (r < 1e-10f) r = 1e-10f;
         ro = r; uo = static_cast<float>(d_U[IDX_RHOU * n + id]) / r; vo = static_cast<float>(d_U[IDX_RHOV * n + id]) / r;
+        frame.local(uo, vo);
     };
     float ul, vl, rl, ur, vr, rr, ub, vb, rb, ut, vt, rt;
     vel_at(il, j, ul, vl, rl); vel_at(ir, j, ur, vr, rr);
@@ -375,8 +380,9 @@ void compute_pasr_taum_kernel(
     const float drdx = (rr - rl) * inv_2h, drdy = (rt - rb) * inv_2h;
     const float shear = dudy + dvdx;
     const float S_mag = sqrtf(fmaxf(2.0f * (dudx * dudx + dvdy * dvdy) + shear * shear, 0.0f));
-    const float yw = d_ywall_opt ? static_cast<float>(d_ywall_opt[idx]) : ((static_cast<float>(j) + 0.5f) * h);
-    const float a  = sqrtf(490.0f * T);
+    const float yw = d_ywall_opt ? static_cast<float>(d_ywall_opt[idx]) : frame.wall_distance(i,j,h);
+    const float R = R_r * inv_rho;
+    const float a = sqrtf((1.f+R/cv)*R*T);
     const float mu_t = compute_cell_mu_t_f32(rho, mu_lam, a, dudx, dudy, dvdx, dvdy, drdx, drdy, h, yw, tcfg);
     d_taum[idx] = pasr_tau_mix_alg_f32(rho, mu_lam, mu_t, S_mag, pcfg.C_mix);
     }
@@ -816,6 +822,8 @@ int main(int argc, char** argv) try {
     // Optional 2-equation kOmegaSST device state (--turb 2)
     SSTDevice sst;
     if (turb_mode == 2) {
+        sst.k_in = options.kin;
+        sst.omega_in = options.win;
         sst.allocate(nx, ny, cfg.dx, use_curv ? curv_host.y_wall.data() : nullptr);
     }
 
@@ -829,6 +837,10 @@ int main(int argc, char** argv) try {
     // 按两套网格的间距比确定每个背景步中的前景子步数。
     if (cfg.use_overset) {
         CK(ov.allocate(nx, ny, cfg.dx, ov_cfg));
+        fg_tcfg.i_wedge = 0;
+        while (fg_tcfg.i_wedge < ov.fg_nx &&
+               ov.x0 + (fg_tcfg.i_wedge + 0.5)*ov.fg_dx*ov.cos_a < cfg.wedge_x)
+            ++fg_tcfg.i_wedge;
         if (turb_mode == 2) {
             std::vector<double> wall(ov.fg_size());
             for (int j = 0; j < ov.fg_ny; ++j)
@@ -837,15 +849,13 @@ int main(int argc, char** argv) try {
                     ov.fg_center(i, j, x, y);
                     wall[size_t(j)*ov.fg_nx+i] = std::max(y, 0.5*ov.fg_dx);
                 }
-            fg_tcfg.i_wedge = 0;
-            while (fg_tcfg.i_wedge < ov.fg_nx &&
-                   ov.x0 + (fg_tcfg.i_wedge + 0.5)*ov.fg_dx*ov.cos_a < cfg.wedge_x)
-                ++fg_tcfg.i_wedge;
+            fg_sst.k_in = options.kin;
+            fg_sst.omega_in = options.win;
             fg_sst.allocate(ov.fg_nx, ov.fg_ny, ov.fg_dx, wall.data());
-            if (pcfg.enabled) {
-                CK(cudaMalloc(&d_fg_taum, ov.fg_size() * sizeof(float)));
-                CK(cudaMemset(d_fg_taum, 0, ov.fg_size() * sizeof(float)));
-            }
+        }
+        if (pcfg.enabled) {
+            CK(cudaMalloc(&d_fg_taum, ov.fg_size() * sizeof(float)));
+            CK(cudaMemset(d_fg_taum, 0, ov.fg_size() * sizeof(float)));
         }
         ov_substeps = std::max(1, static_cast<int>(std::ceil(cfg.dx / ov.fg_dx)));
         if (cfg.chem) {
@@ -858,6 +868,7 @@ int main(int argc, char** argv) try {
     cudaStream_t stream = nullptr;
     CK(cudaStreamCreate(&stream));
 
+    const TransportFrame fg_frame{ov.d_fg_iblank, float(ov.cos_a), float(ov.sin_a), float(ov.y0)};
     init_field_kernel<<<cfl_blocks, 256, 0, stream>>>(n, cfg.initial_tv(), cfg.p1, d_U, d_Tv, d_pmax, d_time);
     auto refresh_faces = [&]() {
         update_inlet<<<(nx + ny + 127) / 128, 128, 0, stream>>>(
@@ -1014,7 +1025,8 @@ int main(int argc, char** argv) try {
             const SSTDevice& model = foreground ? fg_sst : sst;
             compute_pasr_taum_kernel<<<persistent_blocks, 256, 0, stream>>>(
                 foreground ? ov.fg_nx : nx, foreground ? ov.fg_ny : ny,
-                foreground ? 1.0/ov.fg_dx : inv_dx, cfg.is_neq, turb_mode, tcfg, pcfg,
+                foreground ? 1.0/ov.fg_dx : inv_dx, cfg.is_neq, turb_mode, foreground ? fg_tcfg : tcfg,
+                pcfg, foreground ? fg_frame : TransportFrame{},
                 d_active_cnt, act_idx, use_curv ? curv_dev.d_hmin : nullptr,
                 use_curv ? curv_dev.d_ywall : model.d_ywall,
                 U_ptr, model.d_k, model.d_omega, taum_ptr);
@@ -1121,20 +1133,21 @@ int main(int argc, char** argv) try {
                     ov.geometry(), d_mp_dev, cfg.is_neq, d_dt_fg, ov.d_fg_iblank, ov.d_U_fg, ov.d_U1_fg, ov.d_pmax_fg);
                 overset_fg_step_rk2_kernel<2><<<fg_blocks, 256, 0, stream>>>(
                     ov.geometry(), d_mp_dev, cfg.is_neq, d_dt_fg, ov.d_fg_iblank, ov.d_U_fg, ov.d_U1_fg, ov.d_pmax_fg);
-                if (turb_mode == 2) {
+                if (fg_tcfg.enabled || fg_tcfg.noslip_wall) {
                     const int fx = ov.fg_nx, fy = ov.fg_ny;
                     const dim3 blocks((fx+BX-1)/BX, (fy+BY-1)/BY);
-                    const TransportFrame frame{ov.d_fg_iblank, float(ov.cos_a), float(ov.sin_a)};
-                    fg_tcfg.set_wall_velocity(wy_f, frame);
-                    sst_step_cartesian_tiled_kernel<<<blocks, blk_conv, 0, stream>>>(
-                        fx, fy, 1.0/ov.fg_dx, cfg.is_neq, fg_tcfg, false, d_dt_fg, nullptr,
-                        d_mp_dev, ov.d_U_fg, fg_sst.d_ywall, fg_sst.k_in, fg_sst.omega_in,
-                        fg_sst.d_k, fg_sst.d_omega, fg_sst.d_k1, fg_sst.d_omega1, fg_sst.d_mut, frame);
-                    std::swap(fg_sst.d_k, fg_sst.d_k1);
-                    std::swap(fg_sst.d_omega, fg_sst.d_omega1);
+                    fg_tcfg.set_wall_velocity(wy_f, fg_frame);
+                    if (turb_mode == 2) {
+                        sst_step_cartesian_tiled_kernel<<<blocks, blk_conv, 0, stream>>>(
+                            fx, fy, 1.0/ov.fg_dx, cfg.is_neq, fg_tcfg, false, d_dt_fg, nullptr,
+                            d_mp_dev, ov.d_U_fg, fg_sst.d_ywall, fg_sst.k_in, fg_sst.omega_in,
+                            fg_sst.d_k, fg_sst.d_omega, fg_sst.d_k1, fg_sst.d_omega1, fg_sst.d_mut, fg_frame);
+                        std::swap(fg_sst.d_k, fg_sst.d_k1);
+                        std::swap(fg_sst.d_omega, fg_sst.d_omega1);
+                    }
                     turbulent_viscous_step_tiled_kernel<<<blocks, blk_conv, 0, stream>>>(
                         fx, fy, 1.0/ov.fg_dx, cfg.is_neq, fg_tcfg, false, d_dt_fg, nullptr,
-                        d_mp_dev, ov.d_Tv_fg, fg_sst.d_mut, ov.d_U_fg, ov.d_U1_fg, frame);
+                        d_mp_dev, ov.d_Tv_fg, fg_sst.d_mut, ov.d_U_fg, ov.d_U1_fg, fg_frame);
                     std::swap(ov.d_U_fg, ov.d_U1_fg);
                 }
                 if (cfg.use_diffusion)

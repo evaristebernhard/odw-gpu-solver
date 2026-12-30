@@ -55,9 +55,8 @@ inline int print_help(const char* program, bool three_d) {
                      "  --py1 Y --py2 Y       笛卡尔网格两条探针线的高度\n";
 #ifdef __CUDACC__
         std::cout << "  --nograph 1           关闭 CUDA Graph\n";
-#else
-        std::cout << "  --sst_kin K --sst_win W   SST 入口湍动能和比耗散率\n";
 #endif
+        std::cout << "  --sst_kin K --sst_win W   SST 入口湍动能和比耗散率\n";
     }
     std::cout << "\n物理模型与时间推进\n"
                  "  --Ma1 M --p1 Pa       初始和来流马赫数、静压（基准值 7、101325 Pa）\n"

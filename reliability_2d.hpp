@@ -97,6 +97,7 @@ inline restart::Layout layout2d(const Options2D& o, int nx, int ny, int fx, int 
         // Older harmonic runs froze ALE speed for a GPU batch and integrated
         // wall position with the initial velocity of each interval.
         if (c.harmonic_motion()) inputs.model.fields(uint32_t(0x414c4502));
+        if (t.enabled || t.noslip_wall) inputs.model.fields(uint32_t(0x56495302));
         if (g.area.empty()) hash.add(&c.dx, sizeof(double));
         hash.array(g.x_node);
         hash.array(g.y_node);
@@ -212,7 +213,7 @@ inline size_t device_bytes2d(const Options2D& o, int nx, int ny, size_t fg, size
     size_t bytes = sizeof(MechParams) + sizeof(Failure2D) + doubles * sizeof(double) +
                    c.inflow.table.size() * sizeof(InflowPoint);
     if (fg) bytes += (fg + n) * sizeof(int);
-    if (o.pasr.enabled) bytes += (n + (o.mode == 2 ? fg : 0)) * sizeof(float);
+    if (o.pasr.enabled) bytes += (n + fg) * sizeof(float);
     if (c.chem) bytes += table + 2 * sizeof(int) + (n + fg) * (2 * sizeof(int) + sizeof(double));
     return bytes;
 }

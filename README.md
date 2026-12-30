@@ -204,6 +204,12 @@ python3 gen_plot3d_sample.py channel.xyz --nx 40 --ny 20
 - A correction velocity removes net species mass flux. Both sides use the smaller local step for diffusion under LTS. A common per-face limiter restricts outgoing species and vibrational energy to the available inventory. Each foreground substep uses its own spacing and time increment. Interpolation between overset grids can still change the composite inventory.
 - Earlier diffusion checkpoints used a different face update and could omit the Plot3D or foreground step. The model check rejects these. Start a fresh case when switching to the new diffusion operator.
 
+### Turbulent and thermal transport
+
+Both 2D backends accept `--turb 2 --sst_kin 100 --sst_win 1e5` for initial and inlet turbulent kinetic energy (m²/s²) and specific dissipation rate (1/s) on both grids. Use `--turb 1` for algebraic turbulence or `--turb 0 --noslip 1` for laminar viscosity and heat conduction. With only `--turb 0` the viscous step is off.
+
+`--sct` controls turbulent species diffusion. Independent molecular diffusion uses `--diff`. Turbulent species fluxes carry enthalpy, and in two-temperature mode the total energy includes the diffused vibrational energy. Viscous momentum, heat and species use one coefficient per face and the smaller of the two local time steps. The selected transport model also runs on the foreground grid. The model check rejects older 2D viscous and turbulent checkpoints.
+
 ## Custom gas mechanisms
 
 Choose either input format. Cantera `.yaml` and `.yml` require PyYAML. CHEMKIN uses the Python standard library. Omit `--therm` for an inline thermo section.

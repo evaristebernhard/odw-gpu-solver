@@ -470,10 +470,6 @@ static inline Vector2 mean_face(const Mesh& m, size_t p, bool jf) {
     return {float(0.5*(g.Sxi[i]+g.Sxi[i+1])),float(0.5*(g.Syi[i]+g.Syi[i+1]))};
 }
 
-static inline float limited_flux(float f, float mass, float heat, float mu, float K, float D) {
-    return std::min(f,std::min(0.2f*mass/std::max(2*mu,D),0.2f*heat/std::max(K,1e-30f)));
-}
-
 // Cache primitives and gradients once per cell, shared by all four faces.
 // 先恢复单元状态并更新涡黏度，再逐面累加应力、热流和组分通量。
 template<bool Curved>
@@ -536,21 +532,13 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
             const float mu=c.lam+c.mut, K=c.conductivity, rho=c.q.rho;
             const float u=c.q.u, v=c.q.v;
             const float mass=Curved ? float(m.grid.area[p])*rho:rho;
-            double fac;
-            if constexpr (Curved) {
-                fac=1./m.grid.area[p];
-            } else {
-                const float nu=std::max(std::max(mu,c.D)/rho,K/std::max(rho*c.q.cv,1.f));
-                const float dnum=c.dt*nu/(c.h*c.h);
-                fac=c.dt*(dnum>0.2f ? 0.2f/dnum:1.f)/c.h;
-            }
+            const double fac=Curved ? 1./m.grid.area[p] : 1.;
             double mx=0,my=0,E=0,ev=0,ds[NS]{};
             // 无滑移壁按相对速度求应力，能量方程计入移动壁面做功。
             if (!j && cfg.noslip_at(i)) {
                 const auto f=Curved ? m.fj[i]:Face{0,1,1};
-                float coeff=mu/c.y;
-                if constexpr (Curved)
-                    coeff=mu*limited_flux(c.dt*f.len/c.y,mass,mass*c.q.cv,mu,K,c.D);
+                const float q=Curved ? c.dt*f.len/c.y : c.dt/(c.h*c.y);
+                const float coeff=mu*viscous_weight(q,mass,mass*c.q.cv,mu,K,c.D);
                 const float du=u-cfg.wall_u, dv=v-cfg.wall_v;
                 const float un=(du*f.x+dv*f.y)/3.f;
                 mx-=coeff*(du+un*f.x);
@@ -577,7 +565,7 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
                     const float dn=ax*dx+ay*dy, dist=std::max(std::abs(dn),1e-30f);
                     const float skew=std::copysign(1.f,dn)*(ax*dy-ay*dx);
                     const float massb=float(m.grid.area[b])*z.q.rho, mub=z.lam+z.mut;
-                    coef=limited_flux(std::min(c.dt,z.dt)*f.len/dist,std::min(mass,massb),
+                    coef=viscous_weight(std::min(c.dt,z.dt)*f.len/dist,std::min(mass,massb),
                         std::min(mass*c.q.cv,massb*z.q.cv),std::max(mu,mub),
                         std::max(K,z.conductivity),std::max(c.D,z.D));
                     const float dut=0.5f*(ax*(g.uy+h.uy)-ay*(g.ux+h.ux));
@@ -589,12 +577,15 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
                     fx=qmu*(ax*tn-ay*tt);
                     fy=qmu*(ay*tn+ax*tt);
                 } else {
-                    coef=1/c.h;
-                    const float du=(z.q.u-u)*dir*coef, dv=(z.q.v-v)*dir*coef;
+                    const float inv_h=1.f/c.h, mub=z.lam+z.mut;
+                    coef=viscous_weight(std::min(c.dt,z.dt)*inv_h*inv_h,std::min(rho,z.q.rho),
+                        std::min(rho*c.q.cv,z.q.rho*z.q.cv),std::max(mu,mub),
+                        std::max(K,z.conductivity),std::max(c.D,z.D));
+                    const float du=(z.q.u-u)*dir*inv_h, dv=(z.q.v-v)*dir*inv_h;
                     const float ux=jf ? 0.5f*(g.ux+h.ux):du, vy=jf ? dv:0.5f*(g.vy+h.vy);
                     const float shear=jf ? du+0.5f*(g.vx+h.vx):dv+0.5f*(g.uy+h.uy);
                     const float tr=(2.f/3.f)*(ux+vy);
-                    const float mf=dir*0.5f*(mu+z.lam+z.mut);
+                    const float mf=dir*0.5f*(mu+mub)*coef*c.h;
                     fx=mf*(jf ? shear:2*ux-tr);
                     fy=mf*(jf ? 2*vy-tr:shear);
                 }
@@ -609,12 +600,7 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
                 for (int s=0; s<NS; ++s) {
                     const float flux=qD*(z.Y[s]-c.Y[s]);
                     ds[s]+=flux;
-                    if constexpr (Curved) {
-                        const auto& sp=mp.sp[s];
-                        float hs=float(sp.hf0)+float(sp.cv_tr+sp.R)*Tf;
-                        if (!neq && flux!=0) hs+=species_ev(sp,Tf);
-                        enthalpy+=hs*flux;
-                    }
+                    if (flux!=0) enthalpy+=turbulent_enthalpy(mp.sp[s],Tf,neq)*flux;
                 }
                 E+=enthalpy;
             }
@@ -630,7 +616,7 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
             m.frame.world(mx,my);
             out[IDX_RHOU*n+p]=U[IDX_RHOU*n+p]+fac*mx;
             out[IDX_RHOV*n+p]=U[IDX_RHOV*n+p]+fac*my;
-            out[IDX_RHOE*n+p]=U[IDX_RHOE*n+p]+fac*(Curved ? E+ev:E);
+            out[IDX_RHOE*n+p]=U[IDX_RHOE*n+p]+fac*(E+ev);
             out[IDX_RHOEV*n+p]=neq ? std::max(U[IDX_RHOEV*n+p]+fac*ev,0.):U[IDX_RHOEV*n+p];
         }
     }
@@ -734,14 +720,16 @@ struct Sources {
                 for (int s=0; s<NS; ++s) rho+=std::max(float(U[s*m.n+b]),0.f);
                 rho=std::max(rho,1e-10f);
                 struct Velocity { float rho,u,v; };
-                return Velocity{rho,float(U[IDX_RHOU*m.n+b])/rho,float(U[IDX_RHOV*m.n+b])/rho};
+                Velocity v{rho,float(U[IDX_RHOU*m.n+b])/rho,float(U[IDX_RHOV*m.n+b])/rho};
+                m.frame.local(v.u,v.v);
+                return v;
             };
             const Neighbors nb(p,p%m.nx,p/m.nx,m.nx,m.ny);
             const auto l=flow(nb.l), r=flow(nb.r), b=flow(nb.b), t=flow(nb.t);
             const float h=m.h(p), half=0.5f/h;
             const Gradient g{(r.u-l.u)*half,(t.u-b.u)*half,(r.v-l.v)*half,(t.v-b.v)*half,
                              (r.rho-l.rho)*half,(t.rho-b.rho)*half};
-            const float mut=algebraic(q.rho,lam,h,m.wall(p),g,std::sqrt(490.f*q.T),cfg);
+            const float mut=algebraic(q.rho,lam,h,m.wall(p),g,q.a,cfg);
             tau_m[p]=pasr_tau_mix_alg_f32(q.rho,lam,mut,g.strain(),pasr.C_mix);
         }
     }
@@ -968,6 +956,8 @@ struct Overset {
             sst.kin=background.kin;
             sst.win=background.win;
             sst.init(n);
+        }
+        if (model.enabled || model.noslip_wall) {
             tcfg=model;
             tcfg.i_wedge=wedge_start(nx,dx,grid,cfg.wedge_x);
             transport.emplace(nx,ny,dx,TransportFrame{fg_mask.data(),fi.x,fi.y});
@@ -1092,9 +1082,9 @@ int main(int argc, char** argv) try {
                    faces.size() * (sizeof(State) + sizeof(double)) +
                    (n + nf) * ((2 * NVAR + 2) * sizeof(double) + (cfg.chem ? sizeof(size_t) : 0));
     if (mode == 2)
-        bytes += (n + nf) * (4 * sizeof(float) + sizeof(SSTLocal)) + nf * (sizeof(Cell) + sizeof(double));
-    if (tcfg.enabled || tcfg.noslip_wall) bytes += n * sizeof(Cell);
-    if (pasr.enabled) bytes += (n + (mode == 2 ? nf : 0)) * sizeof(float);
+        bytes += (n + nf) * (4 * sizeof(float) + sizeof(SSTLocal));
+    if (tcfg.enabled || tcfg.noslip_wall) bytes += (n + nf) * sizeof(Cell) + nf * sizeof(double);
+    if (pasr.enabled) bytes += (n + nf) * sizeof(float);
     if (cfg.use_lts) bytes += n * sizeof(double);
     restart::Checkpoint cp(layout2d(options, mesh.nx, mesh.ny, ov.grid.nx, ov.grid.ny, mesh.grid, mp));
     if (!cfg.run.load.empty() || !cfg.run.save.empty()) bytes += 2 * cp.layout.count() * sizeof(double);

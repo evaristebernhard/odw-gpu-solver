@@ -13,7 +13,7 @@ namespace odw2d {
 // Optimized for GeForce RTX 5060 (sm_120, 1:64 FP64:FP32 throughput ratio):
 // 1. turbulent_viscous_step_tiled_kernel:
 //    - Loads 20x20 FP32 primitive halo + 18x18 FP32 species (s_Y[NS]) & ev tile ONCE
-//      into shared memory (~28.4 KB/block -> 0 neighbor global reads in 4-face loop!).
+//      into shared memory. LTS also reads the neighbor time step at each interior face.
 //    - Computes gradients, mu_t (algebraic+PySR or external kOmegaSST), viscous stress,
 //      heat flux, and turbulent species/ev diffusion 100% in FP32.
 //    - Accumulates conservative updates & species mass renormalization in FP64.
@@ -205,7 +205,7 @@ void turbulent_viscous_step_tiled_kernel(
             const float T = s_T[sy][sx];
             const float R = s_R[sy][sx];
             const float a = sqrtf((1.f + R / s_cv[sy][sx]) * R * T);
-            const float y_wall = (static_cast<float>(cj) + 0.5f) * dx_f;
+            const float y_wall = frame.wall_distance(ci, cj, dx_f);
             s_mut[gy][gx] = compute_cell_mu_t_f32(
                 s_rho[sy][sx], s_mul[sy][sx], a,
                 dudx, dudy, dvdx, dvdy, drhodx, drhody, dx_f, y_wall, tcfg);
@@ -238,22 +238,14 @@ void turbulent_viscous_step_tiled_kernel(
     const float kC   = mulC * cpC * (1.0f / 0.72f) + mutC * cpC * inv_Pr_t;
     const float dt_loc = static_cast<float>(use_lts ? d_dt_cell[idx] : (*d_dt));
 
-    // 根据本地步长限制扩散强度，避免显式更新跨过稳定性上限。
-    // Local diffusion-number stability clamp (<= 0.20) in FP32
-    const float inv_rhoC = 1.0f / rhoC;
-    const float nu_max = fmaxf(fmaxf(muC * inv_rhoC, kC / fmaxf(rhoC * cvC, 1.0f)), mutC * inv_rhoC * inv_Sc_t);
-    const float dnum = dt_loc * nu_max * inv_dx_f * inv_dx_f;
-    const float stab_scale = (dnum > 0.20f) ? (0.20f / dnum) : 1.0f;
-    const double fac = static_cast<double>(dt_loc * stab_scale * inv_dx_f);
-
-    float dMx = 0.0f, dMy = 0.0f, dE = 0.0f, dev = 0.0f;
-    float dYs[NS];
+    double dMx = 0.0, dMy = 0.0, dE = 0.0, dev = 0.0;
+    double dYs[NS];
     #pragma unroll
     for (int s = 0; s < NS; ++s) dYs[s] = 0.0f;
 
     const float evC = s_ev[gy][gx];
 
-    // Stage 3: 4-face flux loop — ZERO global memory reads, 100% FP32 shared-memory math!
+    // Each face uses one local time interval and one stability limit for both owners.
     const int di[4] = {1, -1, 0, 0};
     const int dj[4] = {0, 0, 1, -1};
     #pragma unroll 1
@@ -271,12 +263,20 @@ void turbulent_viscous_step_tiled_kernel(
         if (is_wall && !tcfg.noslip_at(i)) continue;
 
         const float mulN = s_mul[nsy][nsx];
-        const float mutN = s_mut[ngy][ngx];
-        const float mu_f  = 0.5f * (muC + mulN + mutN);
+        const float mutN = is_wall ? mutC : s_mut[ngy][ngx];
+        const float muN = mulN + mutN;
+        const float mu_f  = 0.5f * (muC + muN);
         const float mut_f = 0.5f * (mutC + mutN);
         const float cpN   = s_cv[nsy][nsx] + s_R[nsy][nsx];
         const float kN    = mulN * cpN * (1.0f / 0.72f) + mutN * cpN * inv_Pr_t;
         const float k_f   = 0.5f * (kC + kN);
+        const float dt_n = use_lts && is_interior_nb
+            ? float(d_dt_cell[std::size_t(nj)*nx+ni]) : dt_loc;
+        const float rhoN = s_rho[nsy][nsx];
+        const float h = is_wall ? frame.wall_distance(i,j,dx_f) : dx_f;
+        const float q = viscous_weight(fminf(dt_loc,dt_n)*inv_dx_f/h, fminf(rhoC,rhoN),
+            fminf(rhoC*cvC,rhoN*s_cv[nsy][nsx]), fmaxf(muC,muN),
+            fmaxf(kC,kN), fmaxf(mutC,mutN)*inv_Sc_t);
 
         const float uN = s_u[nsy][nsx];
         const float vN = s_v[nsy][nsx];
@@ -289,8 +289,8 @@ void turbulent_viscous_step_tiled_kernel(
 
         if (is_wall) {
             u_f = tcfg.wall_u; v_f = tcfg.wall_v;
-            dudy_f = (uC - u_f) * (2.0f * inv_dx_f);
-            dvdy_f = (vC - v_f) * (2.0f * inv_dx_f);
+            dudy_f = (uC - u_f) / h;
+            dvdy_f = (vC - v_f) / h;
             dudx_f = 0.0f; dvdx_f = 0.0f;
         }
 
@@ -299,22 +299,26 @@ void turbulent_viscous_step_tiled_kernel(
         const float tyy = mu_f * (2.0f * dvdy_f - (2.0f / 3.0f) * divu);
         const float txy = mu_f * (dudy_f + dvdx_f);
 
-        const float fx_mom = txx * nx_f + txy * ny_f;
-        const float fy_mom = txy * nx_f + tyy * ny_f;
-        const float q_cond = is_wall ? 0.0f : (k_f * (s_T[nsy][nsx] - TC) * inv_dx_f);
+        const float fx_mom = q*h * (txx * nx_f + txy * ny_f);
+        const float fy_mom = q*h * (txy * nx_f + tyy * ny_f);
+        const float q_cond = is_wall ? 0.0f : q * k_f * (s_T[nsy][nsx] - TC);
 
         dMx += fx_mom;
         dMy += fy_mom;
         dE  += (u_f * fx_mom + v_f * fy_mom) + q_cond;
 
         // 组分质量通量同时携带焓和振动能。
-        // Turbulent species + vibrational diffusion 100% from shared memory!
         if (is_interior_nb && mut_f > 0.0f) {
-            const float rhoD_t = (mut_f * inv_Sc_t) * inv_dx_f;
+            const float rhoD_t = (mut_f * inv_Sc_t) * q;
+            const float Tf = 0.5f * (TC + s_T[nsy][nsx]);
+            float enthalpy = 0.f;
             #pragma unroll 1
             for (int s = 0; s < NS; ++s) {
-                dYs[s] += rhoD_t * (s_Y[s][ngy][ngx] - s_Y[s][gy][gx]);
+                const float flux = rhoD_t * (s_Y[s][ngy][ngx] - s_Y[s][gy][gx]);
+                dYs[s] += flux;
+                if (flux != 0.f) enthalpy += turbulent_enthalpy(d_mp_ptr->sp[s], Tf, is_neq)*flux;
             }
+            dE += enthalpy;
             if (is_neq) {
                 dev += rhoD_t * (s_ev[ngy][ngx] - evC);
             }
@@ -327,7 +331,7 @@ void turbulent_viscous_step_tiled_kernel(
     for (int s = 0; s < NS; ++s) {
         const double Uc_s = U_in[static_cast<std::size_t>(s) * n + idx];
         rhoC_d += fmax(Uc_s, 0.0);
-        double v_s = Uc_s + fac * static_cast<double>(dYs[s]);
+        double v_s = Uc_s + dYs[s];
         if (v_s < 0.0) v_s = 0.0;
         Un[s] = v_s;
         rho_new += v_s;
@@ -338,11 +342,11 @@ void turbulent_viscous_step_tiled_kernel(
         U_out[static_cast<std::size_t>(s) * n + idx] = Un[s] * scale;
     }
     frame.world(dMx, dMy);
-    U_out[IDX_RHOU  * n + idx] = U_in[IDX_RHOU  * n + idx] + fac * static_cast<double>(dMx);
-    U_out[IDX_RHOV * n + idx] = U_in[IDX_RHOV * n + idx] + fac * static_cast<double>(dMy);
-    U_out[IDX_RHOE * n + idx] = U_in[IDX_RHOE * n + idx] + fac * static_cast<double>(dE);
+    U_out[IDX_RHOU * n + idx] = U_in[IDX_RHOU * n + idx] + dMx;
+    U_out[IDX_RHOV * n + idx] = U_in[IDX_RHOV * n + idx] + dMy;
+    U_out[IDX_RHOE * n + idx] = U_in[IDX_RHOE * n + idx] + dE + dev;
     const double Uc12 = U_in[IDX_RHOEV * n + idx];
-    double ev_new = is_neq ? (Uc12 + fac * static_cast<double>(dev)) : Uc12;
+    double ev_new = is_neq ? (Uc12 + dev) : Uc12;
     if (ev_new < 0.0) ev_new = 0.0;
     U_out[IDX_RHOEV * n + idx] = ev_new;
 }

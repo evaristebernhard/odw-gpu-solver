@@ -362,21 +362,6 @@ __global__ __launch_bounds__(CTBX * CTBY) void sst_step_curvilinear_tiled_kernel
 
 namespace curv_tile {
 
-__device__ __forceinline__ float vib(const SpeciesData& sp, float T) {
-    float e = 0.0f;
-    #pragma unroll 1
-    for (int m = 0; m < sp.n_modes; ++m) {
-        const float th = float(sp.theta_v[m]), x = th/fmaxf(T, 50.0f);
-        e += float(sp.g_v[m])*float(sp.R)*th*oscillator_population(x);
-    }
-    return e;
-}
-
-__device__ __forceinline__ float limit_q(float q, float mass, float heat,
-                                         float mu, float kappa, float D) {
-    return fminf(q, fminf(0.2f*mass/fmaxf(2.0f*mu, D), 0.2f*heat/fmaxf(kappa, 1e-30f)));
-}
-
 // Staggered i and j face planes include both sides of every halo cell.
 constexpr int faces = inner*(inner+1);
 // 两组面错位存放，取同一单元的高低两面时需区分跨度。
@@ -552,7 +537,7 @@ __global__ __launch_bounds__(CTBX * CTBY) void turbulent_viscous_curvilinear_til
         const float ax = dir*vec.x/len, ay = dir*vec.y/len;
         // 无滑移底壁按法向壁距估算应力，绝热条件下不加导热项。
         if (nj < 0) {
-            const float f = limit_q(s.dt[c]*len/wall_h, mass, mass*s.cv[c], mu, kappa[c], D);
+            const float f = viscous_weight(s.dt[c]*len/wall_h, mass, mass*s.cv[c], mu, kappa[c], D);
             const float dv = v - tcfg.wall_v;
             const float un = (u*ax+dv*ay)/3.0f;
             const double fy = -double(f*mu*(dv+un*ay));
@@ -567,7 +552,7 @@ __global__ __launch_bounds__(CTBX * CTBY) void turbulent_viscous_curvilinear_til
         const float dn = ax*dx + ay*dy, h = fmaxf(fabsf(dn), 1e-30f);
         const float skew = copysignf(1.0f, dn)*(ax*dy-ay*dx);
         const float mass_b = s.area[b]*q.rho[bp], mub = laminar(s.T[b])+s.mut[b], Db = s.mut[b]*invSc;
-        const float f = limit_q(fminf(s.dt[c], s.dt[b])*len/h, fminf(mass, mass_b),
+        const float f = viscous_weight(fminf(s.dt[c], s.dt[b])*len/h, fminf(mass, mass_b),
             fminf(mass*s.cv[c], mass_b*s.cv[b]), fmaxf(mu, mub), fmaxf(kappa[c], kappa[b]), fmaxf(D, Db));
         const float dut = 0.5f*(ax*(s.uy[c]+s.uy[b])-ay*(s.ux[c]+s.ux[b]));
         const float dvt = 0.5f*(ax*(s.vy[c]+s.vy[b])-ay*(s.vx[c]+s.vx[b]));
@@ -590,14 +575,14 @@ __global__ __launch_bounds__(CTBX * CTBY) void turbulent_viscous_curvilinear_til
             const float flux = qD*(s.Y[k][b]-s.Y[k][c]);
             ds[k] += double(flux);
             const auto& sp = d_mp_ptr->sp[k];
-            const float hs = float(sp.hf0)+(float(sp.cv_tr)+float(sp.R))*Tf;
+            const float hs = turbulent_enthalpy(sp, Tf, true);
             enthalpy += hs*flux;
         }
         if (!is_neq) {
             #pragma unroll 1
             for (int k = 0; k < NS; ++k) {
                 const float flux = qD*(s.Y[k][b]-s.Y[k][c]);
-                if (flux != 0.0f) enthalpy += vib(d_mp_ptr->sp[k], Tf)*flux;
+                if (flux != 0.0f) enthalpy += turbulent_vib(d_mp_ptr->sp[k], Tf)*flux;
             }
         }
         E += double(enthalpy);
