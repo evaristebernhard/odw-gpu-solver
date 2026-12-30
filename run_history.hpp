@@ -97,7 +97,7 @@ class History {
     std::ofstream out;
     std::vector<Partial> partials;
     size_t n = 0;
-    int last = -1;
+    SampleStamp last;
 #ifdef __CUDACC__
     Previous* previous = nullptr;
     Partial* device = nullptr;
@@ -146,8 +146,8 @@ class History {
 #endif
     template <class View> void sample(int step, double time, View view) {
         // On continuation, emit the loaded state once and suppress CFL replay.
-        if (!n || step <= last) return;
-        const bool initial = last < 0;
+        if (!n || !last.accepts(step, time)) return;
+        const bool initial = last.step < 0;
         const int count = int(partials.size());
 #ifdef __CUDACC__
         reduce_history<<<count, history_block>>>(view, n, previous, initial, device);
@@ -179,7 +179,7 @@ class History {
 #endif
         out << std::endl;
         if (!out) throw std::runtime_error("cannot write history CSV");
-        last = step;
+        last = {step, time};
     }
 };
 } // namespace reliability

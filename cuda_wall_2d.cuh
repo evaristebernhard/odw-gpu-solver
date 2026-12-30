@@ -121,7 +121,8 @@ struct Sample {
 };
 
 class History {
-    int last = -1, blocks = 0;
+    reliability::SampleStamp last;
+    int blocks = 0;
     Result* data = nullptr;
     std::ofstream out;
 
@@ -178,7 +179,7 @@ public:
     }
 
     void sample(int step, double time, const Sample& view) {
-        if (!blocks || step <= last) return;
+        if (!blocks || !last.accepts(step, time)) return;
         using namespace reliability::volume_cuda;
         reduce<false><<<blocks, width>>>(view, view.w.count, data);
         check(cudaGetLastError());
@@ -201,7 +202,7 @@ public:
         out << '\n';
         out.flush();
         if (!out) throw std::runtime_error("cannot write bottom wall CSV");
-        last = step;
+        last = {step, time};
     }
 };
 } // namespace odw2d::wall_cuda

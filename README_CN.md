@@ -171,6 +171,8 @@ python3 tools/odw_report.py runs/regions/case-0001 -o points.json --max-cells 0
 
 ### 在完整时间步后暂停
 
+GPU 续算时，历史、测点、壁面、截面和化学功率文件先记录读入状态，再跳过回放中较早或完全重复的状态。如果上次运行末步被 \`--tend\` 截短，延长时可能先补完同一个步号。在这种情况下，文件开头的两个样本步号相同，物理时间严格递增。请以时间和步号共同识别样本。若原步数上限已经达到，也要调高 \`--max_steps\` 才会继续推进。
+
 运行流场程序时可加 `--stop_file STOP --wall_limit_s 3600 --restart_save state.odwrst --perf_json perf.json`。两种停止条件可以单独使用。在工作目录创建名为 `STOP` 的普通文件即可请求暂停。程序不会删除标志文件，续算前要先移走标志，再加 `--restart_load state.odwrst`。
 
 - 若启动时已有标志文件，直接保留初场或读入的检查点，不重算。运行中，CPU 每步检查一次，二维 GPU 每批最多 10 步，三维 GPU 按 `--sync_batch` 检查。续算重放时先越过载入步，确保检查点不会回退。保存时已完成该步的化学更新和重叠网格交换。

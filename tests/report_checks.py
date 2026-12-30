@@ -229,6 +229,16 @@ class TestReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.select_view(data, *args)
 
+    def test_clipped_restart_step(self):
+        history = self.root/'history.csv'
+        history.write_text('step,time_s,mass_kg\n3,1e-6,10\n3,2e-6,11\n4,3e-6,12\n')
+        data = report.collect(self.root)['cases'][0]['history'][0]
+        self.assertEqual(data['values']['mass_kg'], [(3, 1e-6, 10.), (3, 2e-6, 11.), (4, 3e-6, 12.)])
+        for rows in ('3,1,1\n3,1,1', '3,1,1\n2,2,1', '2,1,1\n3,2,1\n3,3,1', '3,1,1\n3,2,1\n3,3,1'):
+            history.write_text('step,time_s,mass_kg\n'+rows+'\n')
+            with self.assertRaises(ValueError):
+                report.collect(self.root)
+
     def test_bad_data_rejected(self):
         for content in ['step,time_s,a,a\n0,0,1,2', 'step,time_s,a\n1,0,nan',
                         'step,time_s,a\n0,0,2\n0,1,9', 'step,time_s,a\n1,0,1\n2,0,9',

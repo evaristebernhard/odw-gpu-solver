@@ -103,8 +103,11 @@ def traces(path, kind, limit, selected=None, reactor_ids=None):
         step = int(row['step'])
         t = number(row['time_s'], where)
         group = groups.setdefault((tag, name), {'name': name, 'kind': tag, 'n': 0, 'values': {}})
-        if t < 0 or (group['n'] and (step <= group['step'] or t <= group['t'])):
-            raise ValueError(f'{where}: step and time must increase for {name}')
+        # A continuation can extend the step that originally hit --tend.
+        # Only the first nonzero step may occur twice, at distinct times.
+        extended = kind != 'reactors' and group['n'] == 1 and step > 0 and step == group['step']
+        if t < 0 or (group['n'] and ((step <= group['step'] and not extended) or t <= group['t'])):
+            raise ValueError(f'{where}: invalid sample order for {name} at step {step}, time {t}')
         if kind == 'points':
             if row['grid'] not in ('bg', 'fg') or not row['cell'].isdigit():
                 raise ValueError(f'{where}: invalid point location')

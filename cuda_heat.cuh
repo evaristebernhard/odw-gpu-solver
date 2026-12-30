@@ -158,8 +158,7 @@ class History {
     Summary* sums = nullptr;
     double* powers = nullptr;
     double* tile = nullptr;
-    struct Last { int step = -1; double time = 0.; };
-    Last last[2];
+    SampleStamp last[2];
 
     template<bool Reactions, class View>
     void run(View view, Grid grid, size_t n, int width) const {
@@ -212,7 +211,7 @@ class History {
     template<class View, class Locate>
     void sample(int step, double time, size_t n, View view, Grid grid, Locate locate) {
         auto& previous = last[grid.foreground];
-        if (!sums || !n || step < previous.step || (step == previous.step && time <= previous.time)) return;
+        if (!sums || !n || !previous.accepts(step, time)) return;
         const int width = blocks(n);
         if (powers) run<true>(view, grid, n, width);
         else run<false>(view, grid, n, width);

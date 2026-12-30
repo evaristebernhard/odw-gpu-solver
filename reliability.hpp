@@ -31,6 +31,20 @@ inline std::string csv_header(const std::string& name) {
     return quoted + '"';
 }
 
+// A restart first publishes the loaded state. CFL replay can visit earlier
+// steps, revisit the identical endpoint or extend the last clipped step.
+// Only the last of these advances time at an unchanged step number.
+struct SampleStamp {
+    int step = -1;
+    double time = -1.;
+    bool accepts(int next, [[maybe_unused]] double t) const {
+#ifdef __CUDACC__
+        if (next == step) return t > time;
+#endif
+        return next > step;
+    }
+};
+
 struct Options {
     mesh_quality::Limits quality;
     std::string save, load, perf, history, point_csv, stop_file, surface_csv, heat_csv;

@@ -20,7 +20,7 @@ class SurfaceHistory {
     vector<WallLoad> loads;
     bool moving_cut = false;
     double offset = 0;
-    int last = -1;
+    reliability::SampleStamp last;
     std::ofstream out;
 #ifdef __CUDACC__
     surface_cuda::Plan device;
@@ -152,7 +152,7 @@ public:
     }
 
     void sample(const PatchLayout& layout, const MechParams& mp, const Step& d, int step, double time) {
-        if (!enabled() || step <= last) return;
+        if (!enabled() || !last.accepts(step, time)) return;
         const auto& s = o.sim;
         const double dy = mesh_displacement(s, time);
 #ifdef __CUDACC__
@@ -166,7 +166,7 @@ public:
         }
         device.sample(o, d, step, time, patches, planes, loads);
         if (s.run.surface_csv.empty()) {
-            last = step;
+            last = {step, time};
             return;
         }
 #else
@@ -186,7 +186,7 @@ public:
             row(step, time, o.probes[j].name, planes[j], &o.probes[j], nullptr);
         out.flush();
         if (!out) throw std::runtime_error("cannot write surface CSV " + s.run.surface_csv);
-        last = step;
+        last = {step, time};
     }
 
     void report(bool show_patches) const {

@@ -159,19 +159,41 @@ def tile_boundary(tmp, exe):
 def advance(tmp, exe, dim):
     # One stationary source update. No extra output is allowed to change conserved state.
     base = BASE+GRID[dim]+'--max_steps 1 --dt_max 1e-10 --tend 1e-10 --out_fmt none '
+    logs = (HEAT+'--history_csv history.csv --history_species 1 --surface_csv surfaces.csv '
+            '--point_rates 1 --point_csv points.csv --point_probe probe:0.001,0.001'
+            + (',0.0001 ' if dim == 3 else ' '))
+    def at(time):
+        return [[row for row in read(tmp/name) if float(row['time_s']) == time]
+                for name in ('points.csv', 'history.csv', 'surfaces.csv', 'heat.csv')]
     run(tmp, exe, base+'--restart_save plain')
-    run(tmp, exe, base+HEAT+'--restart_save measured')
+    run(tmp, exe, base+logs+'--restart_save measured')
     assert (tmp/'plain').read_bytes() == (tmp/'measured').read_bytes()
+    direct = at(1.e-10)
+    assert all(direct)
     start, end = read(tmp/'heat.csv')
     assert start['step'] == '0' and end['step'] == '1'
     check_power(end)
     run(tmp, exe, base+HEAT+'--restart_load plain --init_only 1')
     assert read(tmp/'heat.csv') == [end]
     # Replaying the clipped final step can reach a later time at the same step number.
-    run(tmp, exe, base+HEAT+'--tend 5e-11 --restart_save clip')
-    clipped = read(tmp/'heat.csv')[-1]
-    run(tmp, exe, base+HEAT+'--restart_load clip --max_steps 2')
-    assert read(tmp/'heat.csv') == [clipped, end]
+    run(tmp, exe, base+logs+'--tend 5e-11 --restart_save clip')
+    clipped = at(5.e-11)
+    run(tmp, exe, base+logs+'--restart_load clip --max_steps 2 --restart_save replay')
+    assert (tmp/'replay').read_bytes() == (tmp/'plain').read_bytes()
+    for name, loaded, final, partial in zip(('points.csv', 'history.csv', 'surfaces.csv', 'heat.csv'),
+                                             at(5.e-11), at(1.e-10), clipped):
+        assert loaded and len(final) == len(loaded) == len(partial), (name, loaded, final)
+        assert read(tmp/name) == loaded + final, name
+        assert all(row['step'] == '1' for row in loaded+final)
+    # Norms use the previous accepted sample, which changes on continuation.
+    def physical(group):
+        return [{k: v for k, v in row.items() if not k.endswith('_rel_l2')}
+                for rows in group for row in rows]
+    assert physical(at(5.e-11)) == physical(clipped)
+    assert physical(at(1.e-10)) == physical(direct)
+    run(tmp, exe, base+logs+'--restart_load clip')
+    assert len(read(tmp/'history.csv')) == len(read(tmp/'heat.csv')) == len(read(tmp/'points.csv')) == 1
+    assert len(read(tmp/'surfaces.csv')) == len(clipped[2])
     print(exe, 'single update and checkpoint equivalence OK', flush=True)
 
 

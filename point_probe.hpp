@@ -70,7 +70,7 @@ class PointLog {
     std::vector<PointLocation> locations;
     std::vector<PointValues> values;
     std::ofstream out;
-    int last = -1;
+    SampleStamp last;
 #ifdef __CUDACC__
     PointIndex* device_cells = nullptr;
     PointValues* device_values = nullptr;
@@ -160,7 +160,7 @@ class PointLog {
         out << '\n' << std::setprecision(17);
     }
     template<class View> void sample(int step, double t, double dy, View view) {
-        if (!enabled() || step <= last) return;
+        if (!enabled() || !last.accepts(step, t)) return;
 #ifdef __CUDACC__
         const size_t n = locations.size();
         gather_points<<<(n + 63) / 64, 64>>>(device_cells, n, view, device_values);
@@ -202,7 +202,7 @@ class PointLog {
         }
         out.flush();
         if (!out) throw std::runtime_error("cannot write point probe CSV");
-        last = step;
+        last = {step, t};
     }
 };
 } // namespace reliability

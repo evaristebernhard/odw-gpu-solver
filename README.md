@@ -166,6 +166,8 @@ Open the self-contained HTML in a browser to inspect cells, sample traces, surfa
 
 ## v0.3 restart, probes and performance
 
+After a CUDA restart, use physical time together with the background step to identify a sample. A run clipped by \`--tend\` can continue to a later instant at the same step number. In that case the first two samples have distinct times and the same step. Earlier replay states and exact duplicates are omitted.
+
 All four executables support checkpoints and diagnostics. Keep the same mesh, mechanism, model, boundary conditions and time-stepping options when continuing. `--tend` and `--max_steps` are absolute limits. Use a fresh `--out` prefix to keep earlier snapshots and probe logs.
 
 Checkpoint format v2 checks species and reactions, parsed inlet profiles, grid connectivity, patch conditions and numerical settings before restoring fields. It rejects v1 development files that lack input checks. In 3D, keep `--snap` unchanged because it clips the time step. Use the same backend for bitwise comparisons.
