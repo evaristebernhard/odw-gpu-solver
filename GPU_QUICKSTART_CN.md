@@ -95,6 +95,19 @@ python3 tools/odw_case.py init examples/probe_rates_gpu.json --bin-dir "$bin" \
 head -n 3 "$out/heat/case-0001/heat.csv"
 ```
 
+### 在一个初场里区分放热与吸热
+
+[二维示例](examples/heat_regions_gpu.json)先以摩尔比设置冷空气，再按质量比叠加两个不同的区域。配比来自[人工构造的测试状态](examples/rates_gpu.csv)，仅用于核对组分、区域覆盖和放热率符号。
+
+```bash
+python3 tools/odw_case.py init examples/heat_regions_gpu.json --bin-dir "$bin" \
+  --out-dir "$out/regions-heat"
+python3 tools/odw_report.py "$out/regions-heat" --view zones --field heat_release_W_m3 \
+  -o "$out/regions-heat.html"
+```
+
+在 `heat.csv` 中应看到 1800 个活动单元，其中 160 个放热、800 个吸热、840 个放热率为零。可在测点页对照 `release`、`absorb`、`air` 三处的温度、质量分数和逐反应贡献。所有结果都在初始时刻取得，区域设置不会改变后续入口。
+
 ### 零步查看化学子步
 
 上面的三维示例把 `chem_preview_dt` 设为 1 ns。打开 `probes.html` 的“化学子步”页，可查看背景和前景中各自的最小建议子步、限制组分和坐标。背景网格有 756 个活动单元，其中 180 个低于温度阈值。前景网格有 754 个活动单元。这个诊断扫描所有活动单元，和测点数量无关。

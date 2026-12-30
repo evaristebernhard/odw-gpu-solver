@@ -1,0 +1,35 @@
+{
+  "solver": "odw2d_gpu",
+  "options": {
+    "dx": 0.0001,
+    "mode": "eq",
+    "chem": true,
+    "p1": 101325,
+    "T1": 300,
+    "Ma1": 0,
+    "theta": 0,
+    "init_box": [
+      "X_O2=1,X_N2=3.76",
+      "x=0.0006:0.0054,y=0.0005:0.0025,T=2200,p=81060,Y_H2=0.03,Y_H=0.0003,Y_O2=0.18,Y_O=0.0004,Y_OH=0.001,Y_H2O=0.03,Y_HO2=0.0002,Y_H2O2=0.0001,Y_N2=0.758",
+      "x=0.0015:0.0035,y=0.0011:0.0019,T=1450,p=202650,Y_H2=0.008,Y_H=0.0001,Y_O2=0.24,Y_O=0.0006,Y_OH=0.001,Y_H2O=0.07,Y_HO2=0.0002,Y_H2O2=0.0001,Y_N2=0.68"
+    ],
+    "point_probe": [
+      "release:0.00205,0.00155",
+      "absorb:0.00455,0.00155",
+      "air:0.00575,0.00155"
+    ],
+    "point_rates": true,
+    "rate_pairs": true,
+    "point_every": 1,
+    "heat_field": true,
+    "heat_reactions": true,
+    "heat_every": 1,
+    "history_species": true,
+    "mesh_quality": true,
+    "chem_preview_dt": 5e-8,
+    "max_steps": 1,
+    "dt_max": 1e-10,
+    "snap": 0,
+    "out_fmt": "both"
+  }
+}

@@ -8,6 +8,7 @@
 #include "cuda_run_resources.cuh"
 #include "cuda_chem_preview.cuh"
 #include "cuda_heat.cuh"
+#include "cuda_initial.cuh"
 #include "flux_hllc_fast.cuh"
 #include "diffusion_fick.cuh"
 #include "curvilinear_grid.cuh"
@@ -722,7 +723,10 @@ int main(int argc, char** argv) try {
     const size_t diffusion_bytes = host_diffusion.size() * sizeof(fick::Metric);
     wall_cuda::History wall_history;
     wall_history.plan(options, nx, curv_host, ov);
+    const size_t initial_bytes = cfg.run.load.empty() ?
+        initial_cuda::Regions::bytes(cfg.initial_boxes.size(), n, use_curv ? 2 : 0) : 0;
     reliability::Performance perf("odw2d_gpu", n + nf,
+                                  initial_bytes +
                                   reliability::heat_cuda::History::bytes(cfg.run, std::max(n, nf)) +
                                   reliability::chem_preview::bytes(cfg.run.chem_preview_dt, std::max(n,nf)) +
                                   history_bytes + diffusion_bytes + points.bytes() + wall_history.bytes() +
@@ -865,10 +869,21 @@ int main(int argc, char** argv) try {
             nf, cfg.initial_tv(), cfg.p1, ov.d_U_fg, ov.d_Tv_fg, ov.d_pmax_fg, nullptr);
     }
 
-    if (!cfg.initial_boxes.empty()) {
+    if (!cfg.initial_boxes.empty() && !cfg.run.load.empty()) {
+        // Validate coverage without overwriting a restart with initial data.
+        initial_2d(cfg, mp, curv_host, nx, n, nf, fg_centre);
+    } else if (!cfg.initial_boxes.empty()) {
         CK(cudaStreamSynchronize(stream));
-        initial_2d(cfg, mp, curv_host, nx, n, nf, fg_centre,
-                   {d_U, d_Tv, d_pmax}, {ov.d_U_fg, ov.d_Tv_fg, ov.d_pmax_fg});
+        InitialField field(cfg.initial_boxes, mp, base_inflow(cfg), cfg.is_neq, cfg.theta_deg, 2);
+        initial_cuda::Regions regions(field, cfg.initial_boxes, n, use_curv ? 2 : 0);
+        initial_cuda::Field2D bg{n, d_U, d_Tv, d_pmax};
+        if (use_curv)
+            regions.irregular({curv_host.xc.data(), curv_host.yc.data(), nullptr}, n, false, bg);
+        else
+            regions.regular({nx, cfg.dx}, false, bg);
+        if (nf) regions.regular({ov.fg_nx, ov.fg_dx, ov.x0, ov.y0, ov.cos_a, ov.sin_a}, true,
+                                {nf, ov.d_U_fg, ov.d_Tv_fg, ov.d_pmax_fg});
+        field.report();
     }
 
     double h_time = 0., y_wall = 0.;

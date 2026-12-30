@@ -52,8 +52,15 @@ struct Inputs {
         if (!c.initial_boxes.empty()) {
             inflow.name("initial_boxes");
             inflow.fields(uint64_t(c.initial_boxes.size()));
-            for (const auto& b : c.initial_boxes)
+            for (const auto& b : c.initial_boxes) {
                 inflow.fields(b.lo, b.hi, b.p, b.T, b.Tv, b.Mach, b.phi, b.has_theta, b.theta);
+#ifdef __CUDACC__
+                if (b.basis) {
+                    inflow.name("initial_composition");
+                    inflow.fields(b.basis, b.composition);
+                }
+#endif
+            }
         }
 #ifdef ODW_CUSTOM_MECH
         inflow.fields(mp.inflow_y);

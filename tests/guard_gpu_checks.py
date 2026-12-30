@@ -15,7 +15,8 @@ RESULT = re.compile(r'cuda_guards allocated=(\d+) checked=(\d+) live=(\d+) damag
 COMMON = '--mode neq --chem 1 --chem_preview_dt 5e-8 --perf_json perf.json '
 FLOW = ('--T1 1800 --Tv1 1200 --Ma1 1.2 --theta 0 --out_fmt none --snap 0 '
         '--init_box x=0.0018:0.0022,T=2300,Tv=700,Mach=0,p=88000,phi=0.5 '
-        '--init_box x=0.0048:0.006,T=300,Tv=300 --diff 1 --mesh_quality 1 '
+        '--init_box x=0.0048:0.006,T=300,Tv=300 '
+        '--init_box x=0.0054:0.006,T=300,Tv=300,Y_O2=23,Y_N2=77 --diff 1 --mesh_quality 1 '
         '--point_csv points.csv --point_rates 1 --rate_pairs 1 --history_csv history.csv '
         '--history_species 1 --heat_csv heat.csv --heat_reactions 1 '
         '--check_conservation 1 --restart_save state.odwrst ')

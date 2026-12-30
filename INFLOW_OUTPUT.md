@@ -20,7 +20,15 @@ An example is `--init_box 'x=0:0.003,y=0.001:0.002,T=900,Mach=0'`.
   zero, including Plot3D, imported unstructured and rotated foreground grids.
 - Specify at least one of `p` (Pa), `T`, `Tv` (100 to 30000 K), `Mach`,
   `theta` (degrees from +x toward −y) and built-in H₂/air `phi`. Velocity
-  is in the xy plane. Custom mechanisms retain their fixed composition.
+  is in the xy plane.
+- The CUDA solvers also accept a composition on its own or with other
+  state entries. Use either mole ratios (`X_O2=1,X_N2=3.76`) or mass
+  ratios (`Y_H2O=1,Y_N2=3`) per box. Use exact species names from the
+  built-in or generated mechanism. Supply nonnegative finite values
+  with a positive finite sum. The solver normalizes them and sets all
+  unlisted species to zero. Mixing bases, repeating keys or combining
+  explicit species with `phi` in one box is an error. This sets only the
+  initial interior. Inlet composition still follows the inlet settings.
 - Each region independently inherits missing entries from the uniform base.
   Tv follows the region's T unless set by `--Tv1` or the region itself.
   Independent Tv requires NEQ and vibrational modes. The last matching box

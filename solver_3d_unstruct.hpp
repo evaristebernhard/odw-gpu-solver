@@ -904,11 +904,29 @@ inline int solve(const Options& o) {
     int step = 0, retries = 0, snap = 0;
     restart::Checkpoint cp(layout3d(o, m, ov, mp));
     cp.initialize(s);
+#ifdef __CUDACC__
+    const size_t largest_grid = std::max(m.ncells, ov.fg.ncells);
+    const size_t initial_bytes = s.run.load.empty() ?
+        initial_cuda::Regions::bytes(s.initial_boxes.size(), largest_grid, 3) : 0;
+#endif
     if (!s.initial_boxes.empty()) {
         InitialField field(s.initial_boxes, mp, base_inflow(s), s.is_neq, s.theta_deg, 3);
         const bool check_only = mem.plan || !s.run.load.empty();
-        apply_boxes_3d(field, m, d, false, check_only, kw, rho);
-        if (o.ov.enabled) apply_boxes_3d(field, ov.fg, fg, true, check_only, kw, rho);
+#ifdef __CUDACC__
+        if (!check_only) {
+            initial_cuda::Regions regions(field, s.initial_boxes, largest_grid, 3);
+            auto assign = [&](const Mesh3D& grid, const Step& state, bool foreground) {
+                regions.irregular({grid.xc.data(), grid.yc.data(), grid.zc.data()}, grid.ncells, foreground,
+                                  Initial3D{state.base, state.tv, state.peak, kw, rho});
+            };
+            assign(m, d, false);
+            if (o.ov.enabled) assign(ov.fg, fg, true);
+        } else
+#endif
+        {
+            apply_boxes_3d(field, m, d, false, check_only, kw, rho);
+            if (o.ov.enabled) apply_boxes_3d(field, ov.fg, fg, true, check_only, kw, rho);
+        }
         field.report();
     }
     SurfaceHistory surfaces(o, m, mem, cp.current.time, layout);
@@ -927,7 +945,6 @@ inline int solve(const Options& o) {
     reliability::History log;
     log.open(s.run, m.ncells);
 #ifdef __CUDACC__
-    const size_t largest_grid = std::max(m.ncells, ov.fg.ncells);
     reliability::heat_cuda::History heat;
     heat.open(s.run, largest_grid);
     auto point_view = [&] { return Points3D{d.base.u, fg.base.u, d.tv, fg.tv, &mp, d.neq}; };
@@ -993,6 +1010,7 @@ inline int solve(const Options& o) {
 #ifdef __CUDACC__
     gpu::Runner runner(mem, o, d, fg, to_fg, to_bg, nfg, nbg, time, step);
     reliability::Performance perf("odw3d_gpu", cells,
+                                  initial_bytes +
                                   reliability::heat_cuda::History::bytes(s.run, largest_grid) +
                                   reliability::chem_preview::bytes(s.run.chem_preview_dt, largest_grid) +
                                   mem.bytes + points.bytes() + reliability::History::bytes(s.run, m.ncells));

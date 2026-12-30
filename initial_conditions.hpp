@@ -22,6 +22,39 @@ struct InitialBox {
     std::array<double, 3> lo{-bound, -bound, -bound}, hi{bound, bound, bound};
     double p = 0, T = 0, Tv = 0, Mach = -1, phi = -1, theta = 0;
     bool has_theta = false, has_z = false;
+#ifdef __CUDACC__
+    // Sparse named entries in the command line, dense mechanism order in
+    // the normalized input and restart fingerprint. Unlisted species are zero.
+    char basis = 0;
+    std::array<double, NS> composition{};
+
+    void component(const std::string& key, double value) {
+        if (basis && basis != key.front())
+            throw std::invalid_argument("--init_box cannot mix X_ and Y_ entries");
+        basis = key.front();
+        const auto name = key.substr(2);
+        for (int s = 0; s < NS; ++s) {
+            if (name != SPECIES_NAMES[s]) continue;
+            if (value < 0.) throw std::invalid_argument("--init_box negative fraction " + key);
+            composition[s] = value;
+            return;
+        }
+        throw std::invalid_argument("--init_box unknown species " + name);
+    }
+    void mixture(const MechParams& mp, InflowValues q, bool neq, double angle, double* state) const {
+        double y[NS], total = 0.;
+        for (int s = 0; s < NS; ++s) {
+            y[s] = composition[s] * (basis == 'X' ? mp.sp[s].W : 1.);
+            total += y[s];
+        }
+        double gas = 0.;
+        for (int s = 0; s < NS; ++s) {
+            if (basis == 'X') y[s] /= total;
+            gas += y[s]*mp.sp[s].R;
+        }
+        mixture_inflow_conserved(mp, q, neq, angle, y, gas, state);
+    }
+#endif
 
     bool contains(double x, double y, double z) const {
         return x >= lo[0] && x < hi[0] && y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2];
@@ -61,6 +94,9 @@ struct InitialBox {
             } else {
                 double v = number(value);
                 if (key == "p" && v > 0) p = v;
+#ifdef __CUDACC__
+                else if (key.rfind("Y_", 0) == 0 || key.rfind("X_", 0) == 0) component(key, v);
+#endif
                 else if (key == "T" && v >= 100 && v <= 30000) T = v;
                 else if (key == "Tv" && v >= 100 && v <= 30000) Tv = v;
                 else if (key == "Mach" && v >= 0) Mach = v;
@@ -73,6 +109,16 @@ struct InitialBox {
             start = end + 1;
         }
         if (!state) invalid();
+#ifdef __CUDACC__
+        if (basis) {
+            if (phi >= 0.) throw std::invalid_argument("--init_box cannot combine phi and explicit composition");
+            double sum = 0.;
+            for (double value : composition) sum += value;
+            if (!(sum > 0.) || !std::isfinite(sum))
+                throw std::invalid_argument("--init_box fractions require a positive finite sum");
+            for (double& value : composition) value /= sum;
+        }
+#endif
     }
 };
 
@@ -80,8 +126,8 @@ struct InitialState {
     double u[NVAR], tv, p, rho;
 };
 
-// Prepare one conserved state per box, not per cell. All four front ends
-// use this host-side selector once during setup. No state is held on device.
+// Prepare one conserved state per box. Validation needs just the centres
+// and the same precedence rule used to fill the CUDA arrays.
 class InitialField {
     const std::vector<InitialBox>& boxes;
     std::vector<InitialState> states;
@@ -91,9 +137,13 @@ class InitialField {
     InitialField(const std::vector<InitialBox>& b, const MechParams& mp, InflowValues base,
                  bool neq, double theta, int dim) : boxes(b), cells(b.size()) {
         if (boxes.empty()) return;
-        auto add = [&](InflowValues q, double angle) {
+        auto add = [&](InflowValues q, double angle, [[maybe_unused]] const InitialBox* box) {
             InitialState s{};
-            inflow_conserved(mp, q, neq, angle, s.u);
+#ifdef __CUDACC__
+            if (box && box->basis) box->mixture(mp, q, neq, angle, s.u);
+            else
+#endif
+                inflow_conserved(mp, q, neq, angle, s.u);
             s.tv = q.Tv > 0 ? q.Tv : q.T;
             s.p = q.p;
             for (int k = 0; k < NS; ++k) s.rho += s.u[k];
@@ -102,7 +152,7 @@ class InitialField {
                 throw std::invalid_argument("nonphysical --init_box state");
             states.push_back(s);
         };
-        add(base, theta);
+        add(base, theta, nullptr);
         for (const auto& box : boxes) {
             if (dim == 2 && box.has_z) throw std::invalid_argument("--init_box z requires a 3D mesh");
             InflowValues q = base;
@@ -111,10 +161,14 @@ class InitialField {
             if (box.Tv > 0) q.Tv = box.Tv;
             if (box.Mach >= 0) q.Mach = box.Mach;
             if (box.phi >= 0) q.phi = box.phi;
-            add(q, box.has_theta ? box.theta : theta);
+            add(q, box.has_theta ? box.theta : theta, &box);
         }
     }
     bool active() const { return !boxes.empty(); }
+#ifdef __CUDACC__
+    const InitialState& region_state(size_t i) const { return states.at(i+1); }
+    void selected(size_t i, bool foreground, size_t count) { cells.at(i)[foreground] = count; }
+#endif
     const InitialState& sample(double x, double y, double z, bool foreground) {
         // Later boxes take priority. Each starts from the uniform inlet.
         for (size_t i = boxes.size(); i > 0; --i)

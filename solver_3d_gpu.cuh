@@ -6,6 +6,7 @@
 #pragma once
 #include "cuda_sources.cuh"
 #include "cuda_run_resources.cuh"
+#include "cuda_initial.cuh"
 #include "diffusion_fick.cuh"
 #include "cuda_volume.cuh"
 // CUDA implementation included by solver_3d_unstruct.hpp after the shared state helpers.
@@ -66,6 +67,37 @@ struct Step {
     __device__ bool active(int i) const { return !iblank || __ldg(iblank + i) == Active; }
     __device__ float at(int v, int i) const { return __ldg(q + v * stride + i); }
     __device__ float4 slope(int v, int i) const { return __ldg(grad + v * stride + i); }
+};
+
+// Initialize uniform conserved and SST fields in one pass. Avoid four
+// full host arrays, including when a grid has no user-defined regions.
+__global__ void uniform_state(int n, Flow base, double* hints, double* peaks, State inlet, Pair kw,
+                              double tv, double pressure) {
+    const int i = blockIdx.x*blockDim.x+threadIdx.x;
+    if (i >= n) return;
+    base.u[i] = inlet;
+    base.kw[i] = kw;
+    hints[i] = tv;
+    peaks[i] = pressure;
+}
+
+struct Initial3D {
+    Flow base;
+    double *hints, *peaks;
+    Pair kw;
+    double inlet_rho;
+
+    __device__ void operator()(size_t i, const InitialState& q) const {
+        auto& u = base.u[i].u;
+        for (int k = 0; k < IDX_RHOE; ++k) u[k] = q.u[k];
+        u[IDX3_RHOW] = 0.;
+        u[IDX3_RHOE] = q.u[IDX_RHOE];
+        u[IDX3_RHOEV] = q.u[IDX_RHOEV];
+        const double ratio = q.rho/inlet_rho;
+        base.kw[i] = {kw.k*ratio, kw.w*ratio};
+        hints[i] = q.tv;
+        peaks[i] = q.p;
+    }
 };
 
 // 原始变量按分量排列，单元方向的跨度补齐到 32 的倍数。
@@ -167,11 +199,18 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
         d.old_peak = mem.allocate<double>(n);
         d.export_peak = mem.allocate<double>(n);
     }
-    d.base = {mem.filled(n, inlet), mem.filled(n, kw)};
+    d.base = {mem.allocate<State>(n), mem.allocate<Pair>(n)};
     d.stage = {mem.allocate<State>(n), mem.allocate<Pair>(n)};
     d.next = {mem.allocate<State>(n), mem.allocate<Pair>(n)};
-    d.tv = mem.filled(n, tv);
-    d.peak = mem.filled(n, s.p1);
+    d.tv = mem.allocate<double>(n);
+    d.peak = mem.allocate<double>(n);
+    if (!mem.plan) {
+        // With regions, even uncovered cells used the prescribed initial
+        // hint. The inlet decode may have rounded that hint in EQ mode.
+        const double hint = s.initial_boxes.empty() ? tv : s.initial_tv();
+        uniform_state<<<(size_t(n)+127)/128, 128>>>(n, d.base, d.tv, d.peak, inlet, kw, hint, s.p1);
+        checked(cudaGetLastError());
+    }
     d.q = mem.allocate<float>(size_t(d.stride) * gpu::Fields);
     d.grad = mem.allocate<float4>(size_t(d.stride) * NQ);
     d.tr = mem.allocate<gpu::Coeff>(n);

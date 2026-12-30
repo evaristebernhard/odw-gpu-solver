@@ -68,6 +68,9 @@ inline int print_help(const char* program, bool three_d) {
                  "  --T1 K                初始和来流温度（默认 300 K）\n"
                  "  --Tv1 K               双温初场及来流振动温度，默认跟随局部 T\n"
                  "  --init_box SPEC       可重复设局部初场，如 x=0:0.001,T=900,Mach=0（长度 m）\n"
+#ifdef __CUDACC__
+                 "                        GPU 可追加质量比 Y_O2=0.23,Y_N2=0.77 或摩尔比 X_O2=1,X_N2=3.76\n"
+#endif
 #ifdef ODW_CUSTOM_MECH
                  "  --inflow_Y CSV        按机理顺序指定组分质量分数\n"
 #else

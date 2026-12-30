@@ -150,6 +150,8 @@ python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/prev
 
 The `init` action runs preflight and exports the starting state with `--init_only 1`. A supplied checkpoint is inspected at its stored time. No step is taken. See [initial field conventions](INFLOW_OUTPUT.md#initial-regions) for the overlap rule, available fields and output names. The [example](examples/initial_regions.json) covers 800 and 200 cells after resolving overlap.
 
+The 2D and 3D CUDA solvers also accept named species in each box. Use `--init_box 'X_O2=1,X_N2=3.76'` for mole ratios or `--init_box 'x=0:0.002,T=900,Y_H2O=1,Y_N2=3'` for mass ratios. Omitted species get zero when a composition is supplied. This works with generated mechanisms and leaves the inlet unchanged. The [mixed example](examples/heat_regions_gpu.json) uses two rows of [synthetic states](examples/rates_gpu.csv) to exercise both signs of the heat release field in a single snapshot.
+
 ## Offline reports
 
 ```bash
