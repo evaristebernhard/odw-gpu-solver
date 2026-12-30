@@ -55,6 +55,7 @@ struct Options {
     bool heat_reactions = false, heat_field = false;
     ChemBudget chem_budget;
     double chem_preview_dt = 0.;
+    bool cfl_preview = false;
     DeviceChoice gpu;
 #endif
     int restart_every = 0, history_every = 0, point_every = 0, surface_every = 0, heat_every = 0;
@@ -212,6 +213,10 @@ struct Options {
             if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
             (key == "--heat_field" ? heat_field : heat_reactions) = value == "1";
         }
+        else if (key == "--cfl_preview") {
+            if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
+            cfl_preview = value == "1";
+        }
         else if (key == "--chem_max_substeps")
             chem_budget.limit = interval(key, value);
         else if (key == "--chem_preview_dt") {
@@ -338,7 +343,7 @@ struct Performance {
     cudaDeviceProp device{};
     ChemReport chemistry{};
     SnapshotStats snapshots{};
-    std::string chem_preview;
+    std::string chem_preview, cfl_preview;
 #endif
     Performance(const char* name, size_t n, size_t storage) : binary(name), cells(n), bytes(storage) {
 #ifdef __CUDACC__
@@ -386,6 +391,7 @@ struct Performance {
         chemistry.write(out);
         snapshots.write(out);
         if (!chem_preview.empty()) out << ",\n  \"chem_preview\": [" << chem_preview << "]";
+        if (!cfl_preview.empty()) out << ",\n  \"cfl_preview\": [" << cfl_preview << "]";
 #endif
         if (!meshes.entries.empty()) out << ",\n  \"mesh_quality\": [" << meshes.entries << "]";
         out << "\n}\n";

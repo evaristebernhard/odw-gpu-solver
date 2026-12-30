@@ -13,7 +13,7 @@ from restart_checks import BIN_DIR, ROOT
 RESULT = re.compile(r'cuda_guards allocated=(\d+) checked=(\d+) live=(\d+) damaged=(\d+) fill=(\d+) '
                     r'streams=(-?\d+) graphs=(-?\d+) executables=(-?\d+)')
 COMMON = '--mode neq --chem 1 --chem_preview_dt 5e-8 --perf_json perf.json '
-FLOW = ('--T1 1800 --Tv1 1200 --Ma1 1.2 --theta 0 --out_fmt none --snap 0 '
+FLOW = ('--T1 1800 --Tv1 1200 --Ma1 1.2 --theta 0 --out_fmt none --snap 0 --cfl_preview 1 '
         '--init_box x=0.0018:0.0022,T=2300,Tv=700,Mach=0,p=88000,phi=0.5 '
         '--init_box x=0.0048:0.006,T=300,Tv=300 '
         '--init_box x=0.0054:0.006,T=300,Tv=300,Y_O2=23,Y_N2=77 --diff 1 --mesh_quality 1 '
@@ -51,9 +51,11 @@ def exercise(tmp, dim, args, fill, *, self_test=False, fault='', error=None):
     perf = json.loads((tmp/'perf.json').read_text())
     assert perf['steps'] == (0 if '--init_only' in args else 1), diagnostic
     keys = ('n_cells', 'chem_forced', 'chem_preview', 'final_step', 'final_time', 'mesh_quality',
-            'snapshot_transfers')
+            'snapshot_transfers', 'cfl_preview')
     metrics = {k: perf.get(k) for k in keys}
     assert metrics['chem_preview'] and metrics['final_step'] == perf['steps']
+    if '--cfl_preview 1' in args:
+        assert len(metrics['cfl_preview']) == (2 if '--overset 1' in args else 1)
     names = ['rates.csv'] if not dim else ['points.csv', 'history.csv', 'heat.csv', 'state.odwrst']
     if '--heat_field 1' in args:
         vtk = sorted(tmp.glob('*.vtk'))

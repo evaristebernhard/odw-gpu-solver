@@ -37,7 +37,8 @@ __device__ inline float vibrational_temperature(const Primitive& a, float hint) 
 // One thermodynamic inversion per cell. Keep the kinetic/formation energy
 // subtraction in double precision before narrowing the primitive fields.
 // 先以双精度扣除动能和生成能，再将面重构所需的原始变量按分量存放。
-template <bool neq> __global__ void compute_primitives_3d_kernel(const Control* ctl, bool stage) {
+template <bool neq, bool Update = true>
+__global__ void compute_primitives_3d_kernel(const Control* ctl, bool stage) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     const Step& d = ctl->current();
     if (ctl->p.done || i >= d.n)
@@ -88,7 +89,7 @@ template <bool neq> __global__ void compute_primitives_3d_kernel(const Control* 
     d.q[Sound * d.stride + i] = float(sound);
     d.q[Cp * d.stride + i] = cp;
     d.q[Energy * d.stride + i] = float(src.u[i].u[IDX3_RHOE] / a.q[Rho]);
-    if (!stage) {
+    if (Update && !stage) {
         d.peak[i] = fmax(d.peak[i], a.q[P]);
         if (d.active(i))
             d.tv[i] = tv;
@@ -232,6 +233,34 @@ __device__ inline double block_min(double x) {
     }
     return x;
 }
+__device__ __forceinline__ double flow_limit(const Step& d, int i, const Coeff& t, float speed) {
+    const auto& g = d.g;
+    F3 v = velocity(d, i) - F3{0, speed, 0};
+    float diff = 4.f * (t.mu + t.mut) / (d.at(Rho, i) * __ldg(g.lengths + i).y);
+    float c = d.at(Sound, i) + diff;
+    double spectral = 0, wall_geometry = 0;
+    for (int j = __ldg(g.off + i); j < __ldg(g.off + i + 1); ++j) {
+        int face = __ldg(g.idx + j);
+        float4 f = __ldg(g.normal + face);
+        spectral += double(f.w) * (fabsf(dot(v, xyz(f))) + c);
+        if (d.isothermal) {
+            float4 r = __ldg(g.right + face);
+            if (r.w > 0.f) wall_geometry += double(f.w) * r.x;
+        }
+    }
+    double rate = 0.5 * spectral / __ldg(g.volume + i);
+    if (wall_geometry > 0.) {
+        // Sum lambda*A/dn divided by rho*cv*V for all hot or
+        // cold faces of this cell, including corners.
+        double sound = d.at(Sound, i);
+        rate += double(t.mu) / .72 * (sound*sound / d.at(P, i))
+                * wall_geometry / __ldg(g.volume + i);
+    }
+    if (d.sst)
+        rate += C_mu * d.at(Omega, i);
+    return isfinite(rate) && rate > 0 ? 1. / rate : 0.;
+}
+
 // 两个阶段均更新输运系数，只有预测阶段归约各块的稳定步长。
 __global__ void properties_3d_kernel(const Control* ctl, bool stage) {
     const Step& d = ctl->current();
@@ -242,33 +271,7 @@ __global__ void properties_3d_kernel(const Control* ctl, bool stage) {
     if (i < d.n) {
         Coeff t = coefficients(d, i);
         d.tr[i] = t;
-        if (!stage && d.active(i)) {
-            const auto& g = d.g;
-            F3 v = velocity(d, i) - F3{0, ctl->speed[0], 0};
-            float diff = 4.f * (t.mu + t.mut) / (d.at(Rho, i) * __ldg(g.lengths + i).y);
-            float c = d.at(Sound, i) + diff;
-            double spectral = 0, wall_geometry = 0;
-            for (int j = __ldg(g.off + i); j < __ldg(g.off + i + 1); ++j) {
-                int face = __ldg(g.idx + j);
-                float4 f = __ldg(g.normal + face);
-                spectral += double(f.w) * (fabsf(dot(v, xyz(f))) + c);
-                if (d.isothermal) {
-                    float4 r = __ldg(g.right + face);
-                    if (r.w > 0.f) wall_geometry += double(f.w) * r.x;
-                }
-            }
-            double rate = 0.5 * spectral / __ldg(g.volume + i);
-            if (wall_geometry > 0.) {
-                // Sum lambda*A/dn divided by rho*cv*V for all hot or
-                // cold faces of this cell, including corners.
-                double sound = d.at(Sound, i);
-                rate += double(t.mu) / .72 * (sound*sound / d.at(P, i))
-                        * wall_geometry / __ldg(g.volume + i);
-            }
-            if (d.sst)
-                rate += C_mu * d.at(Omega, i);
-            dt = isfinite(rate) && rate > 0 ? 1. / rate : 0.;
-        }
+        if (!stage && d.active(i)) dt = flow_limit(d, i, t, ctl->speed[0]);
     }
     if (!stage) {
         dt = block_min(dt);

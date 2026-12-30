@@ -322,6 +322,21 @@ CUDA now evaluates non-equilibrium relaxation using the state after transport ev
 
 Use `--cfl_every N` to update the CFL estimate every 1 to 10 accepted background steps (default 10). For rapidly changing states, `--cfl_every 1` checks both grids each step at the cost of more reductions. Harmonic motion always uses 1. Even intervals support CUDA Graph replay. Odd intervals use direct launches so the solver can track the swapped field buffers. Restart with the same effective interval. `--dt_max` still caps the time step.
 
+### Locating the CFL limit on CUDA without advancing time
+
+```bash
+./odw2d_gpu --dx 1e-4 --overset 1 --ov_dx 5e-5 --ov_alpha 0 \
+  --mode neq --Ma1 0 --T1 300 --theta 0 --inflow_mix Y_N2=1 --chem 0 --diff 0 --cfl 0.1 \
+  --init_box cx=.002025,cy=.000825,r=2e-6,T=1500 --cfl_preview 1 \
+  --init_only 1 --out_fmt none --perf_json perf.json
+```
+
+Both flow solvers accept `--cfl_preview 1`. The terminal and `perf.json` report one record per grid at initialization or at the loaded checkpoint, before any replay. `--dry_run 1` only budgets the scratch space. Use `--init_only 1` for an actual estimate with zero steps. No reaction step, transport update or change to temperature hints or pressure peaks is required.
+
+* `dt_cfl_s` is the CFL-scaled local step on that grid. The winning cell is zero-based, with ties resolved by the smallest index. Locations include the vertical grid displacement. `flow` includes acoustic and advective effects and, in 3D, viscous, wall and SST terms when applicable. `fick` indicates the separate species diffusion bound.
+* In 2D take the smaller `dt_limit_s` across grids. Each value includes the fixed substep multiplier and the `--dt_max` cap. The example gives about 14.16 ns on the background and 6.33 ns on the foreground after two substeps. The CFL check covers the entire background and only evolved foreground cells. The 3D check covers active cells and reports the background step and an independent foreground substep. There is no fixed `substeps` count on the 3D foreground.
+* A grid with zero `checked_cells` has no limiting cell. This diagnostic estimates a fresh CFL update. Replay, end time, 3D output times, subcycling and retries can change the accepted step. It does not test chemical stiffness. For that, use `--chem_preview_dt` with reactions enabled.
+
 ### Time-dependent spatial inlet profiles
 
 The 2D CUDA default `--inflow_stages 2` samples an unsteady inlet at the

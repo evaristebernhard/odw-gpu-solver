@@ -73,7 +73,7 @@ $(B)odw_inspect: tools/odw_inspect.cpp checkpoint_format.hpp $(B).odw-cxx
 	$(CXX) $(CXXFLAGS) $< -o "$@"
 
 $(B)odw0d_gpu $(B)odw2d_gpu $(B)odw3d_gpu: cuda_rates.cuh cuda_device.cuh cuda_chem_control.cuh cuda_chem_preview.cuh cuda_mixture.cuh
-$(B)odw2d_gpu $(B)odw3d_gpu: cuda_run_resources.cuh cuda_heat.cuh cuda_initial.cuh cuda_snapshot.cuh
+$(B)odw2d_gpu $(B)odw3d_gpu: cuda_run_resources.cuh cuda_heat.cuh cuda_initial.cuh cuda_snapshot.cuh cuda_cfl_preview.cuh
 
 $(B)odw0d_gpu: main_0d_gpu.cu reactor_gpu_options.hpp export_h2.hpp $(COMMON) $(B).odw-nvcc
 	$(NVCC) $(MECH_FLAGS) $(NVCCFLAGS) $< -o "$@"
@@ -180,6 +180,7 @@ check-quick check-quick-gpu:
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/fick_3d_gpu_checks.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/periodic_3d_gpu_checks.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/inlet_mixture_gpu_checks.py --advance)
+	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/cfl_preview_gpu_checks.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/volume_gpu_checks.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/surface_gpu_reduction.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/wall_gpu_checks.py --advance)
@@ -225,6 +226,7 @@ check-gpu-build: gpu eq_checks_gpu cuda_worklist
 	$(PYTHON) tests/rate_gpu_checks.py
 	$(PYTHON) tests/chem_budget_gpu_checks.py
 	$(PYTHON) tests/chem_preview_gpu_checks.py
+	$(PYTHON) tests/cfl_preview_gpu_checks.py
 	$(PYTHON) tests/point_rates_gpu_checks.py
 	$(PYTHON) tests/heat_gpu_checks.py
 	$(PYTHON) tests/preflight_checks.py --backend gpu

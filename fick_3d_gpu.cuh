@@ -21,6 +21,17 @@ __device__ inline bool fick_neighbours(const Step& d, int i, int j) {
     return j >= 0 && (!d.iblank || (d.iblank[i] != Hole && d.iblank[j] != Hole));
 }
 
+__device__ __forceinline__ double fick_limit(const Step& d, int i) {
+    const auto& g = d.g;
+    double conductance = 0;
+    for (int k = g.off[i]; k < g.off[i+1]; ++k) {
+        int f = g.idx[k], j = g.sign[k] > 0 ? g.neighbour[f] : g.owner[f];
+        if (!fick_neighbours(d, i, j)) continue;
+        conductance += d.fick[f].w * Diffusivity(d, i, j).at(min_species_lewis(d.lewis));
+    }
+    return conductance > 0 ? .5 * g.volume[i] * d.at(Rho, i) / conductance : 1.e300;
+}
+
 // A separate graph node lets both sides read the completed SST properties.
 // Apply an explicit diffusion bound as well as the ordinary acoustic CFL.
 // The factor of two allows for the mixture correction in the species flux.
@@ -29,16 +40,7 @@ __global__ void fick_dt_3d_kernel(const Control* ctl) {
     if (ctl->p.done || blockIdx.x*blockDim.x >= d.n) return;
     int i = blockIdx.x*blockDim.x + threadIdx.x;
     double dt = 1.e300;
-    if (i < d.n && d.active(i)) {
-        const auto& g = d.g;
-        double conductance = 0;
-        for (int k = g.off[i]; k < g.off[i+1]; ++k) {
-            int f = g.idx[k], j = g.sign[k] > 0 ? g.neighbour[f] : g.owner[f];
-            if (!fick_neighbours(d, i, j)) continue;
-            conductance += d.fick[f].w * Diffusivity(d, i, j).at(min_species_lewis(d.lewis));
-        }
-        if (conductance > 0) dt = .5 * g.volume[i] * d.at(Rho, i) / conductance;
-    }
+    if (i < d.n && d.active(i)) dt = fick_limit(d, i);
     dt = block_min(dt);
     if (!threadIdx.x) d.min_dt[blockIdx.x] = fmin(dt, d.min_dt[blockIdx.x]);
 }

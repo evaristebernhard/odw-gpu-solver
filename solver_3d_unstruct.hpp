@@ -1110,7 +1110,7 @@ inline int solve(const Options& o) {
     };
     reliability::RunControl control(s.run, s.t_end, s.max_steps, cp.current.step, cp.current.time);
 #ifdef __CUDACC__
-    std::string chem_preview;
+    std::string chem_preview, cfl_preview;
 #endif
     if (!mem.plan) {
         if (!s.run.load.empty()) {
@@ -1118,6 +1118,10 @@ inline int solve(const Options& o) {
         }
         if (!s.run.load.empty() || s.run.conservation) diagnostics3d(o, m, mp, mem, d, step, time, false);
 #ifdef __CUDACC__
+        if (s.run.cfl_preview) {
+            gpu::preview_cfl(cfl_preview, o, d, m, step, time, false);
+            if (o.ov.enabled) gpu::preview_cfl(cfl_preview, o, fg, ov.fg, step, time, true);
+        }
         if (const double trial = s.run.chem_preview_dt) {
             const double dy = mesh_displacement(s, time);
             auto preview = [&](const char* name, const Mesh3D& grid, const auto& state) {
@@ -1144,8 +1148,11 @@ inline int solve(const Options& o) {
                                   initial_bytes + snapshot_bytes +
                                   reliability::heat_cuda::History::bytes(s.run, largest_grid) +
                                   reliability::chem_preview::bytes(s.run.chem_preview_dt, largest_grid) +
+                                  reliability::cfl_preview::bytes(s.run.cfl_preview, largest_grid) +
+                                  (s.run.cfl_preview ? sizeof(gpu::Control) : 0) +
                                   mem.bytes + points.bytes() + reliability::History::bytes(s.run, m.ncells));
     perf.chem_preview = std::move(chem_preview);
+    perf.cfl_preview = std::move(cfl_preview);
     std::cout << "CUDA solver buffers (bytes)=" << perf.bytes << std::endl;
 #else
     size_t bytes = mem.bytes + host_bytes3d(m, ov, layout, s, vt);

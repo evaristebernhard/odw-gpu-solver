@@ -7,6 +7,7 @@
 #include "cuda_sources.cuh"
 #include "cuda_run_resources.cuh"
 #include "cuda_chem_preview.cuh"
+#include "cuda_cfl_preview.cuh"
 #include "cuda_heat.cuh"
 #include "cuda_initial.cuh"
 #include "flux_hllc_fast.cuh"
@@ -464,21 +465,22 @@ void chem_tier2_stiff_kernel(
 // In NEQ mode, T/p/a are exact closed-form (ZERO exp() Newton iterations on Tv!).
 // 这里只估计下一步的 CFL 限制，温度日志使用推进后的守恒量。
 template<bool Foreground>
-__global__ __launch_bounds__(256)
-void cfl_kernel(
-    std::size_t n, bool is_neq, bool use_diff, double le_override,
-    double cfl, double dt_max, double dx_uniform, double wy_mesh, float speed_bound,
-    const double* __restrict__ d_hmin_opt, const fick::Metric* __restrict__ diffusion,
-    const double* __restrict__ U,
-    double* __restrict__ Tv_hint,
-    double* __restrict__ d_dt_cell,
-    double* __restrict__ block_min_dt, const int* fg_mask, float2 axes, int substeps) {
-    __shared__ float s_dt[256];
-    int tid = threadIdx.x;
-    std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + tid;
+struct CFL2D {
+    std::size_t n;
+    bool is_neq, use_diff;
+    double le_override, cfl, dx_uniform, wy_mesh;
+    float speed_bound;
+    const double* d_hmin_opt;
+    const fick::Metric* diffusion;
+    const double* U;
+    double* Tv_hint;
+    const int* fg_mask;
+    float2 axes;
 
-    float my_dt = 1e30f;
-    if (idx < n && (!Foreground || fg_mask[idx] == overset_detail::field)) {
+    __device__ bool active(std::size_t i) const {
+        return !Foreground || fg_mask[i] == overset_detail::field;
+    }
+    __device__ __forceinline__ reliability::cfl_preview::Limit limit(std::size_t idx, bool update) const {
         float rho = 0.0f, R_r = 0.0f, cv_r = 0.0f, hf0_r = 0.0f;
         float rs_loc[NS];
         #pragma unroll 1
@@ -506,7 +508,7 @@ void cfl_kernel(
             T = fminf(fmaxf((e_int - ev - hf0) / cv_tr, 100.0f), 30000.0f);
         } else {
             T = solve_T_eq_f32(&d_mp, rs_loc, inv_rho, cv_tr, hf0, e_int, Tv, &cv_sound);
-            if constexpr (!Foreground) Tv_hint[idx] = static_cast<double>(T);
+            if (!Foreground && update) Tv_hint[idx] = static_cast<double>(T);
         }
         const float a = sqrtf((1.0f + R_mix / cv_sound) * R_mix * T);
         const float h = static_cast<float>(d_hmin_opt ? d_hmin_opt[idx] : dx_uniform);
@@ -521,13 +523,42 @@ void cfl_kernel(
         } else {
             spd = fabsf(u) + fabsf(relative_y) + speed_bound + 2.f*a;
         }
+        bool by_fick = false;
         if (use_diff) {
             const float bound = diffusion ? fmaxf(4.f / h, h * float(diffusion[idx].stiffness)) : 4.f / h;
             float d_spd = bound * static_cast<float>(max_species_diffusivity(rho, T, le_override));
-            if (d_spd > spd) spd = d_spd;
+            if (d_spd > spd) { spd = d_spd; by_fick = true; }
         }
-        my_dt = static_cast<float>(cfl) * h / fmaxf(spd, 1.0f);
+        return {static_cast<float>(cfl) * h / fmaxf(spd, 1.0f), by_fick};
+    }
+};
+
+template<bool Foreground>
+__global__ __launch_bounds__(256)
+void cfl_kernel(CFL2D<Foreground> view, double dt_max, double* __restrict__ d_dt_cell,
+                double* __restrict__ block_min_dt, int substeps,
+                reliability::cfl_preview::Minimum* preview = nullptr, std::size_t offset = 0) {
+    using reliability::cfl_preview::Minimum;
+    __shared__ float s_dt[256];
+    int tid = threadIdx.x;
+    std::size_t idx = offset + static_cast<std::size_t>(blockIdx.x) * blockDim.x + tid;
+    float my_dt = 1e30f;
+    const bool active = idx < view.n && view.active(idx);
+    bool fick = false;
+    if (active) {
+        const auto limit = view.limit(idx, !preview);
+        my_dt = float(limit.dt);
+        fick = limit.fick;
         if (d_dt_cell) d_dt_cell[idx] = fmin(static_cast<double>(my_dt), dt_max);
+    }
+    if (preview) {
+        // Use the very same FP32 instructions for both paths. The regular
+        // reduction needs neither the extra shared storage nor the cell ID.
+        extern __shared__ Minimum records[];
+        Minimum local{DBL_MAX, INT_MAX, int(active), false};
+        if (active) local.consider({my_dt, fick}, int(idx));
+        reliability::cfl_preview::write_block(local, preview, records, offset != 0);
+        return;
     }
     s_dt[tid] = my_dt;
     __syncthreads();
@@ -758,6 +789,7 @@ int main(int argc, char** argv) try {
                                   initial_bytes + snapshot_bytes +
                                   reliability::heat_cuda::History::bytes(cfg.run, std::max(n, nf)) +
                                   reliability::chem_preview::bytes(cfg.run.chem_preview_dt, std::max(n,nf)) +
+                                  reliability::cfl_preview::bytes(cfg.run.cfl_preview, std::max(n,nf)) +
                                   history_bytes + diffusion_bytes + points.bytes() + wall_history.bytes() +
                                   reliability::History::bytes(cfg.run, n) +
                                   device_bytes2d(options, nx, ny, nf, vt.bytes(), curv_host));
@@ -990,6 +1022,34 @@ int main(int argc, char** argv) try {
         }
         return reliability::chem_preview::Location{x, y+wall};
     };
+    // Re-read pointers after each swap of the conserved state buffers.
+    auto bg_cfl = [&] {
+        return CFL2D<false>{n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dx,
+                            cfg.move_vy, float(cfg.oscillatory_speed_bound()),
+                            use_curv ? curv_dev.d_hmin : nullptr, diffusion, d_U, d_Tv, nullptr, {1.f,0.f}};
+    };
+    auto fg_cfl = [&] {
+        return CFL2D<true>{nf, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, ov.fg_dx,
+                           cfg.move_vy, float(cfg.oscillatory_speed_bound()), nullptr, nullptr,
+                           ov.d_U_fg, ov.d_Tv_fg, ov.d_fg_iblank, {float(ov.cos_a),float(ov.sin_a)}};
+    };
+    if (cfg.run.cfl_preview) {
+        namespace preview = reliability::cfl_preview;
+        auto inspect = [&](auto view, bool fg, int substeps) {
+            preview::scan(perf.cfl_preview, fg ? "fg" : "bg", step, h_time, cfg.cfl, cfg.dt_max,
+                cfl_interval, substeps, view.n, [&](int blocks, auto* scratch) {
+                    constexpr int width = preview::threads;
+                    for (size_t offset = 0; offset < view.n; offset += blocks*width) {
+                        const int count = preview::blocks(view.n-offset);
+                        cfl_kernel<<<count, width, width*sizeof(preview::Minimum)>>>(
+                            view, cfg.dt_max, nullptr, nullptr, substeps, scratch, offset);
+                        CK(cudaGetLastError());
+                    }
+                }, [&](int i) { return centre(fg, i, y_wall); });
+        };
+        inspect(bg_cfl(), false, 1);
+        if (nf) inspect(fg_cfl(), true, ov_substeps);
+    }
     if (const double trial = cfg.run.chem_preview_dt) {
         using namespace reliability::chem_preview;
         scan(perf.chem_preview, "bg", step, trial, n,
@@ -1050,17 +1110,10 @@ int main(int argc, char** argv) try {
     }
     if (history && !step) transfer(cp.previous, false, history);
     auto update_cfl = [&]() {
-        cfl_kernel<false><<<cfl_blocks, 256, 0, stream>>>(
-            n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dt_max, cfg.dx,
-            cfg.move_vy, float(cfg.oscillatory_speed_bound()),
-            use_curv ? curv_dev.d_hmin : nullptr, diffusion,
-            d_U, d_Tv, d_dt_cell, d_bdt, nullptr, {1.f, 0.f}, 1);
+        cfl_kernel<<<cfl_blocks, 256, 0, stream>>>(bg_cfl(), cfg.dt_max, d_dt_cell, d_bdt, 1);
         if (nf)
-            cfl_kernel<true><<<fg_cfl_blocks, 256, 0, stream>>>(
-                nf, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dt_max, ov.fg_dx,
-                cfg.move_vy, float(cfg.oscillatory_speed_bound()), nullptr, nullptr,
-                ov.d_U_fg, ov.d_Tv_fg, nullptr, d_bdt+cfl_blocks, ov.d_fg_iblank,
-                {float(ov.cos_a), float(ov.sin_a)}, ov_substeps);
+            cfl_kernel<<<fg_cfl_blocks, 256, 0, stream>>>(fg_cfl(), cfg.dt_max, nullptr,
+                                                        d_bdt+cfl_blocks, ov_substeps);
         update_dt_device_kernel<<<1, 256, 0, stream>>>(cfl_blocks+fg_cfl_blocks, d_bdt, d_dt);
     };
     auto clip_step = [&]() {

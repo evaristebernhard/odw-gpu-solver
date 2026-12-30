@@ -6,6 +6,7 @@
 #pragma once
 #include "cuda_sources.cuh"
 #include "cuda_run_resources.cuh"
+#include "cuda_cfl_preview.cuh"
 #include "cuda_initial.cuh"
 #include "cuda_snapshot.cuh"
 #include "diffusion_fick.cuh"
@@ -526,6 +527,70 @@ __global__ void finish_kernel(Control* c) {
     p.done = p.time >= p.stop || p.steps >= p.stop_step;
 }
 
+inline void refresh_inlets(const SimConfig& s, const Step& a, Control* device,
+                           bool stage, cudaStream_t stream) {
+    auto profile = s.inflow.view();
+    profile.points = a.inlet_table;
+    profile.fractions = a.inlet_fractions;
+    update_inlets<<<(a.faces.count + 127) / 128, 128, 0, stream>>>(
+        device, stage, profile, base_inflow(s), s.Ly, s.theta_deg);
+}
+
+// Preview uses the same inlet, patch, gradient and transport kernels as the
+// predictor. Only the stage scratch arrays are writable in this mode.
+template<bool Update>
+inline void prepare_stage(const SimConfig& s, const Step& a, Control* device,
+                          int cells, bool stage, cudaStream_t stream) {
+    if (a.neq)
+        compute_primitives_3d_kernel<true, Update><<<cells, block, 0, stream>>>(device, stage);
+    else
+        compute_primitives_3d_kernel<false, Update><<<cells, block, 0, stream>>>(device, stage);
+    if (a.patches.count)
+        update_patches<<<a.patches.count, block, 0, stream>>>(device, stage);
+    if (a.faces.values) {
+        if (a.faces.count && (!Update || s.inflow.profile.unsteady()))
+            refresh_inlets(s, a, device, stage, stream);
+        gradients_3d_kernel<true><<<dim3(cells, NQ / GRAD_WIDTH), block, 0, stream>>>(device, stage);
+    } else
+        gradients_3d_kernel<false><<<dim3(cells, NQ / GRAD_WIDTH), block, 0, stream>>>(device, stage);
+    properties_3d_kernel<<<cells, block, 0, stream>>>(device, stage || !Update);
+}
+
+struct CFL3D {
+    const Control* ctl;
+    __device__ bool active(int i) const { return ctl->current().active(i); }
+    __device__ reliability::cfl_preview::Limit limit(int i) const {
+        const Step& d = ctl->current();
+        const double flow = flow_limit(d, i, d.tr[i], ctl->speed[0]);
+        const double species = d.fick ? fick_limit(d, i) : 1.e300;
+        return {ctl->cfl * fmin(flow, species), species < flow};
+    }
+};
+
+inline void preview_cfl(std::string& records, const Options& o, const Step& d,
+                        const Mesh3D& grid, int step, double time, bool fg) {
+    const auto& s = o.sim;
+    Control init{};
+    init.grid[0] = d;
+    init.p.time = time;
+    init.cfl = s.cfl;
+    init.second = o.order == 2;
+    init.speed[0] = float(eval_mesh_vy(s, time));
+    odw_cuda::DeviceArrays arrays;
+    auto* device = arrays.allocate<Control>(1);
+    checked(cudaMemcpy(device, &init, sizeof(init), cudaMemcpyHostToDevice));
+    prepare_stage<false>(s, d, device, (d.n + block - 1) / block, false, nullptr);
+    checked(cudaGetLastError());
+    const double dy = mesh_displacement(s, time);
+    reliability::cfl_preview::scan(records, fg ? "fg" : "bg", step, time, s.cfl, s.dt_max,
+        1, fg ? 0 : 1, d.n, [&](int count, auto* scratch) {
+            namespace preview = reliability::cfl_preview;
+            preview::reduce<<<count, preview::threads>>>(CFL3D{device}, d.n, scratch);
+        }, [&](int i) {
+            return Vec{grid.xc[i], grid.yc[i]+dy, grid.zc[i]};
+        });
+}
+
 // One graph launch attempts one step on the currently selected grid.
 // Progress::done masks the tail of a batch at a snapshot or a step limit.
 // 主机持有流和计算图，设备上的 Control 决定每次回放推进哪套网格。
@@ -561,36 +626,18 @@ struct Runner {
         int cells = (std::max(a.n, b.n) + block - 1) / block;
         int faces = (std::max(a.nf, b.nf) + block - 1) / block;
 
-        auto profile = s.inflow.view();
-        profile.points = a.inlet_table;
-        profile.fractions = a.inlet_fractions;
         if (mem.plan || s.run.init_only) return;
         checked(execution.open(cudaStreamNonBlocking));
         const auto stream = execution.stream();
-        auto refresh = [&](bool stage) {
-            update_inlets<<<(a.faces.count + 127) / 128, 128, 0, stream>>>(
-                device, stage, profile, base_inflow(s), s.Ly, s.theta_deg);
-        };
-        if (a.faces.count && !profile.unsteady()) {
-            refresh(false);
+        if (a.faces.count && !s.inflow.profile.unsteady()) {
+            refresh_inlets(s, a, device, false, stream);
             checked(cudaStreamSynchronize(stream));
         }
         checked(execution.begin(cudaStreamCaptureModeThreadLocal));
         if (a.history.u) remember<<<cells, block, 0, stream>>>(device);
         // 预测和校正都要重新取面状态和通量，步长只在预测阶段确定。
         for (int stage = 0; stage < 2; ++stage) {
-            if (a.neq)
-                compute_primitives_3d_kernel<true><<<cells, block, 0, stream>>>(device, stage);
-            else
-                compute_primitives_3d_kernel<false><<<cells, block, 0, stream>>>(device, stage);
-            if (a.patches.count)
-                update_patches<<<a.patches.count, block, 0, stream>>>(device, stage);
-            if (a.faces.values) {
-                if (a.faces.count && profile.unsteady()) refresh(stage);
-                gradients_3d_kernel<true><<<dim3(cells, NQ / GRAD_WIDTH), block, 0, stream>>>(device, stage);
-            } else
-                gradients_3d_kernel<false><<<dim3(cells, NQ / GRAD_WIDTH), block, 0, stream>>>(device, stage);
-            properties_3d_kernel<<<cells, block, 0, stream>>>(device, stage);
+            prepare_stage<true>(s, a, device, cells, stage, stream);
             if (!stage && a.fick)
                 fick_dt_3d_kernel<<<cells, block, 0, stream>>>(device);
             if (!stage)

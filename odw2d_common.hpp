@@ -89,6 +89,7 @@ inline int print_help(const char* program, bool three_d) {
                  "  --chem_max_substeps N 每次反应源项更新的子步上限，默认 16\n"
                  "  --chem_strict 0|1     超出上限时停止，默认用最后一个子步完成并告警\n"
                  "  --chem_preview_dt 秒   在初态或读入的断点上预估首个子步，配合 --init_only 1 可不推进\n"
+                 "  --cfl_preview 0|1      在初态或断点上定位限制 CFL 步长的单元，配合 --init_only 1 可不推进\n"
 #endif
                  "  --mode eq|neq         EQ 单温，NEQ 双温非平衡（默认）\n"
                  "  --noslip 0|1          0 滑移壁，1 无滑移壁\n"
