@@ -6,6 +6,7 @@
 #pragma once
 #include "cuda_sources.cuh"
 #include "diffusion_fick.cuh"
+#include "cuda_volume.cuh"
 // CUDA implementation included by solver_3d_unstruct.hpp after the shared state helpers.
 namespace odw3d {
 namespace gpu {
@@ -43,6 +44,8 @@ struct Step {
     Flow base, stage, next;
     Flow history;
     double *old_tv, *old_peak;
+    double* export_peak;
+    reliability::volume_cuda::Record* summary;
     double *tv, *peak, *remaining, *min_dt;
     float *q, *taum;
     float4 *grad, *flux;
@@ -122,10 +125,13 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
     d.g.idx = mem.copy(m.cell_face_idx);
     d.g.sign = mem.copy(m.cell_face_sign);
     d.g.volume = mem.copy(m.V);
+    if (s.run.conservation || !s.run.load.empty() || !s.run.save.empty())
+        d.summary = mem.allocate<reliability::volume_cuda::Record>(reliability::volume_cuda::blocks(n));
     if (!s.run.save.empty()) {
         d.history = {mem.allocate<State>(n), d.sst ? mem.allocate<Pair>(n) : nullptr};
         d.old_tv = mem.allocate<double>(n);
         d.old_peak = mem.allocate<double>(n);
+        d.export_peak = mem.allocate<double>(n);
     }
     d.base = {mem.filled(n, inlet), mem.filled(n, kw)};
     d.stage = {mem.allocate<State>(n), mem.allocate<Pair>(n)};

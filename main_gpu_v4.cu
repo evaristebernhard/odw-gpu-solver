@@ -901,12 +901,24 @@ int main(int argc, char** argv) try {
                                                         n, nf, cfg.is_neq});
     };
     sample(step, h_time, y_wall);
-    if (cfg.run.conservation) totals2d("initial", d_U, n, cfg.dx, curv_host);
+    reliability::volume_cuda::Record* totals = nullptr;
+    auto conservation = [&](const char* label) {
+        Volume2D state{d_U, curv_dev.d_area, n, cfg.dx};
+        reliability::volume_cuda::inspect(state, n, totals, step, h_time, "invalid volume state").print(label);
+    };
+    if (cfg.run.conservation) {
+        CK(cudaMalloc(&totals, reliability::volume_cuda::blocks(n)*sizeof(*totals)));
+        conservation("initial");
+    }
     reliability::RunControl control(cfg.run, cfg.t_end, cfg.max_steps, step, h_time);
     if (control.running() && !cfg.run.load.empty()) transfer(cp.previous, true);
     const int first = step;
     status.step = step;
     CK(cudaMemcpy(failure, &status, sizeof(status), cudaMemcpyHostToDevice));
+    if (control.running() && !cfg.run.load.empty()) {
+        validate();
+        check_state();
+    }
     if (history && !step) transfer(cp.previous, false, history);
     auto update_cfl = [&]() {
         cfl_kernel<<<cfl_blocks, 256, 0, stream>>>(
@@ -1311,7 +1323,10 @@ int main(int argc, char** argv) try {
 
     sample(step, h_time, y_wall);
     const double seconds = std::chrono::duration<double>(reliability::Clock::now() - wall0).count();
-    if (cfg.run.conservation) totals2d("final", d_U, n, cfg.dx, curv_host);
+    if (totals) {
+        conservation("final");
+        CK(cudaFree(totals));
+    }
     if (history) {
         checkpoint(step, h_time, y_wall);
         cudaFree(history);

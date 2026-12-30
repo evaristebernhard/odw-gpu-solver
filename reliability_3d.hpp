@@ -87,6 +87,42 @@ inline restart::Layout layout3d(const Options& o, const Mesh3D& m, const Overset
     return {3, unsigned(m.ncells), 1, unsigned(ov.fg.ncells), 1, s.is_neq, unsigned(o.turb), hash.value, inputs};
 }
 
+#ifdef __CUDACC__
+// Endpoints and replay frames share a validator. Complete the pressure
+// peak in a separate export buffer so saving cannot alter live history.
+struct Volume3D {
+    const State* u;
+    const Pair* kw;
+    const double *hint, *peak, *volume;
+    double* output;
+    bool neq;
+    __device__ bool operator()(size_t i, reliability::volume_cuda::Record& sum) const {
+        const auto& q = u[i];
+        if (!valid(q, gpu::mech, neq) || !isfinite(hint[i]) || !isfinite(peak[i]) || !(peak[i] > 0))
+            return false;
+        if (kw && (!(kw[i].k > 0 && kw[i].w > 0) || !isfinite(kw[i].k) || !isfinite(kw[i].w)))
+            return false;
+        if (output) {
+            double p = peak[i];
+            if (!record_pressure<3>(gpu::mech, neq, q.u, 1, &p)) return false;
+            output[i] = p;
+        }
+        if (volume) {
+            double rho = 0;
+            for (int s = 0; s < NS; ++s) rho += q.u[s];
+            sum.add(volume[i], rho, q.u[IDX3_RHOU], q.u[IDX3_RHOV], q.u[IDX3_RHOW], q.u[IDX3_RHOE]);
+        }
+        return true;
+    }
+};
+
+inline reliability::Integrals inspect3d(const Step& d, int step, double time, const char* why,
+                                        bool integrate = false, double* endpoint = nullptr) {
+    Volume3D view{d.base.u, d.sst ? d.base.kw : nullptr, d.tv, d.peak,
+                  integrate ? d.g.volume : nullptr, endpoint, d.neq};
+    return reliability::volume_cuda::inspect(view, d.n, d.summary, step, time, why);
+}
+#else
 // Every 3D step records the pressure of its input state during the first
 // decode. Include the accepted endpoint in the exported copy as well, without
 // mutating device history or requiring another kernel on non-checkpoint steps.
@@ -110,6 +146,7 @@ inline void complete_peak3d(restart::Frame& f, const restart::Layout& layout, co
     }
 }
 
+#endif
 inline void transfer3d(restart::Frame& f, size_t count, bool load, bool history, Step& d, Step& fg,
                        const Mesh3D& m, const Overset3D& ov, double& time, int& step) {
     size_t pos = 0;
@@ -138,12 +175,20 @@ inline void transfer3d(restart::Frame& f, size_t count, bool load, bool history,
             flow = grid_step.history;
             hint = grid_step.old_tv;
             peak = grid_step.old_peak;
+        } else if (!load && f.step > 0) {
+            peak = grid_step.export_peak;
+            inspect3d(grid_step, f.step, f.time, "invalid checkpoint endpoint", false, peak);
         }
 #endif
         field(flow.u, n);
         field(hint, n);
         field(peak, n);
         if (d.sst) field(flow.kw, n);
+#ifdef __CUDACC__
+        if (load)
+            inspect3d(grid_step, f.step, f.time,
+                      &grid_step == &d ? "invalid background checkpoint" : "invalid foreground checkpoint");
+#endif
     };
     grid(d, m.ncells);
     if (ov.fg.ncells) grid(fg, ov.fg.ncells);
@@ -153,6 +198,13 @@ inline void diagnostics3d(const Options& o, const Mesh3D& m, const MechParams& m
                           const Step& d, int step, double time, bool final) {
     const auto& s = o.sim;
     double a;
+#ifdef __CUDACC__
+    if (s.run.conservation)
+        inspect3d(d, step, time, "invalid volume state", true).print(final ? "final" : "initial");
+    if (!final || !s.run.surface_csv.empty() || (!o.forces && o.probes.empty())) return;
+    vector<State> u(m.ncells);
+    mem.download(u.data(), d.base.u, m.ncells);
+#else
     vector<State> u(m.ncells);
     mem.download(u.data(), d.base.u, m.ncells);
     reliability::Integrals sum;
@@ -164,6 +216,7 @@ inline void diagnostics3d(const Options& o, const Mesh3D& m, const MechParams& m
     }
     if (s.run.conservation) sum.print(final ? "final" : "initial");
     if (!final || !s.run.surface_csv.empty() || (!o.forces && o.probes.empty())) return;
+#endif
     vector<Primitive> cells(m.ncells);
     vector<double> hints(m.ncells);
     mem.download(hints.data(), d.tv, m.ncells);

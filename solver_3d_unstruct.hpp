@@ -962,13 +962,14 @@ inline int solve(const Options& o) {
     }
     auto checkpoint = [&] {
         transfer(cp.current, false);
-        complete_peak3d(cp.current, cp.layout, mp);
 #ifdef __CUDACC__
         if (step > first) {
             cp.previous.time = runner.last.previous;
             cp.previous.step = step - 1;
             transfer(cp.previous, false, true);
         }
+#else
+        complete_peak3d(cp.current, cp.layout, mp);
 #endif
         cp.save(s.run.save);
     };

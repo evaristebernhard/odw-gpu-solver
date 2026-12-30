@@ -235,6 +235,8 @@ The CSV contains the starting state, multiples of `--history_every` (default 100
 
 `rho_rel_l2` and `p_rel_l2` are volume-weighted relative L² changes from the preceding sample, zero for the first row. They depend on sample spacing and do not measure the discrete equation residual. Local time stepping uses pseudo-time. CUDA keeps two previous values per cell and reduces statistics on device. Without `--history_csv` these buffers and reductions are disabled.
 
+With `--check_conservation 1` CUDA reduces raw conserved quantities on the device and returns one record per endpoint. The 3D GPU checkpoint writer completes pressure peaks in separate device storage. GPU restores check physical state on both grids before using an endpoint or replay frame. Dry runs check the file layout, configuration, checksum and finite values without restoring device fields.
+
 With `--history_species 1`, both CUDA flow solvers append five columns per species, e.g. `mass_H2_kg`, `Y_H2_min`, `Y_H2_max`, `Y_H2_min_cell` and `Y_H2_max_cell`. Ties select the lowest zero-based background cell index. Two GPU reduction passes transfer one additional record per species per sample. The case runner creates `history.csv` automatically with `--set history_species=1`.
 
 Mass integrates the stored partial density. Dividing it by the decoded mixture density preserves negative fractions for diagnostics. `species_mass_rel_error` is (sum of species masses − mixture mass) / mixture mass. The built-in mechanism also reports `element_H_kg`, `element_O_kg` and `element_N_kg`. A time-dependent balance additionally requires boundary fluxes and any overset exchange.

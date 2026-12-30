@@ -7,6 +7,7 @@
 #include "options_2d.hpp"
 #ifdef __CUDACC__
 #include "cuda_sources.cuh"
+#include "cuda_volume.cuh"
 #endif
 
 namespace odw2d {
@@ -151,12 +152,20 @@ inline void fields2d(restart::Frame& f, bool load, size_t& pos, size_t n, double
     }
 }
 
-inline void totals2d(const char* phase, const double* u, size_t n, double dx, const CurvilinearGridHost& g) {
 #ifdef __CUDACC__
-    restart::Frame host;
-    host.append(u, n * NVAR);
-    u = host.data.data();
-#endif
+struct Volume2D {
+    const double *u, *area;
+    size_t n;
+    double dx;
+    __device__ bool operator()(size_t i, reliability::volume_cuda::Record& sum) const {
+        double rho = 0;
+        for (int j = 0; j < NS; ++j) rho += u[j*n+i];
+        sum.add(area ? area[i] : dx*dx, rho, u[IDX_RHOU*n+i], u[IDX_RHOV*n+i], 0., u[IDX_RHOE*n+i]);
+        return rho > 0 && isfinite(rho);
+    }
+};
+#else
+inline void totals2d(const char* phase, const double* u, size_t n, double dx, const CurvilinearGridHost& g) {
     reliability::Integrals sum;
     for (size_t i = 0; i < n; ++i) {
         double rho = 0;
@@ -167,6 +176,7 @@ inline void totals2d(const char* phase, const double* u, size_t n, double dx, co
     }
     sum.print(phase);
 }
+#endif
 
 // Check thermal energy before the primitive decoder's temperature floor.
 template <class T>
@@ -217,6 +227,8 @@ inline size_t device_bytes2d(const Options2D& o, int nx, int ny, size_t fg, size
     if (fg) bytes += (fg + n) * sizeof(int);
     if (o.pasr.enabled) bytes += (n + fg) * sizeof(float);
     if (c.chem) bytes += table;
+    if (c.run.conservation)
+        bytes += reliability::volume_cuda::blocks(n) * sizeof(reliability::volume_cuda::Record);
     if (c.reactions()) {
         bytes += 2 * sizeof(int) + (n + fg) * (sizeof(int) + sizeof(double));
         if (compact_cuda_sources(c.is_neq, fg != 0)) bytes += (n + fg) * sizeof(int);
