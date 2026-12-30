@@ -1,5 +1,6 @@
 CXX       ?= g++
 NVCC      ?= nvcc
+PYTHON    ?= python3
 CXXFLAGS  ?= -O3 -march=native -fopenmp -std=c++17 -Wall -Wextra
 CUDA_ARCH ?= -arch=native
 NVCCFLAGS ?= -O3 -std=c++17 $(CUDA_ARCH) --fmad=true -use_fast_math -Xcompiler -O3
@@ -9,7 +10,7 @@ MECH_HEADER := $(MECH)
 ifneq ($(filter %.yaml %.yml,$(MECH)),)
 MECH_HEADER := .odw-generated.cuh
 $(MECH_HEADER): $(MECH) tools/mech_gen.py .odw-mech
-	python3 tools/mech_gen.py $(MECH) -o $@ $(MECH_ARGS)
+	$(PYTHON) tools/mech_gen.py $(MECH) -o $@ $(MECH_ARGS)
 endif
 ifneq ($(strip $(MECH)),)
 MECH_FLAGS = -DODW_MECH_HEADER=\"$(MECH_HEADER)\"
@@ -57,4 +58,36 @@ odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu: $(MECH_HEADER) .odw-mech
 	@echo "$(MECH) $(MECH_ARGS)" | cmp -s - $@ || echo "$(MECH) $(MECH_ARGS)" > $@
 
 mech:
-	python3 tools/mech_gen.py $(INPUT) -o $(or $(MECH_HEADER),custom_mech.cuh) $(MECH_ARGS)
+	$(PYTHON) tools/mech_gen.py $(INPUT) -o $(or $(MECH_HEADER),custom_mech.cuh) $(MECH_ARGS)
+
+# These tests assume the built-in H2 mechanism. The mechanism generator has
+# separate tests that build custom targets in temporary directories.
+ifneq ($(strip $(MECH)),)
+ifneq ($(filter check check-gpu check-build check-reference odw3d_checks,$(MAKECMDGOALS)),)
+$(error Unset MECH for the built-in H2 checks)
+endif
+endif
+
+.PHONY: check-tools check-build check check-gpu check-reference
+odw3d_checks: tests/odw3d_checks.cpp $(ODW3D_HEADERS) inflow_profile.cuh tecplot_writer.hpp \
+              reliability.hpp restart_io.hpp run_history.hpp tecplot_mesh_3d.hpp .odw-mech
+	$(CXX) $(CXXFLAGS) -Wno-unknown-pragmas -UNDEBUG $< -o $@
+
+check-tools:
+	$(PYTHON) tests/case_tool_checks.py
+
+# Compile and validate the setup without starting a flow time loop.
+check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks check-tools
+	OMP_NUM_THREADS=2 ./odw3d_checks
+	$(PYTHON) tools/odw_case.py check examples/h2_sweep.json --backend cpu
+	./odw3d_cpu --nx 12 --ny 6 --nz 2 --mode neq --inflow_csv examples/thermal_inlet.csv --dry_run 1
+
+check check-gpu: check-build
+	$(PYTHON) tests/reactor_checks.py
+	$(PYTHON) tests/restart_checks.py $(if $(filter check-gpu,$@),--gpu)
+	$(PYTHON) tests/history_checks.py $(if $(filter check-gpu,$@),--gpu)
+
+check-gpu: odw2d_gpu odw3d_gpu
+
+check-reference: odw0d_cpu
+	$(PYTHON) tests/cantera_checks.py

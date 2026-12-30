@@ -259,7 +259,26 @@ static void donor_limit() {
     close_enough(face.q[Y0] + face.q[Y0 + 1], 1.);
 }
 
+static void mechanism_identity() {
+    SimConfig cfg;
+    auto mp = build_default_wu_case1_mech();
+    auto digest = [&]() {
+        restart::Inputs inputs;
+        inputs.common(cfg, mp);
+        return inputs.mechanism.value;
+    };
+    const auto initial = digest();
+    const auto rate = mp.rx[0].A;
+    mp.rx[0].A *= 1.01;
+    assert(digest() != initial);
+    mp.rx[0].A = rate;
+    assert(digest() == initial);
+    mp.sp[0].nasa_hi[3] += 1.e-12;
+    assert(digest() != initial);
+}
+
 int main() {
+    mechanism_identity();
     donor_limit();
     profiles();
     geometry();

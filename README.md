@@ -39,6 +39,16 @@ make odw2d_cpu odw3d_cpu
 
 All four executables support `--help` / `-h`.
 
+| Target | Scope with the built-in H₂ mechanism |
+| --- | --- |
+| `make check-tools` | Python unit tests with mocked solver processes |
+| `make check-build` | CPU compilation, C++ unit tests and case preflight without a flow time loop |
+| `make check` | Also run small CPU reactor, restart and history tests |
+| `make check-gpu` | Include 2D and 3D CUDA runs in the small tests |
+| `make check-reference` | Optional 0D comparison using Cantera, NumPy, SciPy and PyYAML |
+
+Use `make -j2 all check-build` to compile CPU and CUDA code and check the setup without running CFD. Set `PYTHON` to select a Python interpreter. The fast targets leave the larger regression and benchmark suites to explicit invocations.
+
 ## Plan and check cases without advancing the flow
 
 ```bash

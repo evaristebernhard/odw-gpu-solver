@@ -20,6 +20,18 @@ for solver in odw2d_gpu odw2d_cpu; do
 done
 ```
 
+## 编译和分级检查
+
+| 命令 | 内置氢气机理的检查范围 |
+| --- | --- |
+| `make check-tools` | Python 工具单元测试，使用模拟求解器 |
+| `make check-build` | 编译 CPU 程序、检查 C++ 核心函数、预检算例，不进入流场时间循环 |
+| `make check` | 追加小规模 CPU 反应器、续算和历史记录测试 |
+| `make check-gpu` | 在小规模测试中加入二维和三维 CUDA 运行 |
+| `make check-reference` | 可选的零维对照，需要 Cantera、NumPy、SciPy 和 PyYAML |
+
+只想检查代码时可执行 `make -j2 all check-build`，同时编译 CPU 和 CUDA 程序。可用 `PYTHON` 指定解释器。大型回归算例和性能基准仍需单独调用。
+
 ## 先检查算例，再按需计算
 
 ```bash
