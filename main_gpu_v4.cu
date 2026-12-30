@@ -447,6 +447,9 @@ void chem_tier1_gridstride_kernel(
     double dt_g = (*d_dt) * dt_scale;
     int stride = gridDim.x * blockDim.x;
     for (int a = blockIdx.x * blockDim.x + threadIdx.x; a < n_active; a += stride) {
+        // The last group can be a partial warp. Capture the participating
+        // lanes before they diverge into different chemistry paths.
+        const unsigned lanes = __activemask();
         std::size_t idx = static_cast<std::size_t>(active_idx[a]);
         double dt = use_lts ? (d_dt_cell[idx] * dt_scale) : dt_g;
         double Uc[NVAR];
@@ -464,13 +467,13 @@ void chem_tier1_gridstride_kernel(
         if (is_neq) U[IDX_RHOEV * n + idx] = Uc[IDX_RHOEV];
 
         bool need_more = (t_rem > 1e-18);
-        unsigned mask = __ballot_sync(0xFFFFFFFFu, need_more);
+        unsigned mask = __ballot_sync(lanes, need_more);
         if (mask != 0) {
             int lane = threadIdx.x & 31;
             int leader = __ffs(mask) - 1;
             int base = 0;
             if (lane == leader) base = atomicAdd(stiff_cnt, __popc(mask));
-            base = __shfl_sync(0xFFFFFFFFu, base, leader);
+            base = __shfl_sync(lanes, base, leader);
             if (need_more) {
                 int pos = base + __popc(mask & ((1u << lane) - 1u));
                 stiff_idx[pos] = static_cast<int>(idx);

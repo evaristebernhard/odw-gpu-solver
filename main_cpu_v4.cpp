@@ -831,7 +831,7 @@ static void probe(std::ostream& file, const Mesh& m, double y, const MechParams&
 // 汇总温度、压力和非有限值计数，有异常时终止计算。
 static void report(const MechParams& mp, bool neq, const Plane& U, const Plane& Tv, Plane& pmax,
                    const SST& sst, const std::vector<float>& tau_m, const Sources& sources,
-                   int step, double t, double dt, double wall, std::chrono::steady_clock::time_point begin) {
+                   int step, int first, double t, double dt, double wall, std::chrono::steady_clock::time_point begin) {
     const size_t n=Tv.size();
     constexpr int report_species = ODW_USE_REDUCED_H2_SOLVER ? 5 : 0;
     double maxT=0,maxDiff=0,maxY=0;
@@ -864,7 +864,7 @@ static void report(const MechParams& mp, bool neq, const Plane& U, const Plane& 
               << " K max(T-Tv)=" << maxDiff << " K maxY_" << SPECIES_NAMES[report_species]
               << "=" << std::setprecision(6) << maxY
               << " y_wall=" << wall*1e6 << "um nonfinite_cells=" << bad
-              << " (" << ms/step << " ms/step)\n";
+              << " (" << ms/(step - first) << " ms/step)\n";
     if (bad || !std::isfinite(t) || !std::isfinite(wall))
         throw reliability::divergence(bad ? first_bad : 0, step, t);
 }
@@ -1263,7 +1263,7 @@ int main(int argc, char** argv) try {
         if (output && cfg.use_overset) ov.exchange(ov.holes,ov.U,ov.Tv,U,Tv,ov.sst,sst);
         if (done || cfg.run.sample_due(step)) sample();
         if (step%200==0 || output) {
-            report(mp,cfg.is_neq,U,Tv,pmax,sst,tau_m,sources,step,t,global,y_wall,start);
+            report(mp,cfg.is_neq,U,Tv,pmax,sst,tau_m,sources,step,first,t,global,y_wall,start);
             if (!mesh.curved()) {
                 probes << std::setprecision(8) << t*1e6;
                 probe(probes,mesh,options.py1,mp,cfg.is_neq,U,Tv);
