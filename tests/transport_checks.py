@@ -37,9 +37,8 @@ def initial(tmp, exe):
     run(tmp, exe, args)
     for fg in (False, True):
         *_, k, w = fields(tmp / 'init', fg)
-        # The GPU interpolates the initial foreground from the background.
         for values, target in ((k, 100.), (w, 1.e5)):
-            assert max(abs(x-target) for x in values) <= 4*math.ulp(target)
+            assert set(values) == {target}
     for wrong in ('--sst_kin 0', '--sst_win 1e50', '--sst_kin -1'):
         run(tmp, exe, args + wrong, 'Invalid simulation parameters')
     run(tmp, exe, BASE + FG + SST + '--dry_run 1 --sst_kin 200 --restart_load init', 'model')

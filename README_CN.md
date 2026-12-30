@@ -116,6 +116,22 @@ python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/prev
 - `perf.json` 新增载入步 `loaded_step`、累计末步 `final_step` 和结束原因 `stop_reason`。原因取 `init_only`、`tend`、`max_steps`、`stop_file` 或 `wall_limit_s`。程序完成正常收尾后返回 0。
 - 算例工具把 `stop_file` 解析为相对算例文件的路径。启用任一停止条件就会为各任务保存 `state.odwrst`。暂停时汇总表记为 `paused`，即使传了 `--keep-going` 也会停止后续任务。此时工具返回 3，若已有任务失败则返回 1。
 
+### 离线检查和比较断点
+
+```bash
+make odw_inspect
+./odw_inspect state.odwrst --header-only
+./odw_inspect state.odwrst --json > state.json
+./odw_inspect full.odwrst --compare resumed.odwrst --atol 1e-9 --rtol 1e-7
+make check-inspect
+```
+
+`odw_inspect` 只需要 C++17，读取本机字节序的 v2 文件，支持自定义机理，无需网格和 GPU。默认分块读取当前帧和回放帧，核对文件长度、时间顺序、有限值和校验和，并列出当前帧的场量范围。仅看文件头时跳过场数据，`verified=false`。校验通过只表示文件结构和完整性正常。具体算例能否续算，仍由求解器结合输入文件预检。
+
+比较要求两份文件的布局和输入指纹一致。两份文件都做完整性检查，只对当前帧逐值比较。步数必须相同，时间差容限用 `--time-atol` 指定（秒）。场量和二维壁面位移满足 `|a-b| ≤ atol + rtol × max(|a|, |b|)` 时通过，默认所有容限为 0。输出包含最大绝对差及所在网格的单元号（从 0 开始）。退出码 0 表示通过，1 表示参数错误、文件损坏或不兼容，2 表示有效文件之间存在超差。
+
+组分按机理序号列为 `rhoY[i]`。二维 SST 存储 k 和 ω，三维存储 ρk 和 ρω。`temperature_hint_K` 是温度迭代缓存，查看恢复后的物理温度请使用 `--restart_load ... --init_only 1`。
+
 ## 指定坐标的测点时间序列
 
 ```bash

@@ -1,5 +1,6 @@
 #pragma once
 #include "odw2d_common.hpp"
+#include "checkpoint_format.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -9,28 +10,6 @@
 #include <unistd.h>
 
 namespace restart {
-// Native-endian, fixed-width fields. Hash the header and both state records,
-// including auxiliary fields (peak pressure and equilibrium temperature hints).
-struct Checksum {
-    uint64_t value = 14695981039346656037ULL;
-    void add(const void* data, size_t n) {
-        auto p = static_cast<const unsigned char*>(data);
-        for (size_t i = 0; i < n; ++i)
-            value = (value ^ p[i]) * 1099511628211ULL;
-    }
-    template <class... T> void fields(const T&... x) {
-        static_assert((std::is_trivially_copyable_v<T> && ...));
-        (add(&x, sizeof(x)), ...);
-    }
-    void name(const std::string& str) {
-        fields(uint64_t(str.size()));
-        add(str.data(), str.size());
-    }
-    template <class T> void array(const std::vector<T>& a) {
-        fields(uint64_t(a.size()));
-        add(a.data(), a.size() * sizeof(T));
-    }
-};
 
 // Fingerprint the numerical inputs, not object padding, addresses, file paths or
 // compiler-dependent derived values. An equal species count is not a mechanism ID.
@@ -87,14 +66,18 @@ struct Layout {
     uint32_t dimension, nx, ny, fx, fy, neq, turb;
     uint64_t mesh;
     Inputs inputs;
+    Header header() const {
+        return {magic_v2, version_v2, dimension, uint32_t(odw2d::NS), nx, ny, fx, fy, neq, turb,
+                mesh, inputs.mechanism.value, inputs.inflow.value, inputs.model.value, inputs.boundary.value};
+    }
     size_t count() const {
-        return (size_t(nx) * ny + size_t(fx) * fy) * (odw2d::NS + dimension + 4 + (turb == 2 ? 2 : 0));
+        const auto n = header().count();
+        if (n > std::vector<double>().max_size()) throw std::runtime_error("checkpoint size overflow");
+        return size_t(n);
     }
 };
 
-struct Frame {
-    double time = 0, wall = 0;
-    int32_t step = 0;
+struct Frame : Clock {
     std::vector<double> data;
 
     template <class T> static constexpr size_t width() {
@@ -179,21 +162,8 @@ struct Checkpoint {
             bytes(&actual, sizeof(actual));
             if (value != actual) throw std::runtime_error(std::string("incompatible checkpoint ") + name);
         };
-        expect(uint64_t(0x54535257444fULL), "magic"); // ODWRST
-        expect(uint32_t(2), "version (expected v2 with input checks)");
-        expect(layout.dimension, "dimension");
-        expect(uint32_t(odw2d::NS), "NS");
-        expect(layout.nx, "nx/cells");
-        expect(layout.ny, "ny");
-        expect(layout.fx, "foreground nx/cells");
-        expect(layout.fy, "foreground ny");
-        expect(layout.neq, "is_neq");
-        expect(layout.turb, "turb_model");
-        expect(layout.mesh, "mesh");
-        expect(layout.inputs.mechanism.value, "mechanism");
-        expect(layout.inputs.inflow.value, "inflow");
-        expect(layout.inputs.model.value, "model or time stepping");
-        expect(layout.inputs.boundary.value, "boundary conditions");
+        auto header = layout.header();
+        header.visit(expect);
         for (auto* f : {&current, &previous}) {
             bytes(&f->time, sizeof(f->time));
             bytes(&f->step, sizeof(f->step));
@@ -201,11 +171,9 @@ struct Checkpoint {
             if (reading) f->data.resize(layout.count());
             if (f->data.size() != layout.count()) throw std::runtime_error("checkpoint field size mismatch");
             bytes(f->data.data(), f->data.size() * sizeof(double));
-            if (!(f->time >= 0 && std::isfinite(f->time) && std::isfinite(f->wall) && f->step >= 0))
-                throw std::runtime_error("invalid checkpoint clock");
+            f->check();
         }
-        if (previous.time > current.time || previous.step > current.step)
-            throw std::runtime_error("invalid checkpoint history");
+        current.check_previous(previous);
         expect(checksum.value, "checksum (corrupt file)");
         for (auto* f : {&current, &previous}) {
             const size_t n = size_t(layout.nx) * layout.ny;
@@ -214,15 +182,8 @@ struct Checkpoint {
                 if (std::isfinite(f->data[i])) continue;
                 const size_t count = i < n * width ? n : size_t(layout.fx) * layout.fy;
                 const size_t off = i < n * width ? i : i - n * width;
-                const size_t vars = odw2d::NS + layout.dimension + 2;
-                size_t cell = off % count;
-                if (layout.dimension == 3) {
-                    if (off < vars * count)
-                        cell = off / vars;
-                    else if (off >= (vars + 2) * count)
-                        cell = (off - (vars + 2) * count) / 2;
-                }
-                throw reliability::divergence(cell, f->step, f->time, "non-finite checkpoint state");
+                const auto index = decode(header, count, off);
+                throw reliability::divergence(index.cell, f->step, f->time, "non-finite checkpoint state");
             }
         }
         if (reading && io.peek() != EOF) throw std::runtime_error("unexpected trailing checkpoint data");

@@ -659,7 +659,7 @@ __global__ void probe_row_kernel(
 __global__ void init_field_kernel(std::size_t n, double T1, double p1,
                                   double* U, double* Tv_hint, double* p_max, double* d_time) {
     std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (idx == 0) *d_time = 0.0;
+    if (idx == 0 && d_time) *d_time = 0.0;
     if (idx >= n) return;
     #pragma unroll
     for (int k = 0; k < NVAR; ++k) U[static_cast<std::size_t>(k) * n + idx] = d_U_in[k];
@@ -880,9 +880,10 @@ int main(int argc, char** argv) try {
         int fg_blocks = static_cast<int>((ov.fg_size() + 255) / 256);
         overset_classify_iblank_kernel<<<cfl_blocks, 256, 0, stream>>>(ov.geometry(), ov.d_bg_iblank);
         overset_classify_fg_kernel<<<fg_blocks, 256, 0, stream>>>(ov.geometry(), ov.d_fg_iblank);
-        overset_interp_bg_to_fg_kernel<<<fg_blocks, 256, 0, stream>>>(
-            ov.geometry(), nullptr, ov.d_fg_iblank, d_U, d_Tv, ov.d_U_fg, ov.d_Tv_fg, true,
-            sst.d_k, sst.d_omega, fg_sst.d_k, fg_sst.d_omega);
+        // Initialize the same uniform state as the CPU, including pressure
+        // history. Initial boxes are applied independently on both grids below.
+        init_field_kernel<<<fg_blocks, 256, 0, stream>>>(
+            nf, cfg.initial_tv(), cfg.p1, ov.d_U_fg, ov.d_Tv_fg, ov.d_pmax_fg, nullptr);
     }
 
     if (!cfg.initial_boxes.empty()) {

@@ -130,6 +130,22 @@ Add `--stop_file STOP --wall_limit_s 3600 --restart_save state.odwrst --perf_jso
 - `perf.json` includes `loaded_step`, `final_step` and `stop_reason` (`init_only`, `tend`, `max_steps`, `stop_file` or `wall_limit_s`). A controlled pause returns 0 from the executable after normal finalization.
 - The case runner resolves `stop_file` relative to the case file. Either limit enables a per-job `state.odwrst`. A pause writes `paused` in `summary.csv` and ends the batch even with `--keep-going`. The runner exits with 3 on pause or 1 if any job failed.
 
+### Inspect and compare checkpoints offline
+
+```bash
+make odw_inspect
+./odw_inspect state.odwrst --header-only
+./odw_inspect state.odwrst --json > state.json
+./odw_inspect full.odwrst --compare resumed.odwrst --atol 1e-9 --rtol 1e-7
+make check-inspect
+```
+
+This standalone C++17 reader accepts native-endian v2 files, including custom mechanisms, without loading the mesh or using CUDA. It streams both records to check size, clock ordering, finite values and checksum, and reports current field ranges. `--header-only` skips payloads and returns `verified=false`. Use the solver preflight to check whether a specific case can load the file.
+
+Comparison requires matching layout and input fingerprints. Both records are verified. Only current states are compared. Step numbers must agree. Set the time tolerance in seconds with `--time-atol`. Field values and 2D wall displacement pass when `|a-b| ≤ atol + rtol × max(|a|, |b|)`. All tolerances default to zero. Reports include the maximum absolute difference and its zero-based grid-local cell index. Exit codes are 0 for success, 1 for invalid or incompatible inputs and 2 for differences outside tolerance.
+
+Species follow mechanism order as `rhoY[i]`. SST stores k and ω in 2D and ρk and ρω in 3D. `temperature_hint_K` is an iteration cache. Inspect physical temperatures with `--restart_load ... --init_only 1`.
+
 ## Time histories at named points
 
 ```bash

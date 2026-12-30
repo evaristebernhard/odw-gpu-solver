@@ -19,7 +19,7 @@ B := $(if $(filter . ./,$(BUILD_DIR)),,$(patsubst %/,%,$(BUILD_DIR))/)
 export ODW_BIN_DIR := $(abspath $(BUILD_DIR))
 
 FLOW := odw2d_cpu odw2d_gpu odw3d_cpu odw3d_gpu
-PROGRAMS := $(FLOW) odw0d_cpu odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks
+PROGRAMS := $(FLOW) odw0d_cpu odw_inspect odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks
 .PHONY: all cpu gpu clean mech FORCE
 all: $(FLOW)
 cpu: odw2d_cpu
@@ -53,7 +53,7 @@ $(B).odw-nvcc: FORCE | $(B)
 
 COMMON := mech_data.cuh thermo_vt.cuh chem_step_v4.cuh pasr_tci.cuh odw2d_common.hpp \
           initial_conditions.hpp inflow_profile.cuh reliability.hpp $(MECH_HEADER) $(B).odw-mech
-FLOW_HEADERS := tecplot_writer.hpp restart_io.hpp run_history.hpp point_probe.hpp
+FLOW_HEADERS := tecplot_writer.hpp checkpoint_format.hpp restart_io.hpp run_history.hpp point_probe.hpp
 ODW2D_HEADERS := $(COMMON) $(FLOW_HEADERS) snapshot_2d.hpp options_2d.hpp reliability_2d.hpp \
                  flux_hllc_fast.cuh diffusion_fick.cuh fick_transport_2d.cuh curvilinear_grid.cuh \
                  k_omega_sst_gpu.cuh turbulence_pysr_gpu.cuh
@@ -67,6 +67,9 @@ $(B)odw2d_cpu: main_cpu_v4.cpp $(ODW2D_HEADERS) $(B).odw-cxx
 $(B)odw3d_cpu: main_3d_unstruct_cpu.cpp $(ODW3D_HEADERS) $(B).odw-cxx
 $(B)odw0d_cpu $(B)odw2d_cpu $(B)odw3d_cpu:
 	$(CXX) $(MECH_FLAGS) $(CXXFLAGS) -Wno-unknown-pragmas $< -o "$@"
+
+$(B)odw_inspect: tools/odw_inspect.cpp checkpoint_format.hpp $(B).odw-cxx
+	$(CXX) $(CXXFLAGS) $< -o "$@"
 
 $(B)odw2d_gpu: main_gpu_v4.cu $(ODW2D_HEADERS) curvilinear_tiled_fast.cuh overset_2d.cuh turb_tiled_fast.cuh $(B).odw-nvcc
 	$(NVCC) $(MECH_FLAGS) $(NVCCFLAGS) $< -o "$@"
@@ -100,7 +103,10 @@ $(error Unset MECH for the built-in H2 checks)
 endif
 endif
 
-.PHONY: check-tools check-build check check-gpu check-reference
+.PHONY: check-tools check-build check check-gpu check-reference check-inspect
+check-inspect: odw_inspect
+	$(PYTHON) tests/inspect_checks.py
+
 check-tools:
 	$(PYTHON) tests/case_tool_checks.py
 	$(PYTHON) tests/build_checks.py
@@ -116,7 +122,8 @@ check-sod check-sod-gpu:
 	$(PYTHON) tests/sod_solver_checks.py --bin-dir "$(SOD_BUILD_DIR)" $(if $(filter check-sod-gpu,$@),--gpu)
 
 # Compile and validate the setup without starting a flow time loop.
-check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks eq_checks_cpu fick_checks check-tools
+check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks eq_checks_cpu fick_checks check-tools check-inspect
+	$(PYTHON) tests/inspect_checks.py --backend cpu
 	OMP_NUM_THREADS=2 $(BUILD_DIR)/odw3d_checks
 	$(BUILD_DIR)/eq_checks_cpu
 	$(BUILD_DIR)/fick_checks
@@ -152,6 +159,7 @@ check-gpu: check-gpu-build
 
 .PHONY: check-gpu-build
 check-gpu-build: odw2d_gpu odw3d_gpu eq_checks_gpu check-build
+	$(PYTHON) tests/inspect_checks.py --backend gpu
 	$(BUILD_DIR)/eq_checks_gpu
 	$(PYTHON) tests/preflight_checks.py --backend gpu
 	$(PYTHON) tests/control_checks.py --backend gpu
