@@ -78,6 +78,7 @@ int solve(const Reactor& opts) {
                 for (int sub = 0; sub < 16 && left > 1.e-18; ++sub) {
                     if (sub == 15) ++forced;
                     left = advance_chem_single_substep(mp, state, left, cfg.is_neq, sub == 15, hint);
+                    if (!(left >= 0.)) throw reliability::divergence(0, step, old_t, "implicit chemistry solve failed");
                 }
             }
         }

@@ -174,7 +174,14 @@ struct Failure2D {
     int step, cell;
     double time;
     int clipped;
+    int chemistry = 0;
 };
+__device__ inline void chem_failure2d(Failure2D* failure, int cell, const double* time, bool foreground) {
+    if (atomicCAS(&failure->cell, -1, cell) == -1) {
+        failure->time = *time;
+        failure->chemistry = foreground ? 2 : 1;
+    }
+}
 __global__ void validate2d(const MechParams* mp, bool neq, int n, const double* u, const double* tv,
                            const double* k, const double* w, Failure2D* failure, const double* time) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;

@@ -433,21 +433,25 @@ template <Task task> ODW_HD void execute(const Step& d, int i) {
         State& state = d.next.u[c];
         double U2[NVAR], tv = d.tv[c];
         pack_chem(state.u, U2);
+        double rem;
         if constexpr (task == Task::Tier1) {
             if (d.neq)
                 advance_vt_cell_v4(*d.mp, *d.vt, d.table, U2, d.dt, tv);
-            double rem =
-                advance_chem_single_substep(*d.mp, U2, d.dt, d.neq, false, tv, d.taum[c], d.kmin);
+            rem = advance_chem_single_substep(*d.mp, U2, d.dt, d.neq, false, tv, d.taum[c], d.kmin);
             if (rem > 1e-18) {
                 int pos = reserve_stiff(d.count);
                 d.stiff[pos] = c;
                 d.remaining[pos] = rem;
             }
         } else {
-            double rem = d.remaining[i];
+            rem = d.remaining[i];
             for (int sub = 0; sub < 15 && rem > 1e-18; ++sub)
                 rem =
                     advance_chem_single_substep(*d.mp, U2, rem, d.neq, sub == 14, tv, d.taum[c], d.kmin);
+        }
+        if (!(rem >= 0.)) {
+            mark_bad(d.bad, c);
+            return;
         }
         for (int s = 0; s < NS; ++s)
             state.u[s] = U2[s];

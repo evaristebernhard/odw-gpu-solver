@@ -442,7 +442,7 @@ void chem_tier1_gridstride_kernel(
     double* __restrict__ stiff_trem,
     int* __restrict__ stiff_cnt,
     const float* __restrict__ d_taum_opt,
-    float pasr_kmin) {
+    float pasr_kmin, Failure2D* failure, const double* time, bool foreground) {
     int n_active = *d_active_cnt;
     double dt_g = (*d_dt) * dt_scale;
     int stride = gridDim.x * blockDim.x;
@@ -461,6 +461,8 @@ void chem_tier1_gridstride_kernel(
         }
         float tau_m = d_taum_opt ? d_taum_opt[idx] : 0.0f;
         double t_rem = advance_chem_single_substep(d_mp, Uc, dt, is_neq, false, tv, tau_m, pasr_kmin);
+        // Failed lanes still participate in the warp ballot below.
+        if (!(t_rem >= 0.)) chem_failure2d(failure, int(idx), time, foreground);
         Tv_hint[idx] = tv;
         #pragma unroll
         for (int s = 0; s < NS; ++s) U[static_cast<std::size_t>(s) * n + idx] = Uc[s];
@@ -493,7 +495,7 @@ void chem_tier2_stiff_kernel(
     double* __restrict__ U,
     double* __restrict__ Tv_hint,
     const float* __restrict__ d_taum_opt,
-    float pasr_kmin) {
+    float pasr_kmin, Failure2D* failure, const double* time, bool foreground) {
     int n_stiff = *d_stiff_cnt;
     int stride = gridDim.x * blockDim.x;
     for (int a = blockIdx.x * blockDim.x + threadIdx.x; a < n_stiff; a += stride) {
@@ -508,6 +510,7 @@ void chem_tier2_stiff_kernel(
             float tau_m = d_taum_opt ? d_taum_opt[idx] : 0.0f;
             t_rem = advance_chem_single_substep(d_mp, Uc, t_rem, is_neq, sub == 14, tv, tau_m, pasr_kmin);
         }
+        if (!(t_rem >= 0.)) chem_failure2d(failure, int(idx), time, foreground);
         Tv_hint[idx] = tv;
         #pragma unroll
         for (int s = 0; s < NS; ++s) U[static_cast<std::size_t>(s) * n + idx] = Uc[s];
@@ -952,6 +955,9 @@ int main(int argc, char** argv) try {
     auto check_state = [&] {
         CK(cudaMemcpyAsync(&status, failure, sizeof(status), cudaMemcpyDeviceToHost, stream));
         CK(cudaStreamSynchronize(stream));
+        if (status.chemistry)
+            throw reliability::divergence(status.cell, status.step + 1, status.time, status.chemistry == 2 ?
+                "foreground implicit chemistry solve failed" : "implicit chemistry solve failed");
         if (status.cell >= 0) throw reliability::divergence(status.cell, status.step, status.time);
     };
     status.step = step;
@@ -1054,14 +1060,15 @@ int main(int argc, char** argv) try {
         if (cfg.is_neq) {
             chem_tier1_gridstride_kernel<true><<<persistent_blocks, 128, 0, stream>>>(
                 n_cells, dt_scale, true, use_lts_loc, dt_ptr, dt_cell_ptr, d_active_cnt, act_idx, d_vt_table,
-                U_ptr, Tv_ptr, st_idx, st_trem, d_stiff_cnt, taum_ptr, pcfg.kappa_min);
+                U_ptr, Tv_ptr, st_idx, st_trem, d_stiff_cnt, taum_ptr, pcfg.kappa_min, failure, d_time, foreground);
         } else {
             chem_tier1_gridstride_kernel<false><<<persistent_blocks, 128, 0, stream>>>(
                 n_cells, dt_scale, false, use_lts_loc, dt_ptr, dt_cell_ptr, d_active_cnt, act_idx, nullptr,
-                U_ptr, Tv_ptr, st_idx, st_trem, d_stiff_cnt, taum_ptr, pcfg.kappa_min);
+                U_ptr, Tv_ptr, st_idx, st_trem, d_stiff_cnt, taum_ptr, pcfg.kappa_min, failure, d_time, foreground);
         }
         chem_tier2_stiff_kernel<<<persistent_blocks, 64, 0, stream>>>(
-            n_cells, cfg.is_neq, d_stiff_cnt, st_idx, st_trem, U_ptr, Tv_ptr, taum_ptr, pcfg.kappa_min);
+            n_cells, cfg.is_neq, d_stiff_cnt, st_idx, st_trem, U_ptr, Tv_ptr, taum_ptr, pcfg.kappa_min,
+            failure, d_time, foreground);
     };
 
     // Enqueues 1 full timestep with ZERO-COPY pointer swaps!

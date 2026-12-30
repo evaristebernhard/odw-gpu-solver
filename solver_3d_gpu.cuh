@@ -324,19 +324,24 @@ __global__ void __launch_bounds__(128, 4) chemistry_3d_kernel(Control* c) {
     double u[NVAR], tv = d.tv[cell];
     pack_chem(state.u, u);
     float tau = d.taum[cell];
+    double rem;
     if constexpr (!tier2) {
         if constexpr (neq)
             advance_vt_cell_v4(mech, vt_meta, d.table, u, c->dt, tv);
-        double rem = advance_chem_single_substep(mech, u, c->dt, neq, false, tv, tau, d.kmin);
+        rem = advance_chem_single_substep(mech, u, c->dt, neq, false, tv, tau, d.kmin);
         if (rem > 1.e-18) {
             int pos = reserve_stiff(&c->stiff);
             d.stiff[pos] = cell;
             d.remaining[pos] = rem;
         }
     } else {
-        double rem = d.remaining[i];
+        rem = d.remaining[i];
         for (int sub = 0; sub < 15 && rem > 1.e-18; ++sub)
             rem = advance_chem_single_substep(mech, u, rem, neq, sub == 14, tv, tau, d.kmin);
+    }
+    if (!(rem >= 0.)) {
+        mark_bad(&c->bad_chem, cell);
+        return;
     }
 #pragma unroll
     for (int s = 0; s < NS; ++s)

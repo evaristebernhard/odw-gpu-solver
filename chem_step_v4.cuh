@@ -353,6 +353,8 @@ ODW_HD void accumulate_reaction(const ReactionData& rx, float T, const float* c,
 //   Tier 2: ONLY stiff reaction-front cells with t_rem > 1e-18 spill into d_stiff_idx and finish remaining substeps.
 // The diagnostic specialization returns the instantaneous PaSR factor without
 // changing the state or solving the implicit system. Cold chemistry is inactive.
+// Normal calls return unconsumed time. A negative value means the implicit
+// solve failed and must never be treated as an accepted source update.
 // 正常调用推进一个化学子步，诊断模式只返回当前 PaSR 反应分数。
 template<bool Diagnostic=false>
 ODW_HD double advance_chem_single_substep(
@@ -371,7 +373,7 @@ ODW_HD double advance_chem_single_substep(
 
     float rho, p, Tf, Tvf;
     fast_thermo_chem_f32(mp, U, is_neq, rho, p, Tf, Tvf, static_cast<float>(Tv_hint));
-    Tv_hint = Tvf;
+    if constexpr (!Diagnostic) Tv_hint = Tvf;
     if ((ODW_USE_REDUCED_H2_SOLVER && Tf < 450.0f) || t_rem <= 1e-18) return Diagnostic ? 1.0 : 0.0;
 
     float c[NS];
@@ -522,7 +524,7 @@ ODW_HD double advance_chem_single_substep(
             b6[i] = dt_eff * d[keep[i]];
             for (int j = 0; j < 6; ++j) R6[i][j] = dt_eff * R6[i][j] + (i == j ? 1.0f : 0.0f);
         }
-        if (!solve_lu_pivot_v4<6>(R6, b6)) return 0.0;
+        if (!solve_lu_pivot_v4<6>(R6, b6)) return -1.0;
 
         // 由氢、氧原子数守恒反算 H₂ 和 O₂ 的摩尔浓度增量。
         inc[0] = -(0.5 * b6[0] + 0.5 * b6[2] + b6[3] + 0.5 * b6[4] + b6[5]);
@@ -539,7 +541,7 @@ ODW_HD double advance_chem_single_substep(
             for (int j = 0; j < NS; ++j)
                 J[i][j] = (i == j ? 1.f : 0.f) - dt_eff * J[i][j];
         }
-        if (!solve_lu_pivot_v4<NS, float>(J, d)) return 0.0;
+        if (!solve_lu_pivot_v4<NS, float>(J, d)) return -1.0;
         for (int s = 0; s < NS; ++s) inc[s] = d[s];
     }
 

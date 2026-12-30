@@ -775,10 +775,11 @@ struct Sources {
 
     // 双温模式先做 V-T 弛豫，再按剩余时间推进化学反应。
     void advance(const MechParams& mp, const WuVtTableHost& vt, bool neq, TimeStep dt,
-                 Plane& U, Plane& Tv, const std::vector<float>& tau_m, float kmin) {
+                 Plane& U, Plane& Tv, const std::vector<float>& tau_m, float kmin,
+                 int step, double time, bool foreground = false) {
         const size_t count=active, n=Tv.size();
-        size_t stiff_count=0;
-        #pragma omp parallel for schedule(dynamic, 32) reduction(+:stiff_count) if(count>32)
+        size_t stiff_count=0, failed=n;
+        #pragma omp parallel for schedule(dynamic, 32) reduction(+:stiff_count) reduction(min:failed) if(count>32)
         for (size_t a=0; a<count; ++a) {
             const size_t idx=active_cells[a];
             double state[NVAR];
@@ -790,9 +791,16 @@ struct Sources {
                 remaining=advance_chem_single_substep(mp,state,remaining,neq,sub==15,Tv[idx],tau,kmin);
                 if (sub==0 && remaining>1e-18) ++stiff_count;
             }
+            if (!(remaining >= 0.)) {
+                failed = std::min(failed, idx);
+                continue;
+            }
             for (int s=0; s<NS; ++s) U[s*n+idx]=state[s];
             if (neq) U[IDX_RHOEV*n+idx]=state[IDX_RHOEV];
         }
+        if (failed < n)
+            throw reliability::divergence(failed, step, time, foreground ?
+                "foreground implicit chemistry solve failed" : "implicit chemistry solve failed");
         stiff=stiff_count;
     }
 };
@@ -1004,7 +1012,8 @@ struct Overset {
     }
 
     void advance(const MechParams& mp, const WuVtTableHost& vt, bool neq, bool chem, float wy,
-                 double global, Plane& bg, Plane& hint, SST& background, const PaSRConfig& pasr) {
+                 double global, Plane& bg, Plane& hint, SST& background, const PaSRConfig& pasr,
+                 int step, double time) {
         const size_t n=Tv.size();
         const int nx=grid.nx,ny=grid.ny;
         const double dt=global/substeps;
@@ -1058,7 +1067,7 @@ struct Overset {
                 sources.filter(mp,neq,U,fg_mask);
                 if (!tau_m.empty())
                     sources.mixing_times(*transport,mp,neq,U,Tv,tcfg,pasr,sst,tau_m);
-                sources.advance(mp,vt,neq,{dt,nullptr},U,Tv,tau_m,pasr.kappa_min);
+                sources.advance(mp,vt,neq,{dt,nullptr},U,Tv,tau_m,pasr.kappa_min,step,time,true);
             }
         }
         exchange(receivers,U,Tv,bg,hint,sst,background);
@@ -1283,12 +1292,12 @@ int main(int argc, char** argv) try {
                                   mp,cfg.is_neq,cfg.lewis_num,Tv,U,U1);
             U.swap(U1);
         }
-        if (cfg.use_overset) ov.advance(mp,vt,cfg.is_neq,cfg.chem,wy,global,U,Tv,sst,pasr);
+        if (cfg.use_overset) ov.advance(mp,vt,cfg.is_neq,cfg.chem,wy,global,U,Tv,sst,pasr,step+1,t);
         // 背景先接收前景插值，再筛选本步需要积分的活动单元。
         if (cfg.chem) {
             sources.filter(mp,cfg.is_neq,U,ov.bg_mask);
             if (pasr.enabled) sources.mixing_times(mesh,mp,cfg.is_neq,U,Tv,tcfg,pasr,sst,tau_m);
-            sources.advance(mp,vt,cfg.is_neq,dt,U,Tv,tau_m,pasr.kappa_min);
+            sources.advance(mp,vt,cfg.is_neq,dt,U,Tv,tau_m,pasr.kappa_min,step+1,t);
         }
         t=global>=remaining ? cfg.t_end:t+global;
         y_wall+=wy*global;

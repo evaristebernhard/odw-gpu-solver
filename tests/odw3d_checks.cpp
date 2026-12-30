@@ -241,6 +241,20 @@ static void physics() {
     assert(state.u[IDX3_RHOEV] == u[IDX_RHOEV]);
     for (int j = IDX3_RHOU; j <= IDX3_RHOE; ++j)
         assert(state.u[j] == old.u[j]);
+
+    // A rejected linear solve must not be reported as a completed source step.
+    // Poison a coefficient in the test copy of the mechanism only.
+    state = old;
+    pack_chem(old.u, u);
+    double original[NVAR];
+    std::copy_n(u, NVAR, original);
+    mp.rx[0].A = std::numeric_limits<double>::quiet_NaN();
+    assert(advance_chem_single_substep(mp, u, d.dt, true, false, hint) < 0.);
+    assert(std::equal(u, u + NVAR, original));
+    count = bad = 0;
+    execute<Task::Tier1>(d, 0);
+    assert(bad == 1 && count == 0);
+    assert(std::equal(state.u, state.u + NVAR3D, old.u));
 }
 static void donor_limit() {
     Cell cell{};
