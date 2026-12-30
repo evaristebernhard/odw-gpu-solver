@@ -116,6 +116,8 @@ python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/prev
 - `perf.json` 新增载入步 `loaded_step`、累计末步 `final_step` 和结束原因 `stop_reason`。原因取 `init_only`、`tend`、`max_steps`、`stop_file` 或 `wall_limit_s`。程序完成正常收尾后返回 0。
 - 算例工具把 `stop_file` 解析为相对算例文件的路径。启用任一停止条件就会为各任务保存 `state.odwrst`。暂停时汇总表记为 `paused`，即使传了 `--keep-going` 也会停止后续任务。此时工具返回 3，若已有任务失败则返回 1。
 
+场文件的 `p_max_smokefoil` 及断点中的峰值压力覆盖初场和每个已接受全局时间步的终态（包括最后一个缩短步），不取 RK 中间状态。测点输出间隔不影响峰值。二维前景按全局步采样，不含前景内部子步。旧文件中未记录的历史峰值无法通过续算补回。
+
 ### 离线检查和比较断点
 
 ```bash

@@ -53,7 +53,7 @@ $(B).odw-nvcc: FORCE | $(B)
 
 COMMON := mech_data.cuh thermo_vt.cuh chem_step_v4.cuh pasr_tci.cuh odw2d_common.hpp \
           initial_conditions.hpp inflow_profile.cuh reliability.hpp $(MECH_HEADER) $(B).odw-mech
-FLOW_HEADERS := tecplot_writer.hpp checkpoint_format.hpp restart_io.hpp run_history.hpp point_probe.hpp
+FLOW_HEADERS := tecplot_writer.hpp checkpoint_format.hpp restart_io.hpp pressure_history.hpp run_history.hpp point_probe.hpp
 ODW2D_HEADERS := $(COMMON) $(FLOW_HEADERS) snapshot_2d.hpp options_2d.hpp reliability_2d.hpp \
                  flux_hllc_fast.cuh diffusion_fick.cuh fick_transport_2d.cuh curvilinear_grid.cuh \
                  k_omega_sst_gpu.cuh turbulence_pysr_gpu.cuh
@@ -144,6 +144,8 @@ check check-gpu: check-build
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/point_checks.py --advance --backend gpu)
 	$(PYTHON) tests/motion_checks.py
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/motion_checks.py --backend gpu)
+	$(PYTHON) tests/peak_checks.py
+	$(if $(filter check-gpu,$@),$(PYTHON) tests/peak_checks.py --backend gpu)
 	$(PYTHON) tests/control_checks.py --advance
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/control_checks.py --advance --backend gpu)
 	$(PYTHON) tests/batch_checks.py

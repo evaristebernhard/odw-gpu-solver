@@ -1,5 +1,6 @@
 #pragma once
 #include "restart_io.hpp"
+#include "pressure_history.hpp"
 #include "run_history.hpp"
 #include "point_probe.hpp"
 #include "curvilinear_grid.cuh"
@@ -160,20 +161,9 @@ inline void totals2d(const char* phase, const double* u, size_t n, double dx, co
 // Check thermal energy before the primitive decoder's temperature floor.
 template <class T>
 ODW_HD bool healthy2d(const MechParams& mp, bool neq, size_t n, size_t i, const double* u, const double* tv,
-                      const T* k, const T* w) {
-    double rho = 0, hf = 0;
-    for (int j = 0; j < NVAR; ++j) {
-        double v = u[j * n + i];
-        if (!ODW_ISFINITE(v)) return false;
-        if (j < NS && v > 0) {
-            rho += v;
-            hf += v * mp.sp[j].hf0;
-        }
-    }
-    double x = u[IDX_RHOU * n + i], y = u[IDX_RHOV * n + i];
-    double e = u[IDX_RHOE * n + i] - hf - (neq ? fmax(0., u[IDX_RHOEV * n + i]) : 0.);
-    return ODW_ISFINITE(tv[i]) && (!k || (ODW_ISFINITE(k[i]) && ODW_ISFINITE(w[i]))) && rho > 0 &&
-           ODW_ISFINITE(e) && e > .5 * (x * x + y * y) / rho;
+                      const T* k, const T* w, double* peak) {
+    return ODW_ISFINITE(tv[i]) && (!k || (ODW_ISFINITE(k[i]) && ODW_ISFINITE(w[i]))) &&
+           record_pressure<2>(mp, neq, u+i, n, peak ? peak+i : nullptr);
 }
 
 #ifdef __CUDACC__
@@ -190,9 +180,9 @@ __device__ inline void chem_failure2d(Failure2D* failure, int cell, const double
     }
 }
 __global__ void validate2d(const MechParams* mp, bool neq, int n, const double* u, const double* tv,
-                           const double* k, const double* w, Failure2D* failure, const double* time) {
+                           const double* k, const double* w, Failure2D* failure, const double* time, double* peak) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n && !healthy2d(*mp, neq, n, i, u, tv, k, w) && atomicCAS(&failure->cell, -1, i) == -1)
+    if (i < n && !healthy2d(*mp, neq, n, i, u, tv, k, w, peak) && atomicCAS(&failure->cell, -1, i) == -1)
         failure->time = *time;
 }
 __global__ void count_step2d(Failure2D* failure) {

@@ -1,6 +1,7 @@
 #pragma once
 // Included after the host or CUDA Step definition in solver_3d_unstruct.hpp.
 #include "restart_io.hpp"
+#include "pressure_history.hpp"
 #include "run_history.hpp"
 #include "point_probe.hpp"
 namespace odw3d {
@@ -73,6 +74,29 @@ inline restart::Layout layout3d(const Options& o, const Mesh3D& m, const Overset
         }
     }
     return {3, unsigned(m.ncells), 1, unsigned(ov.fg.ncells), 1, s.is_neq, unsigned(o.turb), hash.value, inputs};
+}
+
+// Every 3D step records the pressure of its input state during the first
+// decode. Include the accepted endpoint in the exported copy as well, without
+// mutating device history or requiring another kernel on non-checkpoint steps.
+inline void complete_peak3d(restart::Frame& f, const restart::Layout& layout, const MechParams& mp) {
+    if (f.step == 0) return;
+    const auto h = layout.header();
+    size_t start = 0;
+    for (const size_t n : {h.background(), h.foreground()}) {
+        if (!n) continue;
+        const double* state = f.data.data()+start;
+        double* peak = f.data.data()+start+n*(NVAR3D+1);
+        size_t bad = n;
+#ifdef _OPENMP
+#pragma omp parallel for reduction(min:bad)
+#endif
+        for (size_t i=0; i<n; ++i)
+            if (!record_pressure<3>(mp, h.neq, state+i*NVAR3D, 1, peak+i))
+                bad = std::min(bad, i);
+        if (bad < n) throw reliability::divergence(bad, f.step, f.time, "invalid checkpoint pressure");
+        start += n*h.width();
+    }
 }
 
 inline void transfer3d(restart::Frame& f, size_t count, bool load, bool history, Step& d, Step& fg,

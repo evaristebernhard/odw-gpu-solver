@@ -130,6 +130,8 @@ Add `--stop_file STOP --wall_limit_s 3600 --restart_save state.odwrst --perf_jso
 - `perf.json` includes `loaded_step`, `final_step` and `stop_reason` (`init_only`, `tend`, `max_steps`, `stop_file` or `wall_limit_s`). A controlled pause returns 0 from the executable after normal finalization.
 - The case runner resolves `stop_file` relative to the case file. Either limit enables a per-job `state.odwrst`. A pause writes `paused` in `summary.csv` and ends the batch even with `--keep-going`. The runner exits with 3 on pause or 1 if any job failed.
 
+The `p_max_smokefoil` field and checkpoint pressure maxima include the initial state and every accepted global step endpoint, including a shortened last step. Intermediate RK states and internal 2D foreground substeps are excluded. Probe cadence does not affect this history. Resuming an older file cannot recover peaks that were never stored.
+
 ### Inspect and compare checkpoints offline
 
 ```bash

@@ -480,17 +480,17 @@ void chem_tier2_stiff_kernel(
     }
 }
 
-// FAST ZERO-NEWTON NEQ CFL + SMOKEFOIL KERNEL:
+// The CFL reduction updates temperature hints. Pressure history is recorded
+// separately on each accepted global step, after transport and chemistry.
 // In NEQ mode, T/p/a are exact closed-form (ZERO exp() Newton iterations on Tv!).
 // 同时求局部 CFL 步长、压力峰值和块内温度极值，供后续归约。
 __global__ __launch_bounds__(256)
-void cfl_and_smokefoil_kernel(
+void cfl_kernel(
     std::size_t n, bool is_neq, bool use_diff, double le_override,
     double cfl, double dt_max, double dx_uniform, double wy_mesh, float speed_bound,
     const double* __restrict__ d_hmin_opt, const fick::Metric* __restrict__ diffusion,
     const double* __restrict__ U,
     double* __restrict__ Tv_hint,
-    double* __restrict__ p_max,
     double* __restrict__ d_dt_cell,
     double* __restrict__ block_min_dt,
     double* __restrict__ block_max_T,
@@ -531,9 +531,7 @@ void cfl_and_smokefoil_kernel(
             Tv = T;
             Tv_hint[idx] = static_cast<double>(T);
         }
-        const float p = rho * R_mix * T;
         const float a = sqrtf((1.0f + R_mix / cv_sound) * R_mix * T);
-        if (static_cast<double>(p) > p_max[idx]) p_max[idx] = static_cast<double>(p);
         const float h = static_cast<float>(d_hmin_opt ? d_hmin_opt[idx] : dx_uniform);
         float spd = fabsf(u) + fabsf(v - static_cast<float>(wy_mesh)) + speed_bound + 2.0f * a;
         if (use_diff) {
@@ -917,12 +915,13 @@ int main(int argc, char** argv) try {
     if (!cfg.run.load.empty()) {
         transfer(cp.current, true);
     }
-    auto validate = [&] {
+    auto validate = [&](bool accepted = false) {
         validate2d<<<cfl_blocks, 256, 0, stream>>>(d_mp_dev, cfg.is_neq, n, d_U, d_Tv, sst.d_k, sst.d_omega,
-                                                   failure, d_time);
+                                                   failure, d_time, accepted ? d_pmax : nullptr);
         if (nf)
             validate2d<<<(nf + 255) / 256, 256, 0, stream>>>(d_mp_dev, cfg.is_neq, nf, ov.d_U_fg, ov.d_Tv_fg,
-                                                             fg_sst.d_k, fg_sst.d_omega, failure, d_time);
+                                                             fg_sst.d_k, fg_sst.d_omega, failure, d_time,
+                                                             accepted ? ov.d_pmax_fg : nullptr);
     };
     auto check_state = [&] {
         CK(cudaMemcpyAsync(&status, failure, sizeof(status), cudaMemcpyDeviceToHost, stream));
@@ -955,11 +954,11 @@ int main(int argc, char** argv) try {
     CK(cudaMemcpy(failure, &status, sizeof(status), cudaMemcpyHostToDevice));
     if (history && !step) transfer(cp.previous, false, history);
     auto update_cfl = [&]() {
-        cfl_and_smokefoil_kernel<<<cfl_blocks, 256, 0, stream>>>(
+        cfl_kernel<<<cfl_blocks, 256, 0, stream>>>(
             n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dt_max, cfg.dx,
             cfg.move_vy, float(cfg.oscillatory_speed_bound()),
             use_curv ? curv_dev.d_hmin : nullptr, diffusion,
-            d_U, d_Tv, d_pmax, d_dt_cell, d_bdt, d_bT, d_bdT);
+            d_U, d_Tv, d_dt_cell, d_bdt, d_bT, d_bdT);
         update_dt_device_kernel<<<1, 256, 0, stream>>>(cfl_blocks, d_bdt, d_bT, d_bdT, d_dt, d_stats3);
     };
     auto clip_step = [&]() {
@@ -1131,9 +1130,9 @@ int main(int argc, char** argv) try {
                     ov.geometry(), ov.d_bg_iblank, ov.d_fg_iblank, d_U, d_Tv, ov.d_U_fg, ov.d_Tv_fg, false,
                     sst.d_k, sst.d_omega, fg_sst.d_k, fg_sst.d_omega);
                 overset_fg_step_rk2_kernel<1><<<fg_blocks, 256, 0, stream>>>(
-                    ov.geometry(), d_mp_dev, cfg.is_neq, d_dt_fg, ov.d_fg_iblank, ov.d_U_fg, ov.d_U1_fg, ov.d_pmax_fg);
+                    ov.geometry(), d_mp_dev, cfg.is_neq, d_dt_fg, ov.d_fg_iblank, ov.d_U_fg, ov.d_U1_fg);
                 overset_fg_step_rk2_kernel<2><<<fg_blocks, 256, 0, stream>>>(
-                    ov.geometry(), d_mp_dev, cfg.is_neq, d_dt_fg, ov.d_fg_iblank, ov.d_U_fg, ov.d_U1_fg, ov.d_pmax_fg);
+                    ov.geometry(), d_mp_dev, cfg.is_neq, d_dt_fg, ov.d_fg_iblank, ov.d_U_fg, ov.d_U1_fg);
                 if (fg_tcfg.enabled || fg_tcfg.noslip_wall) {
                     const int fx = ov.fg_nx, fy = ov.fg_ny;
                     const dim3 blocks((fx+BX-1)/BX, (fy+BY-1)/BY);
@@ -1168,7 +1167,7 @@ int main(int argc, char** argv) try {
                        d_active_idx, d_stiff_idx, d_stiff_trem, d_U, d_Tv, d_taum);
         add_time_device_kernel<<<1, 1, 0, stream>>>(d_dt, d_time);
         count_step2d<<<1, 1, 0, stream>>>(failure);
-        validate();
+        validate(true);
     };
 
     // Each accepted step already includes one full source update. A startup

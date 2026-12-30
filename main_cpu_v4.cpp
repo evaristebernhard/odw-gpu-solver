@@ -638,13 +638,12 @@ static void species_diffusion_cpu(fick::Grid grid, double dt, const double* loca
 
 // 按局部网格尺度和相对速度求稳定步长，同时记录压力峰值。
 static double cfl_step(const Mesh& m, const SimConfig& cfg, const MechParams& mp,
-                       const Plane& U, Plane& Tv, Plane& pmax, Plane& local) {
+                       const Plane& U, Plane& Tv, Plane& local) {
     double dt=std::numeric_limits<double>::max();
     #pragma omp parallel for schedule(static) reduction(min:dt)
     for (size_t p=0; p<m.n; ++p) {
         const auto q=gas_at<double>(mp,U,m.n,p,cfg.is_neq,Tv[p]);
         if (!cfg.is_neq) Tv[p]=q.T;
-        pmax[p]=std::max(pmax[p],q.rho*q.R*q.T);
         const double h=m.h(p);
         double speed=std::abs(q.u)+std::abs(q.v-cfg.move_vy)+cfg.oscillatory_speed_bound()+2*q.a;
         if (cfg.use_diffusion) {
@@ -798,7 +797,7 @@ static void probe(std::ostream& file, const Mesh& m, double y, const MechParams&
 }
 
 // 汇总温度、压力和非有限值计数，有异常时终止计算。
-static void report(const MechParams& mp, bool neq, const Plane& U, const Plane& Tv, Plane& pmax,
+static void report(const MechParams& mp, bool neq, const Plane& U, const Plane& Tv, const Plane& pmax,
                    const SST& sst, const std::vector<float>& tau_m, const Sources& sources,
                    int step, int first, double t, double dt, double wall, std::chrono::steady_clock::time_point begin) {
     const size_t n=Tv.size();
@@ -816,7 +815,6 @@ static void report(const MechParams& mp, bool neq, const Plane& U, const Plane& 
         if (!sst.k_arr.empty()) ok &= std::isfinite(sst.k_arr[p]) && std::isfinite(sst.w_arr[p]);
         if (!tau_m.empty()) ok &= std::isfinite(tau_m[p]);
         conserved_to_primitive(mp,state,neq,rho,Y,u,v,P,T,tv,a);
-        pmax[p]=std::max(pmax[p],P);
         if (!ok || !std::isfinite(T) || !std::isfinite(tv) || !std::isfinite(P) || !std::isfinite(pmax[p]) ||
             !std::isfinite(a) || P <= 0) {
             ++bad;
@@ -1017,10 +1015,6 @@ struct Overset {
                         dst[off]=stage==1 ? next:0.5*(U[off]+next);
                     }
                     repair(dst,n,p);
-                    if (stage==2) {
-                        auto q=gas_at<double>(mp,U,n,p,neq,Tv[p]);
-                        pmax[p]=std::max(pmax[p],q.rho*q.R*q.T);
-                    }
                 }
             }
             if (transport) {
@@ -1150,12 +1144,12 @@ int main(int argc, char** argv) try {
             fields2d(f, load, pos, nf, ov.U.data(), ov.Tv.data(), ov.pmax.data(), ov.sst.k_arr.data(),
                      ov.sst.w_arr.data());
     };
-    auto validate = [&](const Plane& u, const Plane& tv, const SST& model) {
+    auto validate = [&](const Plane& u, const Plane& tv, const SST& model, double* peak = nullptr) {
         size_t bad = tv.size();
 #pragma omp parallel for reduction(min : bad)
         for (size_t i = 0; i < tv.size(); ++i)
             if (!healthy2d(mp, cfg.is_neq, tv.size(), i, u.data(), tv.data(), model.k_arr.data(),
-                           model.w_arr.data()))
+                           model.w_arr.data(), peak))
                 bad = std::min(bad, i);
         if (bad < tv.size()) throw reliability::divergence(bad, step, t);
     };
@@ -1215,7 +1209,7 @@ int main(int argc, char** argv) try {
         // Use the GPU's ten-step CFL cadence except when mesh speed varies.
         if (step%10==0 || cfg.harmonic_motion()) {
             if (!cfg.run.save.empty() && !clipped) transfer(cp.previous, false);
-            cfl_dt=cfl_step(mesh,cfg,mp,U,Tv,pmax,local);
+            cfl_dt=cfl_step(mesh,cfg,mp,U,Tv,local);
         }
         const double remaining=cfg.t_end-t;
         const double global=std::min(cfl_dt,remaining);
@@ -1267,8 +1261,8 @@ int main(int argc, char** argv) try {
         t=global>=remaining ? cfg.t_end:t+global;
         y_wall=mesh_displacement(cfg,t);
         ++step;
-        validate(U, Tv, sst);
-        if (nf) validate(ov.U, ov.Tv, ov.sst);
+        validate(U, Tv, sst, pmax.data());
+        if (nf) validate(ov.U, ov.Tv, ov.sst, ov.pmax.data());
         control.accepted(step, t, start);
         const bool done=!control.running(), output=done || t>=next_snap;
         // 只在写快照前补齐背景洞区，避免输出被遮盖的旧状态。

@@ -83,8 +83,6 @@ inline void zone2d(Tecplot& dat, const std::string& stem, bool foreground, const
         conserved_to_primitive(mp, state, cfg.is_neq, rho, Y, u, v, p, T, Tv, a);
         auto& r = data.rows[i];
         r = fields(T, Tv, p, peak[i], Y, rho, u, v, 0, a);
-        // Retain the background smokefoil recorded at the solver's CFL cadence.
-        if (!foreground) r[Peak] = peak[i];
         if (!cfg.full_out) continue;
         auto t = turbulence(i);
         r[Kinetic] = t.k;

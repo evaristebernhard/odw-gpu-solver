@@ -400,16 +400,6 @@ static __device__ __noinline__ void fg_face_flux(
     }
 }
 
-static __device__ __noinline__ float fg_pressure(
-    const MechParams& mp, const double state[NVAR], bool is_neq) {
-    float U[NVAR];
-    #pragma unroll 1
-    for (int k = 0; k < NVAR; ++k) U[k] = static_cast<float>(state[k]);
-    float rho, Y[NS], u, v, p, a;
-    hllc_state_f32(mp, U, is_neq, rho, Y, u, v, p, a);
-    return p;
-}
-
 } // namespace overset_detail
 
 // Stage 1 reads U and writes U1, copying the donor fringe for the next stencil.
@@ -420,7 +410,7 @@ static __device__ __noinline__ float fg_pressure(
 template <int STAGE>
 __global__ void overset_fg_step_rk2_kernel(
     OversetGeometry grid, const MechParams* mech, bool is_neq, const double* dt,
-    const int* fg_iblank, double* U, double* U1, double* pmax = nullptr) {
+    const int* fg_iblank, double* U, double* U1) {
     static_assert(STAGE == 1 || STAGE == 2, "Overset RK2 stage must be 1 or 2");
     using namespace overset_detail;
     const std::size_t idx = thread_index(), n = grid.fg_size();
@@ -460,9 +450,6 @@ __global__ void overset_fg_step_rk2_kernel(
     double* dst = STAGE == 1 ? U1 : U;
     #pragma unroll 1
     for (int k = 0; k < NVAR; ++k) dst[k * n + idx] = state[k];
-    if constexpr (STAGE == 2) {
-        if (pmax) pmax[idx] = fmax(pmax[idx], static_cast<double>(fg_pressure(*mech, state, is_neq)));
-    }
 }
 
 // Apply to per-cell chemistry/V-T activity flags before compacting the active list.
