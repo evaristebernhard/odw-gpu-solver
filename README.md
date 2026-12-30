@@ -39,6 +39,28 @@ make odw2d_cpu odw3d_cpu
 
 All four executables support `--help` / `-h`.
 
+## Plan and check cases without advancing the flow
+
+```bash
+python3 tools/odw_case.py plan examples/h2_sweep.json
+python3 tools/odw_case.py check examples/h2_sweep.json --backend cpu
+python3 tools/odw_case.py check examples/thermal_inlet.yaml
+```
+
+Use [h2_sweep.json](examples/h2_sweep.json) for a four-case EQ/NEQ and equivalence ratio sweep or [thermal_inlet.yaml](examples/thermal_inlet.yaml) for a 3D inlet table and two plane probes. JSON needs only Python 3. YAML also needs PyYAML. `plan` expands argument lists without launching a binary. `check` invokes each binary with `--dry_run 1`. The solver name selects the dimension and backend. Use `--bin-dir` for an alternate build directory. File options resolve relative to the case file.
+
+Give fixed solver flags without leading dashes in `options`. Use lists for repeated `bc`, `bc_file` or `plane_probe` entries. Each `sweep` list contributes one Cartesian-product axis. Do not repeat an axis in `options` or `--set`. The runner manages output filenames, performance reports, dry runs and checkpoints. Set `history_every` and `restart_every` to enable the corresponding files.
+
+```bash
+python3 tools/odw_case.py run examples/h2_sweep.json --out-dir runs/first
+python3 tools/odw_case.py run examples/h2_sweep.json --resume-from runs/first \
+    --set max_steps=80 --out-dir runs/continued
+```
+
+`run` checks the entire batch before creating a new directory. It runs jobs sequentially, records commands and preflight results in `manifest.json`, and flushes `summary.csv` after every job. Each job has its own `solver.log`, `perf.json`, optional `history.csv`, `state.odwrst` and `flow` outputs. Existing directories are refused. Continuation needs the same sweep values and order. The solver checks checkpoint compatibility. A failed job returns a nonzero batch status even with `--keep-going`.
+
+For timings, `python3 tools/hfoam_bench.py --suite quick` starts real runs. MCUPS, loop time, cell and step counts come from each solver's performance JSON. Process time includes startup and output. Device telemetry is sampled after exit and cannot measure peak VRAM.
+
 ## v0.3 restart, probes and performance
 
 All four executables support checkpoints and diagnostics. Keep the same mesh, mechanism, model, boundary conditions and time-stepping options when continuing. `--tend` and `--max_steps` are absolute limits. Use a fresh `--out` prefix to keep earlier snapshots and probe logs.

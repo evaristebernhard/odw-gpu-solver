@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Plan, preflight, or run a reproducible set of ODW cases without a shell."""
+import argparse
+import csv
+from datetime import datetime, timezone
+import itertools
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+SOLVERS = {f'odw{d}d_{b}' for d in (2, 3) for b in ('cpu', 'gpu')}
+FILES = {'grid', 'inflow_csv', 'msh', 'mesh_file', 'polymesh', 'bc_file', 'restart_load'}
+REPEAT = {'bc', 'bc_file', 'plane_probe'}
+MANAGED = {'out', 'perf_json', 'history_csv', 'restart_save', 'dry_run', 'help'}
+METRICS = ('n_cells', 'steps', 'final_time', 'wall_s', 'ms_per_step', 'mcups', 'est_mem_mb')
+
+
+def unique_mapping(pairs):
+    obj = {}
+    for key, value in pairs:
+        if not isinstance(key, str) or key in obj:
+            raise ValueError(f'duplicate or non-string key {key!r}')
+        obj[key] = value
+    return obj
+
+
+def load_spec(path):
+    text = path.read_text(encoding='utf-8-sig')
+    if path.suffix.lower() in ('.yaml', '.yml'):
+        try:
+            import yaml
+        except ImportError as exc:
+            raise ValueError('YAML requires PyYAML. JSON cases need only Python.') from exc
+
+        class Loader(yaml.SafeLoader):
+            def construct_mapping(self, node, deep=False):
+                return unique_mapping(self.construct_pairs(node, deep=True))
+
+        try:
+            obj = yaml.load(text, Loader=Loader)
+        except yaml.YAMLError as exc:
+            raise ValueError(f'invalid YAML: {exc}') from exc
+    else:
+        obj = json.loads(text, object_pairs_hook=unique_mapping)
+    if not isinstance(obj, dict) or set(obj) - {'solver', 'options', 'sweep'}:
+        raise ValueError('a case accepts solver, options and sweep')
+    if not isinstance(obj.get('solver'), str) or obj['solver'] not in SOLVERS:
+        raise ValueError('solver must be one of ' + ', '.join(sorted(SOLVERS)))
+    for field in ('options', 'sweep'):
+        if not isinstance(obj.setdefault(field, {}), dict):
+            raise ValueError(f'{field} must be a mapping')
+    return obj
+
+
+def scalar(value):
+    if isinstance(value, bool):
+        return '1' if value else '0'
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return str(value)
+    if isinstance(value, str) and value.strip() and not value.startswith('--') and '\0' not in value:
+        return value
+    raise ValueError(f'expected a nonempty string, boolean or finite number, got {value!r}')
+
+
+def arguments(options, base):
+    argv = []
+    for key, value in options.items():
+        if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', key) or key in MANAGED:
+            raise ValueError(f'invalid or runner-managed option {key!r}')
+        items = value if key in REPEAT and isinstance(value, list) else [value]
+        if not items:
+            raise ValueError(f'{key} may not be an empty list')
+        for item in items:
+            token = scalar(item)
+            if key in FILES:
+                path = (base / token).resolve()
+                exists = path.is_dir() if key == 'polymesh' else path.is_file()
+                if not exists:
+                    raise ValueError(f'missing {key}: {path}')
+                token = str(path)
+            argv.extend(['--' + key, token])
+    return argv
+
+
+def check_resume_layout(previous, jobs):
+    """Never associate a new sweep point with an old checkpoint by index alone."""
+    manifest = json.loads((previous / 'manifest.json').read_text(encoding='utf-8'),
+                          object_pairs_hook=unique_mapping)
+    old = manifest.get('jobs') if isinstance(manifest, dict) else None
+    if not isinstance(old, list) or len(old) != len(jobs):
+        raise ValueError('previous batch has a different job count or invalid manifest')
+    for a, b in zip(old, jobs):
+        if not isinstance(a, dict) or a.get('id') != b['id'] or a.get('sweep') != b['sweep']:
+            raise ValueError(f"{b['id']}: previous sweep values or order differ")
+
+
+def expand(spec, case, binaries, overrides=(), backend=None, previous=None):
+    options = spec['options'].copy()
+    axes = spec['sweep']
+    for text in overrides:
+        key, sep, value = text.partition('=')
+        if not sep:
+            raise ValueError('--set expects key=value')
+        options[key] = value
+    if options.keys() & axes.keys():
+        raise ValueError('a sweep axis cannot also be fixed in options or --set')
+    for key, values in axes.items():
+        if not isinstance(values, list) or not values or key in REPEAT:
+            raise ValueError(f'sweep {key} needs a nonempty list of scalar values')
+        for value in values:
+            scalar(value)
+    solver = spec['solver']
+    if backend:
+        solver = solver.split('_')[0] + '_' + backend
+    binary = str((binaries / solver).resolve())
+    if previous and 'restart_load' in (set(options) | set(axes)):
+        raise ValueError('choose --resume-from or restart_load')
+    jobs = []
+    for i, values in enumerate(itertools.product(*axes.values()), start=1):
+        name = f'case-{i:04d}'
+        varied = dict(zip(axes, values))
+        params = {**options, **varied}
+        if previous:
+            params['restart_load'] = str((previous / name / 'state.odwrst').resolve())
+        argv = [binary] + arguments(params, case.parent)
+        argv += ['--out', 'flow', '--perf_json', 'perf.json']
+        if 'history_every' in params:
+            argv += ['--history_csv', 'history.csv']
+        if 'restart_every' in params:
+            argv += ['--restart_save', 'state.odwrst']
+        jobs.append({'id': name, 'sweep': varied, 'argv': argv})
+    if previous:
+        check_resume_layout(previous, jobs)
+    return jobs
+
+
+def preflight(jobs):
+    """Validate every job before creating the output tree or executing any steps."""
+    with tempfile.TemporaryDirectory(prefix='odw-check-') as temp:
+        for job in jobs:
+            p = subprocess.run(job['argv'] + ['--dry_run', '1'], cwd=temp,
+                               text=True, capture_output=True)
+            if p.returncode:
+                raise ValueError(f"{job['id']}: {(p.stderr or p.stdout).strip()}")
+            line = next((x for x in p.stdout.splitlines() if x.startswith('dry_run ')), None)
+            if not line:
+                raise ValueError(f"{job['id']}: binary did not report a dry run")
+            job['preflight'] = line
+            print(job['id'], line, flush=True)
+
+
+def run_batch(jobs, target, case, keep_going):
+    # A fresh directory protects old checkpoints, snapshots and logs. All paths
+    # in the argv are either absolute inputs or local outputs under the job cwd.
+    target.mkdir(parents=True, exist_ok=False)
+    manifest = {'case_file': str(case), 'created_utc': datetime.now(timezone.utc).isoformat(),
+                'omp_num_threads': os.environ.get('OMP_NUM_THREADS'), 'jobs': jobs}
+    (target / 'manifest.json').write_text(json.dumps(manifest, indent=2, ensure_ascii=False,
+                                                     allow_nan=False) + '\n', encoding='utf-8')
+    failed = False
+    axes = ['param_' + key for key in jobs[0]['sweep']]
+    with (target / 'summary.csv').open('x', encoding='utf-8', newline='') as out:
+        writer = csv.DictWriter(out, fieldnames=['id', 'status', *axes, *METRICS, 'process_s', 'error'])
+        writer.writeheader()
+        out.flush()
+        for job in jobs:
+            folder = target / job['id']
+            folder.mkdir()
+            row = {'id': job['id'], **{'param_' + k: v for k, v in job['sweep'].items()}}
+            start = time.monotonic()
+            try:
+                with (folder / 'solver.log').open('x', encoding='utf-8') as log:
+                    code = subprocess.run(job['argv'], cwd=folder, stdout=log, stderr=subprocess.STDOUT).returncode
+                if code:
+                    raise ValueError(f'exit {code}, see solver.log')
+                perf = json.loads((folder / 'perf.json').read_text(encoding='utf-8'))
+                if perf['binary'] != Path(job['argv'][0]).name:
+                    raise ValueError('performance report binary mismatch')
+                for key in METRICS:
+                    if not math.isfinite(perf[key]) or perf[key] < 0:
+                        raise ValueError(f'invalid metric {key}')
+                    row[key] = perf[key]
+                row['status'] = 'ok'
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                row.update(status='failed', error=str(exc))
+                failed = True
+            row['process_s'] = time.monotonic() - start
+            writer.writerow(row)
+            out.flush()
+            print(row['id'], row['status'], row.get('error', ''), flush=True)
+            if failed and not keep_going:
+                break
+    return int(failed)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('plan', 'check', 'run'))
+    parser.add_argument('case', type=Path, help='JSON or YAML case file')
+    parser.add_argument('--bin-dir', type=Path, default=ROOT)
+    parser.add_argument('--backend', choices=('cpu', 'gpu'))
+    parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
+                        help='override a fixed solver option, repeatable')
+    parser.add_argument('--out-dir', type=Path, help='new run directory, defaults to runs/<case>')
+    parser.add_argument('--resume-from', type=Path, help='read per-job checkpoints from a previous batch')
+    parser.add_argument('--keep-going', action='store_true', help='continue after a solver failure')
+    args = parser.parse_args(argv)
+    try:
+        path = args.case.resolve()
+        jobs = expand(load_spec(path), path, args.bin_dir, args.set, args.backend, args.resume_from)
+        if args.action == 'plan':
+            print(json.dumps(jobs, indent=2, ensure_ascii=False, allow_nan=False))
+            return 0
+        target = (args.out_dir or Path('runs') / path.stem).resolve()
+        if args.action == 'run' and target.exists():
+            raise ValueError(f'output directory already exists: {target}')
+        preflight(jobs)
+        if args.action == 'check':
+            return 0
+        return run_batch(jobs, target, path, args.keep_going)
+    except (OSError, ValueError, OverflowError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

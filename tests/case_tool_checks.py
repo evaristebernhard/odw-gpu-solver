@@ -1,0 +1,152 @@
+"""Runner and benchmark unit tests. No CFD calculations or GPU are needed."""
+import contextlib
+import csv
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+import hfoam_bench as bench
+import odw_case as case
+
+
+def fake_solver(cmd, cwd, **kwargs):
+    if '--dry_run' in cmd:
+        return subprocess.CompletedProcess(cmd, 0, 'dry_run n_cells=1800 est_mem_mb=1.25\n', '')
+    info = dict(binary=Path(cmd[0]).name, n_cells=1800, steps=13, final_time=3e-8, wall_s=.02,
+                ms_per_step=1000 * .02 / 13, mcups=1.17, est_mem_mb=1.25)
+    path = Path(cwd) / cmd[cmd.index('--perf_json') + 1]
+    path.write_text(json.dumps(info))
+    if '--restart_save' in cmd:
+        (Path(cwd) / cmd[cmd.index('--restart_save') + 1]).write_bytes(b'checkpoint')
+    # A misleading log must never override the solver's performance JSON.
+    return subprocess.CompletedProcess(cmd, 0, 'ov_substeps=987 ms/step=9\n', '')
+
+
+class Cases(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+        self.spec = self.work / 'case.json'
+        self.out = self.work / 'runs with spaces'
+
+    def test_plan_only(self):
+        sample = ROOT / 'examples/h2_sweep.json'
+        output = io.StringIO()
+        with patch('subprocess.run') as run, contextlib.redirect_stdout(output):
+            case.main(['plan', str(sample), '--backend', 'cpu', '--set', 'max_steps=4',
+                       '--out-dir', str(self.out)])
+            run.assert_not_called()
+        jobs = json.loads(output.getvalue())
+        self.assertEqual(len(jobs), 4)
+        self.assertEqual(jobs[2]['sweep'], dict(mode='neq', phi=.8))
+        for job in jobs:
+            cmd = job['argv']
+            self.assertTrue(cmd[0].endswith('odw2d_cpu'))
+            self.assertEqual(cmd[cmd.index('--max_steps') + 1], '4')
+            self.assertEqual(cmd[cmd.index('--chem') + 1], '1')
+        self.assertFalse(self.out.exists())
+
+    def test_yaml_and_relative_paths(self):
+        try:
+            import yaml  # noqa: F401
+        except ImportError:
+            self.skipTest('optional PyYAML')
+        path = ROOT / 'examples/thermal_inlet.yaml'
+        job, = case.expand(case.load_spec(path), path, ROOT)
+        cmd = job['argv']
+        self.assertEqual(cmd.count('--plane_probe'), 2)
+        self.assertEqual(Path(cmd[cmd.index('--inflow_csv') + 1]), path.with_suffix('.csv'))
+        bad = self.spec.with_suffix('.yaml')
+        bad.write_text('solver: odw2d_cpu\noptions:\n  dx: 1\n  dx: 2\n')
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            case.load_spec(bad)
+
+    def test_invalid(self):
+        self.spec.write_text('{"solver":"odw2d_cpu","options":{"dx":1,"dx":2}}')
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            case.load_spec(self.spec)
+        for opts in [dict(solver='/bin/sh'), dict(extra='bad'), dict(options={'out': 'file'}),
+                     dict(options={'--T1': 2}), dict(options={'grid': 'missing.xyz'}),
+                     dict(options={'T1': float('nan')}), dict(options={'chem': None}),
+                     dict(sweep={'T1': []}), dict(options={'T1': 1}, sweep={'T1': [2]})]:
+            self.spec.write_text(json.dumps({'solver': 'odw2d_cpu', **opts}))
+            with self.assertRaises(ValueError):
+                case.expand(case.load_spec(self.spec), self.spec, ROOT)
+
+    @patch('subprocess.run', side_effect=fake_solver)
+    def test_run_and_resume(self, run):
+        spec = ROOT / 'examples/h2_sweep.json'
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(case.main(['run', str(spec), '--out-dir', str(self.out)]), 0)
+        self.assertEqual(run.call_count, 8)
+        self.assertTrue(all('--dry_run' in call.args[0] for call in run.call_args_list[:4]))
+        self.assertTrue((self.out / 'manifest.json').exists())
+        with (self.out / 'summary.csv').open(newline='') as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(r['status'] == 'ok' and int(r['n_cells']) == 1800 for r in rows))
+        jobs = case.expand(case.load_spec(spec), spec, ROOT, ['max_steps=80'], previous=self.out)
+        for job in jobs:
+            cmd = job['argv']
+            ckpt = Path(cmd[cmd.index('--restart_load') + 1])
+            self.assertEqual(ckpt, self.out / job['id'] / 'state.odwrst')
+        changed = case.load_spec(spec)
+        changed['sweep']['phi'].reverse()
+        with self.assertRaisesRegex(ValueError, 'previous sweep'):
+            case.expand(changed, spec, ROOT, previous=self.out)
+        changed['sweep']['phi'].pop()
+        with self.assertRaisesRegex(ValueError, 'job count'):
+            case.expand(changed, spec, ROOT, previous=self.out)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            case.main(['run', str(spec), '--out-dir', str(self.out)])
+        self.assertEqual(run.call_count, 8)
+
+    def test_failed_preflight(self):
+        spec = ROOT / 'examples/h2_sweep.json'
+        failure = subprocess.CompletedProcess([], 1, '', 'invalid grid')
+        with patch('subprocess.run', return_value=failure) as run, \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            case.main(['run', str(spec), '--out-dir', str(self.out)])
+        self.assertEqual(run.call_count, 1)
+        self.assertFalse(self.out.exists())
+
+    def test_keep_going(self):
+        spec = ROOT / 'examples/h2_sweep.json'
+        failure = subprocess.CompletedProcess([], 9, '', '')
+        def fail_second(cmd, cwd, **kwargs):
+            if Path(cwd).name == 'case-0002' and '--dry_run' not in cmd:
+                return failure
+            return fake_solver(cmd, cwd, **kwargs)
+        for extra, expected in [([], ['ok', 'failed']), (['--keep-going'], ['ok', 'failed', 'ok', 'ok'])]:
+            target = self.out / str(len(extra))
+            with patch('subprocess.run', side_effect=fail_second), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(case.main(['run', str(spec), '--out-dir', str(target), *extra]), 1)
+            with (target / 'summary.csv').open(newline='') as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual([r['status'] for r in rows], expected)
+            self.assertIn('exit 9', rows[1]['error'])
+
+    def test_benchmark_metrics(self):
+        binary = self.work / 'odw2d_cpu'
+        binary.touch()
+        with patch('subprocess.run', side_effect=fake_solver):
+            result = bench.run_case('test', binary, ['--dx', '100e-6'], self.work)
+        self.assertEqual(result['n_cells'], 1800)
+        self.assertEqual(result['steps'], 13)
+        self.assertEqual(result['mcups'], 1.17)
+        self.assertEqual(result['loop_s'], .02)
+        with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, '', '')):
+            missing = bench.run_case('missing', binary, [], self.work)
+        self.assertEqual(missing['status'], 'FAILED')
+
+
+if __name__ == '__main__':
+    unittest.main()

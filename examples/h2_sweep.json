@@ -1,0 +1,30 @@
+{
+  "solver": "odw2d_gpu",
+  "options": {
+    "dx": 0.0001,
+    "Ma1": 7,
+    "T1": 300,
+    "p1": 101325,
+    "theta": 33,
+    "chem": true,
+    "cfl": 0.45,
+    "dt_max": 1e-8,
+    "tend": 0.000005,
+    "max_steps": 40,
+    "snap": 0,
+    "out_fmt": "none",
+    "history_every": 5,
+    "restart_every": 20,
+    "check_conservation": true
+  },
+  "sweep": {
+    "mode": [
+      "eq",
+      "neq"
+    ],
+    "phi": [
+      0.8,
+      1
+    ]
+  }
+}

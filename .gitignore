@@ -15,6 +15,7 @@ odw3d_checks
 *.vtk
 *.vtu
 *.csv
+!examples/*.csv
 *.dat
 *.plt
 *.xyz

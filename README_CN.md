@@ -20,6 +20,28 @@ for solver in odw2d_gpu odw2d_cpu; do
 done
 ```
 
+## 先检查算例，再按需计算
+
+```bash
+python3 tools/odw_case.py plan examples/h2_sweep.json
+python3 tools/odw_case.py check examples/h2_sweep.json --backend cpu
+python3 tools/odw_case.py check examples/thermal_inlet.yaml
+```
+
+[`h2_sweep.json`](examples/h2_sweep.json) 组合了两种温度模式和两个当量比。[`thermal_inlet.yaml`](examples/thermal_inlet.yaml) 演示三维入口剖面和两个截面探针。JSON 仅需 Python 3，YAML 还需 PyYAML。`plan` 只展开命令，不调用求解器。`check` 对所有组合执行 `--dry_run 1`，检查参数、网格及内存需求。可用 `--bin-dir` 指定求解器目录。输入文件路径相对于算例文件解析。
+
+`solver` 指定可执行文件名，`options` 填固定参数，键名不带前导短横线。`bc`、`bc_file` 和 `plane_probe` 支持列表。`sweep` 下每个列表作为一个扫描维度，取笛卡尔积。扫描参数不能同时出现在 `options` 或 `--set` 中。工具统一管理输出路径、性能报告、预检和检查点。设置 `history_every` 和 `restart_every` 即可分别启用过程记录和检查点。
+
+```bash
+python3 tools/odw_case.py run examples/h2_sweep.json --out-dir runs/first
+python3 tools/odw_case.py run examples/h2_sweep.json --resume-from runs/first \
+    --set max_steps=80 --out-dir runs/continued
+```
+
+只有 `run` 会推进流场。全部预检通过后，工具新建输出目录，按顺序逐个运行。`manifest.json` 保存命令和预检结果，`summary.csv` 每完成一个算例就刷新一次。子目录中保存 `solver.log`、`perf.json`，以及按需生成的 `history.csv`、`state.odwrst` 和 `flow` 系列文件。已存在的目录不会被覆盖。续算要求扫描值和顺序一致，求解器还会检查物理配置。默认遇错停止，`--keep-going` 允许其余算例继续，任何失败都会使批次返回非零状态。
+
+`python3 tools/hfoam_bench.py --suite quick` 会实际运行基准测试。网格数、步数、循环耗时和 MCUPS 来自求解器写出的性能报告，进程总耗时另计。显卡遥测在进程退出后采集，不能代表峰值显存。
+
 ## v0.3 断点续算、探针与性能统计
 
 四个程序均支持断点续算。续算时保持网格、机理、模型、边界条件及时间推进参数一致。`--tend` 和 `--max_steps` 分别指定累计时间和步数上限。更换 `--out` 前缀可保留之前的快照与探针记录。

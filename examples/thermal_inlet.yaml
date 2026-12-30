@@ -1,0 +1,25 @@
+solver: odw3d_cpu
+options:
+  mesh_type: hex
+  nx: 12
+  ny: 6
+  nz: 2
+  mode: neq
+  T1: 1200
+  Tv1: 800
+  Ma1: 2
+  p1: 101325
+  theta: 0
+  inflow_csv: thermal_inlet.csv
+  dt_max: 1.0e-8
+  tend: 1.0e-6
+  max_steps: 20
+  history_every: 5
+  restart_every: 10
+  plane_probe:
+    - "inlet_cut:x=0.001"
+    - "exit_cut:x=0.005"
+  wall_forces: true
+  patch_stats: true
+  snap: 0
+  out_fmt: vtk

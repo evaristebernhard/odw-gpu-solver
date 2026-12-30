@@ -5,8 +5,8 @@ HFOAM Single-GPU Benchmark Suite (tools/hfoam_bench.py)
 Business Line A (HFOAM Benchmark):
   - Auto-detects GPU model, VRAM, driver, CUDA version, CPU model
   - Runs standardized 2D / 3D GPU & CPU benchmark cases
-  - Measures Million Cell-Updates Per Second (MCUPS / MLUPS), ms/step, peak VRAM,
-    GPU temperature/power, and GPU vs CPU speedup
+  - Reads cell counts and loop timing from the solver's performance JSON
+  - Records end-to-end process time and post-run telemetry separately
   - Emits machine-readable JSON + shareable Markdown report
 
 Usage:
@@ -19,7 +19,7 @@ import argparse
 import json
 import os
 import platform
-import re
+import math
 import subprocess
 import sys
 import tempfile
@@ -85,18 +85,21 @@ def query_gpu_telemetry() -> Dict[str, Optional[float]]:
         return {"vram_used_mb": None, "temp_c": None, "power_w": None}
 
 
-def run_case(name: str, binary: Path, args: List[str], n_cells: int, workdir: Path) -> Dict:
+def run_case(name: str, binary: Path, args: List[str], workdir: Path) -> Dict:
+    binary = binary.resolve()
     if not binary.exists():
         return {"name": name, "status": "SKIPPED_MISSING_BINARY", "binary": str(binary)}
 
-    cmd = [str(binary), *args, "--out", str(workdir / name)]
+    perf = workdir.resolve() / (name + ".json")
+    cmd = [str(binary), *args, "--out", name, "--out_fmt", "none", "--snap", "0",
+           "--perf_json", str(perf)]
     env = dict(os.environ)
     env.setdefault("OMP_NUM_THREADS", str(min(8, os.cpu_count() or 4)))
 
     t0 = time.perf_counter()
     proc = subprocess.run(cmd, cwd=workdir, env=env, text=True, capture_output=True)
     wall_s = time.perf_counter() - t0
-    telem = query_gpu_telemetry()
+    telem = query_gpu_telemetry() if binary.name.endswith('_gpu') else None
 
     if proc.returncode != 0:
         return {
@@ -106,23 +109,30 @@ def run_case(name: str, binary: Path, args: List[str], n_cells: int, workdir: Pa
             "stderr_tail": proc.stderr.strip()[-400:],
         }
 
-    # Parse steps & ms/step from solver stdout
-    steps_match = re.findall(r"steps?=(\d+)", proc.stdout)
-    steps = int(steps_match[-1]) if steps_match else None
-    ms_match = re.findall(r"ms/step=([0-9.eE+-]+)", proc.stdout)
-    ms_per_step = float(ms_match[-1]) if ms_match else (1000.0 * wall_s / steps if steps else None)
-    mcu_s = (n_cells * steps / wall_s / 1e6) if (steps and wall_s > 0) else None
+    # Only the solver knows the total updates including foreground subcycles.
+    try:
+        info = json.loads(perf.read_text(encoding="utf-8"))
+        if info["binary"] != binary.name:
+            raise ValueError("performance JSON binary mismatch")
+        for key in ("n_cells", "steps", "wall_s", "ms_per_step", "mcups"):
+            if not (math.isfinite(info[key]) and info[key] > 0):
+                raise ValueError(f"invalid performance metric {key}")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return {"name": name, "binary": binary.name, "status": "FAILED",
+                "stderr_tail": f"invalid --perf_json report: {exc}"}
 
     return {
         "name": name,
         "status": "PASS",
         "binary": binary.name,
-        "n_cells": n_cells,
-        "steps": steps,
-        "wall_time_s": round(wall_s, 4),
-        "ms_per_step": round(ms_per_step, 4) if ms_per_step is not None else None,
-        "mcups": round(mcu_s, 3) if mcu_s is not None else None,
-        "gpu_telemetry": telem,
+        "n_cells": info["n_cells"],
+        "steps": info["steps"],
+        "wall_time_s": wall_s,
+        "loop_s": info["wall_s"],
+        "ms_per_step": info["ms_per_step"],
+        "mcups": info["mcups"],
+        "gpu_telemetry_after_exit": telem,
+        "solver": info,
     }
 
 
@@ -136,14 +146,16 @@ def format_markdown(report: Dict) -> str:
         f"- **GPU**: `{gpu.get('name', 'N/A')}` ({gpu.get('vram_total_mb', 'N/A')} MB VRAM, Driver `{gpu.get('driver_version', 'N/A')}`)",
         f"- **CPU**: `{hw['cpu']}` ({hw['cpu_cores']} threads)",
         "",
-        "| Case | Binary | Cells | Steps | Wall (s) | ms/step | MCUPS (M cells/s) | Status |",
-        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |",
+        "| Case | Binary | Cells | Steps | Process (s) | Loop (s) | ms/step | MCUPS (M cells/s) | Status |",
+        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |",
     ]
     for r in report["results"]:
+        def metric(key):
+            return f"{r[key]:.6g}" if key in r else "-"
         lines.append(
             f"| {r['name']} | `{r.get('binary', '-')}` | {r.get('n_cells', '-')} | "
-            f"{r.get('steps', '-')} | {r.get('wall_time_s', '-')} | "
-            f"{r.get('ms_per_step', '-')} | {r.get('mcups', '-')} | {r['status']} |"
+            f"{r.get('steps', '-')} | {metric('wall_time_s')} | {metric('loop_s')} | "
+            f"{metric('ms_per_step')} | {metric('mcups')} | {r['status']} |"
         )
     return "\n".join(lines) + "\n"
 
@@ -163,29 +175,26 @@ def main() -> int:
         if args.suite == "quick":
             cases = [
                 ("odw2d_gpu_eq_100um", args.repo / "odw2d_gpu",
-                 ["--mode", "eq", "--dx", "100e-6", "--max_steps", "200", "--tend", "1e-3"], 150000),
+                 ["--mode", "eq", "--dx", "100e-6", "--max_steps", "200", "--tend", "1e-3"]),
                 ("odw2d_cpu_eq_100um", args.repo / "odw2d_cpu",
-                 ["--mode", "eq", "--dx", "100e-6", "--max_steps", "50", "--tend", "1e-3"], 150000),
+                 ["--mode", "eq", "--dx", "100e-6", "--max_steps", "50", "--tend", "1e-3"]),
                 ("odw3d_gpu_hex_192x96x2", args.repo / "odw3d_gpu",
-                 ["--mesh_type", "hex", "--nx", "192", "--ny", "96", "--nz", "2", "--mode", "eq", "--max_steps", "100", "--tend", "1e-3"],
-                 192 * 96 * 2),
+                 ["--mesh_type", "hex", "--nx", "192", "--ny", "96", "--nz", "2", "--mode", "eq", "--max_steps", "100", "--tend", "1e-3"]),
                 ("odw3d_cpu_hex_96x48x2", args.repo / "odw3d_cpu",
-                 ["--mesh_type", "hex", "--nx", "96", "--ny", "48", "--nz", "2", "--mode", "eq", "--max_steps", "30", "--tend", "1e-3"],
-                 96 * 48 * 2),
+                 ["--mesh_type", "hex", "--nx", "96", "--ny", "48", "--nz", "2", "--mode", "eq", "--max_steps", "30", "--tend", "1e-3"]),
             ]
         else:
             cases = [
                 ("odw2d_gpu_eq_50um", args.repo / "odw2d_gpu",
-                 ["--mode", "eq", "--dx", "50e-6", "--max_steps", "400", "--tend", "1e-3"], 600000),
+                 ["--mode", "eq", "--dx", "50e-6", "--max_steps", "400", "--tend", "1e-3"]),
                 ("odw2d_gpu_neq_50um", args.repo / "odw2d_gpu",
-                 ["--mode", "neq", "--dx", "50e-6", "--max_steps", "400", "--tend", "1e-3"], 600000),
+                 ["--mode", "neq", "--dx", "50e-6", "--max_steps", "400", "--tend", "1e-3"]),
                 ("odw3d_gpu_hex_256x128x4", args.repo / "odw3d_gpu",
-                 ["--mesh_type", "hex", "--nx", "256", "--ny", "128", "--nz", "4", "--mode", "eq", "--max_steps", "100", "--tend", "1e-3"],
-                 256 * 128 * 4),
+                 ["--mesh_type", "hex", "--nx", "256", "--ny", "128", "--nz", "4", "--mode", "eq", "--max_steps", "100", "--tend", "1e-3"]),
             ]
 
-        for name, binary, cli_args, n_cells in cases:
-            results.append(run_case(name, binary, cli_args, n_cells, workdir))
+        for name, binary, cli_args in cases:
+            results.append(run_case(name, binary, cli_args, workdir))
 
     report = {"suite": args.suite, "hardware": hw, "results": results}
     md = format_markdown(report)
@@ -196,7 +205,8 @@ def main() -> int:
         args.md_out.parent.mkdir(parents=True, exist_ok=True)
         args.md_out.write_text(md, encoding="utf-8")
     print(md)
-    return 0
+    return int(any(r["status"] == "FAILED" for r in results) or
+               not any(r["status"] == "PASS" for r in results))
 
 
 if __name__ == "__main__":
