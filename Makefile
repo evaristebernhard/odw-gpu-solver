@@ -63,7 +63,7 @@ mech:
 # These tests assume the built-in H2 mechanism. The mechanism generator has
 # separate tests that build custom targets in temporary directories.
 ifneq ($(strip $(MECH)),)
-ifneq ($(filter check check-gpu check-build check-reference odw3d_checks,$(MAKECMDGOALS)),)
+ifneq ($(filter check check-gpu check-build check-gpu-build check-reference odw3d_checks,$(MAKECMDGOALS)),)
 $(error Unset MECH for the built-in H2 checks)
 endif
 endif
@@ -79,6 +79,7 @@ check-tools:
 # Compile and validate the setup without starting a flow time loop.
 check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks check-tools
 	OMP_NUM_THREADS=2 ./odw3d_checks
+	$(PYTHON) tests/preflight_checks.py
 	$(PYTHON) tools/odw_case.py check examples/h2_sweep.json --backend cpu
 	./odw3d_cpu --nx 12 --ny 6 --nz 2 --mode neq --inflow_csv examples/thermal_inlet.csv --dry_run 1
 
@@ -87,7 +88,11 @@ check check-gpu: check-build
 	$(PYTHON) tests/restart_checks.py $(if $(filter check-gpu,$@),--gpu)
 	$(PYTHON) tests/history_checks.py $(if $(filter check-gpu,$@),--gpu)
 
-check-gpu: odw2d_gpu odw3d_gpu
+check-gpu: check-gpu-build
+
+.PHONY: check-gpu-build
+check-gpu-build: odw2d_gpu odw3d_gpu check-build
+	$(PYTHON) tests/preflight_checks.py --backend gpu
 
 check-reference: odw0d_cpu
 	$(PYTHON) tests/cantera_checks.py

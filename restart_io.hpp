@@ -136,8 +136,16 @@ struct Checkpoint {
     void initialize(const odw2d::SimConfig& cfg) {
         const auto& opts = cfg.run;
         opts.validate();
-        if (layout.dimension == 2 && cfg.grid_file.empty())
-            opts.separate_output(cfg.out_prefix + (cfg.is_neq ? "_neq" : "_eq") + "_probes.csv");
+        const bool plane = layout.dimension == 2;
+        const bool overset = layout.fx != 0;
+        const auto prefix = cfg.out_prefix + (plane ? (cfg.is_neq ? "_neq" : "_eq") : "");
+        if (plane && cfg.grid_file.empty()) opts.separate_output(prefix + "_probes.csv");
+        const auto tag = plane || overset ? "_snap" : "_";
+        if (cfg.tecplot) opts.reserve_series(prefix + tag, ".dat");
+        if (cfg.vtk) {
+            opts.reserve_series(prefix + tag, ".vtk");
+            if (overset) opts.reserve_series(prefix + "_fg" + tag, ".vtk");
+        }
         if (!opts.load.empty()) {
             load(opts.load, cfg.t_end);
             loaded_step = current.step;

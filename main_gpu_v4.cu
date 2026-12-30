@@ -1288,6 +1288,7 @@ int main(int argc, char** argv) try {
             if (!cfg.write_fields()) continue;
             const auto prefix = cfg.out_prefix + (cfg.is_neq ? "_neq" : "_eq");
             const auto suffix = "_snap" + std::to_string(++snap_id);
+            cfg.check_snapshot(prefix, suffix, cfg.use_overset);
             output::Tecplot dat(cfg.tecplot, prefix + suffix, h_time);
             auto download = [](auto* dev, size_t count) {
                 std::vector<std::remove_pointer_t<decltype(dev)>> host(dev ? count : 0);

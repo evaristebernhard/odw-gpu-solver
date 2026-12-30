@@ -26,6 +26,7 @@ done
 | --- | --- |
 | `make check-tools` | Python 工具单元测试，使用模拟求解器 |
 | `make check-build` | 编译 CPU 程序、检查 C++ 核心函数、预检算例，不进入流场时间循环 |
+| `make check-gpu-build` | 在有显卡的机器上追加 CUDA 编译和预检 |
 | `make check` | 追加小规模 CPU 反应器、续算和历史记录测试 |
 | `make check-gpu` | 在小规模测试中加入二维和三维 CUDA 运行 |
 | `make check-reference` | 可选的零维对照，需要 Cantera、NumPy、SciPy 和 PyYAML |
@@ -69,6 +70,7 @@ python3 tools/odw_case.py run examples/h2_sweep.json --resume-from runs/first \
 
 - 二进制检查点含版本、校验值、终态和受截止时间影响的最后一段 CFL 步长区间的起始状态。续算时重算该区间，消除末步截短引入的误差。
 - 长算例可用 `--restart_save flow.odwrst --restart_every 500`。每到 500 个累计背景步的整数倍，以及正常结束时，程序先写同目录临时文件，再原子替换同一检查点。未设置间隔时仅在正常结束时保存。续算时如需继续更新原文件，同时传入 `--restart_load flow.odwrst --restart_save flow.odwrst`。替换时需预留两份文件的空间。
+- 入口表、网格和边界文件不能与输出重名。预检会检查同一文件的硬链接及所选输出前缀对应的 VTK 和 Tecplot 编号序列。保留旧结果时请更换前缀。
 - `--dry_run 1` 校验配置并统计常驻数组大小（十进制 MB）。CPU 版统计主机数组，GPU 版统计设备缓冲区，均不含分配器开销、CUDA 上下文及临时输出空间。预计用量超过空闲显存的 95% 时预检失败。`--perf_json` 记录本次实际执行的步数（含重算）、循环耗时、MCUPS 和内存用量。
 - `--check_conservation 1` 输出初态和终态的背景域守恒量积分（二维按单位厚度），并对三维边界统计净流出量占流入量的百分比。
 - 三维 `--wall_forces 1` 按壁面分区输出流体作用力（N），采用邻近单元压力和无滑移壁切向速度的单侧梯度。`--plane_probe name:x=坐标` 可重复指定 x、y、z 截面（m）。按单元与平面的相交面积计算沿正轴的质量流率（kg/s）、平均静压和总压（Pa）、平均马赫数及速度均匀度。

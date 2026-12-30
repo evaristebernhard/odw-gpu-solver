@@ -129,6 +129,13 @@ struct SimConfig {
     }
     bool vtk = true, tecplot = false, full_out = true;
     bool write_fields() const { return vtk || tecplot; }
+    void check_snapshot(const std::string& prefix, const std::string& suffix, bool foreground) const {
+        if (tecplot) run.separate_output(prefix + suffix + ".dat");
+        if (vtk) {
+            run.separate_output(prefix + suffix + ".vtk");
+            if (foreground) run.separate_output(prefix + "_fg" + suffix + ".vtk");
+        }
+    }
 
     static double finite_number(const std::string& key, const std::string& value) {
         std::size_t used;

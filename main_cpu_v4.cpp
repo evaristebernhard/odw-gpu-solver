@@ -1274,6 +1274,7 @@ int main(int argc, char** argv) try {
         // 先输出背景，再输出旋转后的前景。
         if (output && cfg.write_fields()) {
             const auto suffix = "_snap" + std::to_string(++snap);
+            cfg.check_snapshot(prefix, suffix, cfg.use_overset);
             output::Tecplot dat(cfg.tecplot, prefix + suffix, t);
             auto diagnostics = [&](size_t i) -> output::Turbulence {
                 if (mode != 2) return {};

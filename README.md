@@ -43,6 +43,7 @@ All four executables support `--help` / `-h`.
 | --- | --- |
 | `make check-tools` | Python unit tests with mocked solver processes |
 | `make check-build` | CPU compilation, C++ unit tests and case preflight without a flow time loop |
+| `make check-gpu-build` | Also build and preflight CUDA executables on a machine with a GPU |
 | `make check` | Also run small CPU reactor, restart and history tests |
 | `make check-gpu` | Include 2D and 3D CUDA runs in the small tests |
 | `make check-reference` | Optional 0D comparison using Cantera, NumPy, SciPy and PyYAML |
@@ -86,6 +87,7 @@ Checkpoint format v2 checks species and reactions, parsed inlet profiles, grid c
 
 - The versioned binary includes a checksum, the final state and the start of the last affected CFL interval. Continuation replays that interval so a shortened final step does not change the subsequent solution.
 - Add `--restart_save flow.odwrst --restart_every 500` for long runs. Each multiple of 500 accepted background steps and the successful end of the run replace the same file via a temporary file in its directory. Without `--restart_every`, only the final checkpoint is saved. To keep updating the same file on continuation, pass both `--restart_load flow.odwrst` and `--restart_save flow.odwrst`. Keep enough space for two files during replacement.
+- Keep inlet, mesh and patch files separate from outputs. Preflight checks aliases, including hard links and the numbered VTK and Tecplot names for the selected prefix. Use a fresh prefix to protect outputs from earlier runs.
 - `--dry_run 1` validates the setup and reports persistent solver array sizes in decimal MB. CPU estimates cover host arrays and GPU estimates cover device buffers. Allocator overhead, CUDA context and temporary output storage are excluded. GPU preflight fails above 95% of free VRAM. `--perf_json` records steps executed this invocation, including replay, elapsed loop time, MCUPS and memory.
 - `--check_conservation 1` prints initial and final background-domain integrals (unit depth in 2D) and 3D patch mass imbalance as a percentage of inflow.
 - In 3D, `--wall_forces 1` reports fluid loads in N per patch using adjacent-cell pressure and a one-sided tangential velocity gradient at no-slip walls. Repeat `--plane_probe name:x=coordinate` for x, y or z cuts in metres. Each cut uses cell intersection areas, positive-axis mass flow in kg/s, mean static and total pressures in Pa, Mach and speed uniformity.

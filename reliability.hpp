@@ -12,6 +12,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 #ifdef __CUDACC__
 #include <cuda_runtime.h>
 #endif
@@ -19,6 +20,7 @@
 namespace reliability {
 struct Options {
     std::string save, load, perf, history;
+    std::vector<std::string> inputs;
     bool dry = false, conservation = false;
     int restart_every = 0, history_every = 0;
 
@@ -51,6 +53,26 @@ struct Options {
     }
     void separate_output(const std::string& path) const {
         for (const auto* file : {&load, &save, &perf, &history}) distinct(*file, path);
+        for (const auto& input : inputs) distinct(input, path);
+    }
+    // Reserve the numeric series before opening any output. Individual
+    // snapshots are checked again for hard links or symlinks at write time.
+    void reserve_series(const std::string& prefix, const std::string& suffix) const {
+        namespace fs = std::filesystem;
+        const auto stem = fs::path(prefix);
+        const auto name = stem.filename().string();
+        auto check = [&](const std::string& path) {
+            if (path.empty()) return;
+            const fs::path p(path);
+            const auto f = p.stem().string();
+            if (p.extension() != suffix || f.size() <= name.size() || f.compare(0, name.size(), name) ||
+                f.find_first_not_of("0123456789", name.size()) != std::string::npos) return;
+            if (fs::weakly_canonical(fs::absolute(p).parent_path()) ==
+                fs::weakly_canonical(fs::absolute(stem).parent_path()))
+                throw std::invalid_argument("conflicting file paths: " + path + " matches snapshot series");
+        };
+        for (const auto* file : {&load, &save, &perf, &history}) check(*file);
+        for (const auto& input : inputs) check(input);
     }
     void validate() const {
         if (restart_every && save.empty())
@@ -62,9 +84,17 @@ struct Options {
         distinct(history, load);
         distinct(history, save);
         distinct(history, perf);
+        for (const auto& input : inputs)
+            for (const auto* out : {&save, &perf, &history}) distinct(input, *out);
     }
 
     bool parse(const std::string& key, const std::string& value) {
+        if (key == "--grid" || key == "--inflow_csv" || key == "--mesh_file" ||
+            key == "--msh" || key == "--bc_file")
+            inputs.push_back(value);
+        if (key == "--polymesh")
+            for (const auto* part : {"points", "faces", "owner", "neighbour", "boundary"})
+                inputs.push_back(value + "/" + part);
         if (key == "--restart_save")
             save = value;
         else if (key == "--restart_every")

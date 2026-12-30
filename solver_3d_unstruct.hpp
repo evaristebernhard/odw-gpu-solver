@@ -909,6 +909,7 @@ inline int solve(const Options& o) {
             next_snap += s.snap_interval;
             if (!s.write_fields()) continue;
             string suffix = o.ov.enabled ? "_snap" + std::to_string(++snap) : "_" + std::to_string(step);
+            s.check_snapshot(s.out_prefix, suffix, o.ov.enabled);
             output::Tecplot dat(s.tecplot, s.out_prefix + suffix, time);
             bool summary = final_step && show_patches;
             snapshot(m, mp, s, mem, d, time, step, s.out_prefix + suffix, dat,
