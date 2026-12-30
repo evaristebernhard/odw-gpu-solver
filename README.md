@@ -18,7 +18,7 @@ Zero external CFD framework dependencies — builds directly with `nvcc` and `g+
   - Face-based unstructured finite-volume solver supporting built-in hex (`--mesh_type hex`), conformal 5-tet (`--mesh_type tet`), Gmsh 2.2 and 4.1 ASCII `.msh`, and OpenFOAM ASCII `polyMesh` import (`unstruct_mesh_3d.hpp`)
   - 3D HLLC with Green-Gauss gradients and Barth-Jespersen limiter (`flux_hllc_3d_unstruct.cuh`, `flux_3d_gpu.cuh`)
   - 3D ALE moving mesh, 9-species 19-step 2T NEQ, 3D `k-ω SST` + PaSR, and 3D rotating overset (`overset_3d.cuh`)
-  - FP32 primitive cache, cold-zone skip, and CUDA Graph acceleration (`solver_3d_gpu.cuh`)
+  - CUDA Graph acceleration, FP32 primitive cache and optional nonorthogonal Fick transport on both grids
 - **Output Formats**:
   - VTK (`.vtk`), Tecplot ASCII (`.dat`), and CSV probe/profile outputs
 
@@ -298,11 +298,11 @@ Only the built-in single-temperature mechanism can be exported. The optional `py
 
 ```bash
 python3 gen_plot3d_sample.py channel.xyz --nx 40 --ny 20
-./odw2d_cpu --grid channel.xyz --diff 1 --mode neq --T1 700 --Tv1 500 \
+./odw2d_gpu --grid channel.xyz --diff 1 --mode neq --T1 700 --Tv1 500 \
   --init_box x=0:0.002,phi=1.8 --dry_run 1
 ```
 
-- `--diff 1` enables a separate explicit mixture diffusion step with enthalpy transport and, in NEQ mode, vibrational energy transport. Use `--le 1` to set a uniform Lewis number. The default uses the built-in H₂/air table or unity for a custom mechanism. The exterior diffusive flux is zero. These flags are for the 2D programs.
+- In 2D, `--diff 1` enables a separate explicit mixture diffusion step with enthalpy transport and, in NEQ mode, vibrational energy transport. Use `--le 1` to set a uniform Lewis number. The default uses the built-in H₂/air table or unity for a custom mechanism. The exterior diffusive flux is zero.
 - Cartesian, single-block Plot3D and Cartesian backgrounds with rotated overset patches use the same CPU/CUDA face operator. Plot3D uses area-weighted faces with a transverse correction on nonorthogonal grids. Degenerate face geometry is rejected in preflight. A Plot3D background and `--overset 1` cannot be combined.
 - A correction velocity removes net species mass flux. Both sides use the smaller local step for diffusion under LTS. A common per-face limiter restricts outgoing species and vibrational energy to the available inventory. Each foreground substep uses its own spacing and time increment. Interpolation between overset grids can still change the composite inventory.
 - Earlier diffusion checkpoints used a different face update and could omit the Plot3D or foreground step. The model check rejects these. Start a fresh case when switching to the new diffusion operator.
@@ -312,6 +312,12 @@ python3 gen_plot3d_sample.py channel.xyz --nx 40 --ny 20
 Both 2D backends accept `--turb 2 --sst_kin 100 --sst_win 1e5` for initial and inlet turbulent kinetic energy (m²/s²) and specific dissipation rate (1/s) on both grids. Use `--turb 1` for algebraic turbulence or `--turb 0 --noslip 1` for laminar viscosity and heat conduction. With only `--turb 0` the viscous step is off.
 
 `--sct` controls turbulent species diffusion. Independent molecular diffusion uses `--diff`. Turbulent species fluxes carry enthalpy, and in two-temperature mode the total energy includes the diffused vibrational energy. Viscous momentum, heat and species use one coefficient per face and the smaller of the two local time steps. The selected transport model also runs on the foreground grid. The model check rejects older 2D viscous and turbulent checkpoints.
+
+## 3D CUDA species diffusion
+
+`odw3d_gpu --diff 1` adds Fick fluxes in both Heun stages. The default is off. Try the [closed, nonreacting GPU mixing case](examples/species_gpu.json) with `python3 tools/odw_case.py init examples/species_gpu.json --out-dir runs/mixing-init`. Use `run` with a new directory for the optional 11-step smoke test. Open its report with `--view points --field Y_H2` to inspect the air side.
+
+The solver uses the same Lewis numbers as 2D. With `--diff 1 --turb 2`, eddy diffusion adds μₜ / Scₜ to the molecular coefficient μ / (0.72 Leᵢ). Use `--sct` to change Scₜ from 0.70. Changing diffusion settings invalidates the 3D restart. [Details and limits](ODW3D.md#cuda-species-diffusion) include the time step, face gradients and energy coupling.
 
 ## Custom gas mechanisms
 

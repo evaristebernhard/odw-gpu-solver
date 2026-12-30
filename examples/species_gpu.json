@@ -1,0 +1,28 @@
+{
+  "solver": "odw3d_gpu",
+  "options": {
+    "nx": 60,
+    "ny": 6,
+    "nz": 2,
+    "mode": "neq",
+    "chem": 0,
+    "diff": 1,
+    "T1": 850,
+    "Tv1": 1500,
+    "p1": 101325,
+    "Ma1": 0,
+    "theta": 0,
+    "phi": 0,
+    "init_box": "x=0:0.003,phi=1.8",
+    "bc": ["inlet:slip_wall", "outlet:slip_wall", "top:slip_wall"],
+    "point_probe": "air_side:0.00305,0.00125,0.0001",
+    "point_every": 1,
+    "history_every": 1,
+    "history_species": true,
+    "mesh_quality": true,
+    "max_steps": 11,
+    "dt_max": 2e-9,
+    "snap": 0,
+    "out_fmt": "none"
+  }
+}

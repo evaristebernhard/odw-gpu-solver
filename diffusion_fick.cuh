@@ -1,5 +1,4 @@
-// 二维输运共用的黏度、Lewis 数、步长限制及热力学属性。
-// 笛卡尔和曲线网格的组分面通量见 fick_transport_2d.cuh。
+// 二维和三维 CUDA 扩散共用 Lewis 数，面通量分别在各自的网格上计算。
 #pragma once
 #include "mech_data.cuh"
 #include "thermo_vt.cuh"
@@ -21,8 +20,11 @@ ODW_HD double species_lewis(int s, double le_override) {
 }
 
 // 最小 Lewis 数对应最大扩散系数，用于限制显式步长。
+ODW_HD double min_species_lewis(double le_override) {
+    return le_override > 0.0 ? le_override : (ODW_USE_REDUCED_H2_SOLVER ? 0.18 : 1.0);
+}
 ODW_HD double max_species_diffusivity(double rho, double T, double le_override) {
-    double le_min = (le_override > 0.0) ? le_override : (ODW_USE_REDUCED_H2_SOLVER ? 0.18 : 1.0);
+    double le_min = min_species_lewis(le_override);
     double rho_safe = (rho > 1e-12) ? rho : 1e-12;
     return sutherland_mu(T) / (rho_safe * 0.72 * le_min);
 }

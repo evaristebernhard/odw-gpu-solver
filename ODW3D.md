@@ -30,6 +30,8 @@ to inspect the starting field or a saved checkpoint without advancing time.
 | `--mode neq` or `eq` | Two-temperature (default) or equilibrium vibrational thermodynamics. |
 | `--order 1` or `2` | Piecewise constant or limited Green–Gauss reconstruction (default). |
 | `--turb 0` or `2` | Laminar viscosity (default) or k–ω SST. |
+| `--diff 1 --le Le` | CUDA multicomponent cases can enable Fick diffusion. Leave Le at zero for the built-in species table or unity for custom mechanisms. |
+| `--sct Sc` | Turbulent Schmidt number, default 0.70. Requires `--diff 1 --turb 2`. |
 | `--pasr 1 --pasr_cmix 0.1` | Enable PaSR with SST. The mixing time is C_mix / (0.09 ω). PaSR defaults off. |
 | `--move_vy --move_amp --move_freq` | The entire grid translates at vy + amp sin(2π freq t). Velocities are in m/s and frequency is in Hz. |
 | `--cfl --tend --max_steps` | Defaults are 0.45, 121 µs and no step cap. The first limit reached stops the run. |
@@ -93,6 +95,39 @@ form the outermost x and y ring in every layer. Only active cells advance.
 Value 0 is reserved for holes. This cut keeps all covered background cells
 as receptors. With overset disabled, the original `prefix_STEP.vtk` naming
 is unchanged. Use `--full_out 0` for the original seven fields.
+
+## CUDA species diffusion
+
+Set `--diff 1` to add an explicit, mixture-corrected Fick flux at both
+Heun stages. This is off by default. For species i the coefficient ρDᵢ
+is μ / (0.72 Leᵢ) plus μₜ / Scₜ when SST is active. The face uses the
+arithmetic mean of adjacent viscosities. A positive `--le` overrides all
+Lewis numbers. The model omits Soret, Dufour and full multicomponent
+cross-diffusion. Single-species mechanisms skip the operator.
+
+For owner-to-neighbour vector d, unit normal n and area A, each face
+caches d − (d·n)n and A / (d·n) in 16 bytes. Nonpositive normal distances
+fail preflight. The difference in cell mass fractions is corrected by the
+average Green–Gauss gradient dotted with the cached tangential offset.
+The correction velocity removes the sum of raw mass fluxes using the
+normalized face composition. Each species carries its full enthalpy.
+In NEQ mode its vibrational energy is also transported in the separate
+vibrational equation. A common limiter bounds each outgoing transfer
+by the donor inventory divided by the number of incident faces. The
+signed FP32 face flux is shared by the adjacent cells and summed in FP64.
+
+The additional time-step bound before applying the CFL number is half
+the cell mass divided by the sum of face conductances, using the smallest
+Lewis number. Physical boundary faces have zero diffusive species flux.
+The operator runs on each overset grid, with receptor cells providing
+external states. Intergrid interpolation can change the combined balance.
+Surface CSV species rates currently report the advective contribution.
+
+The [closed example](examples/species_gpu.json) places a probe just
+inside the air half. `make check-quick-gpu` checks one-step fluxes on
+orthogonal and sheared hexes, closed hex and tet conservation, timestep
+scaling, mixed cells, overset sampling and restart. The stored model
+fingerprint includes diffusion and the active Lewis and Schmidt numbers.
 
 ## Numerical checks
 

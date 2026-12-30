@@ -58,6 +58,13 @@ inline restart::Layout layout3d(const Options& o, const Mesh3D& m, const Overset
         inputs.common(s, mp);
         // The 3D integrator clips dt at snapshots, so their schedule affects the trajectory.
         inputs.model.fields(o.order, o.pasr.enabled, o.pasr.C_mix, o.pasr.kappa_min, s.snap_interval);
+#ifdef __CUDACC__
+        if (s.use_diffusion) {
+            inputs.model.name("cuda_3d_fick_v1");
+            inputs.model.fields(s.lewis_num);
+            if (o.turb == 2) inputs.model.fields(o.schmidt_t);
+        }
+#endif
         for (const auto& [name, bc] : o.patches.specs) {
             inputs.boundary.name(name);
             inputs.boundary.fields(bc.type, bc.pressure, bc.tt, bc.mdot, bc.dir.x, bc.dir.y, bc.dir.z);

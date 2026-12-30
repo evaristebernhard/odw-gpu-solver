@@ -38,6 +38,7 @@ struct Options {
     Overset3DConfig ov;
 #ifdef __CUDACC__
     int sync_batch = 0;
+    double schmidt_t = 0.70;
 #endif
     Options() { sim.out_prefix = "odw3d"; }
 };
@@ -46,6 +47,9 @@ inline Options parse(int argc, char** argv) {
     Options o;
     auto& s = o.sim;
     bool initial_mach = false;
+#ifdef __CUDACC__
+    bool supplied_sct = false;
+#endif
     for (int i = 1; i < argc; ++i) {
         string key = argv[i];
         if (i + 1 == argc)
@@ -132,6 +136,16 @@ inline Options parse(int argc, char** argv) {
             o.order = integer();
         else if (key == "--turb")
             o.turb = integer();
+#ifdef __CUDACC__
+        else if (key == "--diff" || key == "--diffusion")
+            s.use_diffusion = flag();
+        else if (key == "--le" || key == "--lewis")
+            s.lewis_num = std::max(0., number());
+        else if (key == "--sct") {
+            o.schmidt_t = number();
+            supplied_sct = true;
+        }
+#endif
         else if (key == "--noslip")
             o.noslip = flag();
         // 前景原点为全局坐标，局部边长与转角共同决定覆盖范围。
@@ -165,6 +179,14 @@ inline Options parse(int argc, char** argv) {
     }
     s.validate_inflow();
     s.validate_motion();
+#ifdef __CUDACC__
+    if (supplied_sct && (!s.use_diffusion || o.turb != 2))
+        throw std::invalid_argument("--sct requires --diff 1 --turb 2 in 3D");
+    if (!(o.schmidt_t > 0) || !std::isfinite(1./o.schmidt_t))
+        throw std::invalid_argument("--sct expects a positive Schmidt number");
+    if (s.lewis_num && !std::isfinite(1./(.72*s.lewis_num)))
+        throw std::invalid_argument("invalid --le diffusivity");
+#endif
     bool gmsh = o.kind == "gmsh";
     if (gmsh != !o.mesh_file.empty() || (gmsh && (!o.foam.empty() || !o.msh.empty())))
         throw std::invalid_argument("use --mesh_type gmsh with --mesh_file <path.msh> only");
@@ -797,6 +819,13 @@ inline int solve(const Options& o) {
     if (s.chem) vt.build(mp);
 #ifdef __CUDACC__
     if (!mem.plan) gpu::set_constants(mp, vt.meta);
+    if (s.use_diffusion) {
+        d.lewis = s.lewis_num;
+        d.schmidt_t = o.schmidt_t;
+        std::cout << "3D CUDA Fick-Diff Le=" << d.lewis;
+        if (o.turb == 2) std::cout << " Sc_t=" << d.schmidt_t;
+        std::cout << std::endl;
+    }
 #else
     d.mp = mem.allocate(1, &mp);
     d.vt = mem.allocate(1, &vt.meta);

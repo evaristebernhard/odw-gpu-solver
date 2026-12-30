@@ -285,6 +285,21 @@ CSV 输出时间、T、Tv、静压、密度、总能量密度、振动能量密�
 
 仅内置机理可导出单温 Cantera YAML。`python3 tests/cantera_checks.py` 使用 Cantera、SciPy、NumPy、PyYAML 独立积分两组单温点火算例。此项对照共享机理参数，采用求解器的平动、转动与谐振子能量关系，不验证双温速率模型或实验精度。求解器运行无需这些库。
 
+## 三维 GPU 组分扩散
+
+三维 CUDA 用 `--diff 1` 开启内面组分扩散，默认关闭。以下命令只导出[封闭域混合示例](examples/species_gpu.json)的初场。
+
+```bash
+python3 tools/odw_case.py init examples/species_gpu.json --out-dir runs/mixing-init
+python3 tools/odw_report.py runs/mixing-init -o mixing-init.html --view points --field Y_H2
+```
+
+若要做短回归，将 `init` 改成 `run` 并另选新目录和报告文件。示例关闭化学和 V-T 源项，最多推进 11 步。测点位于初始分界面的空气侧。可对照测点的 `Y_H2` 和全域的 `mass_H2_kg`、`E_tot_J`。
+
+- 两个 Heun 阶段都计算组分扩散。Lewis 数沿用二维表格，`--le 1` 可指定统一值。开启 `--diff 1 --turb 2` 后还会加入 SST 湍流扩散，`--sct` 默认 0.70。关闭三维 `--diff` 后两种组分扩散均关闭。
+- 内部面按实际面积和中心法向间距计算通量，加入切向梯度修正。组分、焓和双温下的振动能共用供体限幅。物理边界采用零组分扩散通量。背景与前景各自受扩散步长约束，网格间插值仍会引入守恒误差。
+- 每面额外存 16 字节几何量，预检会计算所需显存并检查法向间距。改变扩散开关或生效的 Lewis、Schmidt 数时须从初场重算。该模型未包含 Soret 效应、Dufour 效应和完整多组分扩散矩阵。
+
 ## 二维组分扩散
 
 ```bash
@@ -406,7 +421,7 @@ mkdir -p "$out/foam/constant" &&
 
 - 只有第 8 组的建网步骤依赖上级仓库。已有 OpenFOAM 网格时，直接把 `--polymesh` 指向含 `points`、`faces`、`owner`、`neighbour` 和 `boundary` 的目录。导入坐标按米读取。
 - 长度用 m，时间用 s。`--max_steps` 为正时，二维和三维均在步数或 `--tend` 先到时停止。按时间运行可省略步数，指定 `--tend 5e-6 --snap 1e-6`。二维 GPU 在批次结束时检查输出时刻。
-- 二维 `--grid 文件.xyz` 读取单块 Plot3D 曲线网格。二维 Overset 和独立 Fick 扩散只支持笛卡尔背景。
+- 二维 `--grid 文件.xyz` 读取单块 Plot3D 曲线网格，支持 Fick 扩散。二维重叠网格要求笛卡尔背景。
 - `--out` 指定文件名前缀，父目录需已存在。默认写完整 VTK，`--full_out 0` 只写基本场。Overset 的前景 VTK 文件名含 `_fg`，Tecplot 将两套网格写入同一份 `.dat`。
 - 来流表格式和输出字段见 [INFLOW_OUTPUT.md](INFLOW_OUTPUT.md)，三维网格与边界约定见 [ODW3D.md](ODW3D.md)。
 

@@ -5,6 +5,7 @@
 // 主机按批读取进度，在输出时刻取得最新流场和统计量。
 #pragma once
 #include "cuda_sources.cuh"
+#include "diffusion_fick.cuh"
 // CUDA implementation included by solver_3d_unstruct.hpp after the shared state helpers.
 namespace odw3d {
 namespace gpu {
@@ -49,6 +50,8 @@ struct Step {
     int *hot, *stiff;
     const int* iblank;
     bool neq, sst;
+    const float4* fick;
+    double lewis, schmidt_t;
     float cmix, kmin;
     FaceInlets faces;
     PatchView patches;
@@ -62,6 +65,25 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
                             const State& inlet, Pair kw, double tv) {
     int n = d.n = m.ncells, nf = d.nf = m.nfaces;
     d.stride = (n + 31) & ~31;
+    if (s.use_diffusion && NS > 1) {
+        // Cache the tangential centre displacement and area / normal
+        // distance. Rigid grid translation preserves both quantities.
+        vector<float4> geometry(mem.plan ? 0 : nf);
+        for (int f = 0; f < nf; ++f) {
+            int i = m.owner[f], j = m.neighbour[f];
+            if (j < 0) continue;
+            Vec delta{m.xc[j]-m.xc[i], m.yc[j]-m.yc[i], m.zc[j]-m.zc[i]};
+            Vec normal = Vec{m.Sfx[f], m.Sfy[f], m.Sfz[f]} * (1./m.Sf[f]);
+            double dn = dot(delta, normal);
+            Vec skew = delta - normal*dn;
+            if (!(dn > 0 && float(m.Sf[f]/dn) > 0 && std::isfinite(float(m.Sf[f]/dn)) &&
+                  std::isfinite(float(norm(skew)))))
+                throw std::invalid_argument("invalid 3D Fick centre spacing at face " + std::to_string(f));
+            if (!mem.plan)
+                geometry[f] = {float(skew.x), float(skew.y), float(skew.z), float(m.Sf[f]/dn)};
+        }
+        d.fick = mem.plan ? mem.allocate<float4>(nf) : mem.copy(geometry);
+    }
     if (mem.plan) {
         mem.allocate<float4>(size_t(3) * nf);
         mem.allocate<float2>(n);
@@ -148,6 +170,7 @@ struct Control {
 } // namespace gpu
 } // namespace odw3d
 #include "flux_3d_gpu.cuh"
+#include "fick_3d_gpu.cuh"
 
 namespace odw3d::gpu {
 // Preserve the beginning of the last background step across graph batches,
@@ -473,12 +496,16 @@ struct Runner {
             } else
                 gradients_3d_kernel<false><<<dim3(cells, NQ / GRAD_WIDTH), block, 0, stream>>>(device, stage);
             properties_3d_kernel<<<cells, block, 0, stream>>>(device, stage);
+            if (!stage && a.fick)
+                fick_dt_3d_kernel<<<cells, block, 0, stream>>>(device);
             if (!stage)
                 select_dt_kernel<<<1, block, 0, stream>>>(device);
             if (a.faces.values)
                 face_flux_3d_kernel<true><<<faces, block, 0, stream>>>(device, stage);
             else
                 face_flux_3d_kernel<false><<<faces, block, 0, stream>>>(device, stage);
+            if (a.fick)
+                fick_flux_3d_kernel<<<faces, block, 0, stream>>>(device, stage);
             gather_3d_kernel<<<cells, block, 0, stream>>>(device, stage);
         }
         if (s.vt_only) {

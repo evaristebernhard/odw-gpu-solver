@@ -38,7 +38,9 @@ inline int print_help(const char* program, bool three_d) {
                      "  --order 1|2           一阶常值或二阶受限重构（默认 2）\n"
                      "  --turb 0|2            0 层流，2 k-ω SST\n";
 #ifdef __CUDACC__
-        std::cout << "  --sync_batch N        每次同步前的图回放次数，0 自动选择\n";
+        std::cout << "  --sync_batch N        每次同步前的图回放次数，0 自动选择\n"
+                     "  --diff 0|1 --le Le    内部面组分和能量扩散，Le≤0 时按组分取值\n"
+                     "  --sct Sc              --diff 1 --turb 2 时的湍流施密特数，默认 0.70\n";
 #endif
     } else {
         std::cout << "二维结构网格与输运\n"

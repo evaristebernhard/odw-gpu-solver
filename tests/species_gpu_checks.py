@@ -97,9 +97,7 @@ def compare_checkpoint(row, path):
 def advance(tmp, exe, dim):
     grid = '--dx 1e-4' if dim == 2 else '--nx 30 --ny 15 --nz 2'
     args = (grid + BASE + RICH + '--overset 1 --ov_alpha 15 --ov_dx 8e-5 --dt_max 3e-9 '
-            '--max_steps 11 --Ma1 0.3 --tend 1e-6 ')
-    if dim == 2:
-        args += '--diff 1 '
+            '--max_steps 11 --Ma1 0.3 --tend 1e-6 --diff 1 ')
     run(tmp, exe, args + '--restart_save plain')
     run(tmp, exe, args + LOG + '--history_every 3 --restart_save full')
     records = rows(tmp/'h.csv')
