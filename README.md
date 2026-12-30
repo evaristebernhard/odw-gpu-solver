@@ -251,7 +251,7 @@ The first and last states are always included. The default interval is 100 accep
 
 `--move_vy V --move_amp A --move_freq f` translates both grids along y with velocity `V + A sin(2π f t)`. V and A are velocities in m/s. The frequency f is in Hz. Zero frequency leaves only V. Probes follow the selected cell. Both 2D and 3D field coordinates and probes use the analytic displacement at the reported time.
 
-2D ALE fluxes use the mean grid velocity over each accepted step. Harmonic motion updates CFL every step with an upper bound that includes the amplitude and disables ten-step CUDA Graph replay. Constant speeds still support graph replay. No-slip stresses use relative velocities and the energy update includes wall work. Use `--dt_max` to control phase resolution and global time stepping for unsteady results. Local time stepping targets steady convergence. Checkpoints made with the old 2D harmonic integrator are incompatible.
+2D ALE fluxes use the mean grid velocity over each accepted step. Harmonic motion updates CFL every step with an upper bound that includes the amplitude and disables CUDA Graph replay. Constant speeds still support graph replay. No-slip stresses use relative velocities and the energy update includes wall work. Use `--dt_max` to control phase resolution and global time stepping for unsteady results. Local time stepping targets steady convergence. Checkpoints made with the old 2D harmonic integrator are incompatible.
 
 The 2D CUDA overset CFL reduction includes the active foreground cells. It projects the mesh-relative velocity onto the rotated axes and includes the Fick bound when enabled. With N equal foreground substeps the shared interval is bounded by the minimum of the background limit, N times the foreground limit and `--dt_max`. N is the spacing ratio rounded up, at least one. The estimate is held between CFL updates. With local stepping this bound controls the shared clock and foreground, while the background retains per-cell pseudo-time steps. Reinitialize 2D overset checkpoints created before the foreground CFL change. Overset interpolation still does not conserve combined integrals exactly.
 
@@ -317,6 +317,10 @@ The first chemical substep directly visits all eligible cells for NEQ and custom
 Use `--mode neq --chem 1 --vt_only 1` with a mechanism containing vibrational modes. Both CUDA solvers exchange translational/rotational and vibrational energy without applying chemical or PaSR sources. Only vibrational energy and its inversion hint change in this source step. Transport, diffusion and boundaries can still affect the solution. Use `--chem 0` without `--vt_only 1` to disable both processes.
 
 CUDA now evaluates non-equilibrium relaxation using the state after transport even for cold inlets with equal initial temperatures. The reduced mechanism still skips relaxation at T < 350 K when |T−Tv| < 1 K and chemistry at T < 450 K. In 2D the terminal prints accepted background maxima for T and the signed T−Tv. History records the largest absolute difference. The new reduced NEQ source selection invalidates older reactive CUDA restarts with the default equal-temperature inlet. V-T-only and full-chemistry restarts have distinct fingerprints.
+
+### Choosing the 2D CUDA time step
+
+Use `--cfl_every N` to update the CFL estimate every 1 to 10 accepted background steps (default 10). For rapidly changing states, `--cfl_every 1` checks both grids each step at the cost of more reductions. Harmonic motion always uses 1. Even intervals support CUDA Graph replay. Odd intervals use direct launches so the solver can track the swapped field buffers. Restart with the same effective interval. `--dt_max` still caps the time step.
 
 ### Time-dependent spatial inlet profiles
 

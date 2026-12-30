@@ -694,7 +694,10 @@ int main(int argc, char** argv) try {
     double inv_dx = 1.0 / cfg.dx;
     const bool harmonic_moving = cfg.harmonic_motion();
     const bool moving = cfg.move_vy != 0. || harmonic_moving;
-    if (harmonic_moving) use_graph = false; // speed now varies every step
+    const int cfl_interval = cfg.cfl_interval();
+    // Odd intervals can end with the SST and viscous buffers exchanged.
+    // Enqueue them directly so the next batch sees the right pointers.
+    if (cfl_interval % 2) use_graph = false;
     if (cfg.max_steps > 0 && sync_batch > cfg.max_steps) sync_batch = cfg.max_steps;
     if (harmonic_moving && sync_batch > 20) sync_batch = 20;
 
@@ -1086,7 +1089,7 @@ int main(int argc, char** argv) try {
               << turb_tag
               << ((pcfg.enabled && turb_mode >= 1) ? "+PaSR" : "")
               << (use_graph ? ", CUDA-Graph" : "")
-              << ") grid=" << nx << "x" << ny
+              << ") grid=" << nx << "x" << ny << " cfl_every=" << cfl_interval
               << (cfg.use_overset ? (" + fg " + std::to_string(ov.fg_nx) + "x" + std::to_string(ov.fg_ny)) : "")
               << " (VRAM=" << std::fixed << std::setprecision(1) << vram_mb << " MiB)\n";
 
@@ -1290,11 +1293,11 @@ int main(int argc, char** argv) try {
     CK(cudaStreamSynchronize(stream));
 
     // 捕获偶数步，使流场和湍流数组交换后回到原来的指针顺序。
-    // Capture a 10-step CUDA Graph (even step count guarantees ping-pong pointers return to original!)
+    // Capture one complete even-length interval between CFL reductions.
     if (use_graph) {
         double wy_const = moving ? cfg.move_vy : 0.0;
         CK(execution.begin(cudaStreamCaptureModeGlobal));
-        for (int s10 = 0; s10 < 10; ++s10) {
+        for (int k = 0; k < cfl_interval; ++k) {
             enqueue_one_step(static_cast<float>(wy_const));
         }
         CK(execution.instantiate());
@@ -1376,7 +1379,7 @@ int main(int argc, char** argv) try {
         cp.save(cfg.run.save);
     };
 
-    // Recompute CFL every harmonic step or every ten fixed-speed steps.
+    // A checkpoint also stores the start of the current CFL interval.
     while (control.running()) {
         if (history && step) {
             if (cfg.use_lts) check_state();
@@ -1392,7 +1395,7 @@ int main(int argc, char** argv) try {
         // double additions, including the shortened last step. A partial
         // graph would change ping-pong parity, so submit its tail directly.
         const double prev_time = h_time;
-        const int limit = std::min(harmonic_moving ? 1 : 10,
+        const int limit = std::min(cfl_interval,
                                    (cfg.max_steps ? cfg.max_steps : INT_MAX) - step);
         int batch = 0;
         double last_dt = dt;
@@ -1401,11 +1404,11 @@ int main(int argc, char** argv) try {
             h_time += last_dt;
             ++batch;
         }
-        if (use_graph && batch == 10 && cfg.run.next_event(step) >= step + batch)
+        if (use_graph && batch == cfl_interval && cfg.run.next_event(step) >= step + batch)
             CK(execution.launch());
         else {
-            // Keep the ten-step CFL cadence and pointer parity. Only batches with
-            // an interior event need individual launches and a partial readback.
+            // Interior output events may require a partial readback. Keep
+            // the CFL cadence the same whether graph replay is used or not.
             double time = prev_time;
             for (int b = 1; b <= batch; ++b) {
                 const double accepted_dt = std::min(dt, cfg.t_end - time);

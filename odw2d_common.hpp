@@ -59,6 +59,7 @@ inline int print_help(const char* program, bool three_d) {
                      "  --py1 Y --py2 Y       笛卡尔网格两条探针线的高度\n";
 #ifdef __CUDACC__
         std::cout << "  --nograph 1           关闭 CUDA Graph\n"
+                     "  --cfl_every N         每 1 到 10 步重新估计 CFL，默认 10，谐振固定为 1\n"
                      "  --inflow_stages 1|2   二维非定常入口取步初和步末（默认 2），或只取步初（1）\n"
                      "  --wall_T K            无滑移底壁温度，默认绝热，需 --noslip 1\n"
                      "  --surface_csv 文件 --surface_every N   底壁载荷与导热，按 1 m 展宽统计\n";
@@ -327,6 +328,8 @@ struct SimConfig {
     bool use_lts = false;       // --lts 1 enables per-cell local time step
 #ifdef __CUDACC__
     int inflow_stages = 2;
+    int cfl_every = 10;
+    int cfl_interval() const { return harmonic_motion() ? 1 : cfl_every; }
 #endif
     int max_steps = 0;          // --max_steps N (0 = use t_end; >0 = cap at N steps)
     // ALE Moving Mesh (rigid normal wall/grid motion, matching OpenFOAM stage3 hy2DyMFoam)

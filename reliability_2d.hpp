@@ -120,6 +120,10 @@ inline restart::Layout layout2d(const Options2D& o, int nx, int ny, int fx, int 
 #ifdef __CUDACC__
         if (c.inflow.profile.unsteady() && c.inflow_stages == 2)
             inputs.boundary.name("cuda_2d_rk_inlet");
+        if (!c.harmonic_motion() && c.cfl_interval() != 10) {
+            inputs.model.name("cuda_2d_cfl_interval");
+            inputs.model.fields(c.cfl_interval());
+        }
         if (fx) {
             inputs.model.name("gpu_overset_fill_every_step");
             inputs.model.name("gpu_overset_foreground_cfl");

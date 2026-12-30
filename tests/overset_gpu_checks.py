@@ -59,6 +59,36 @@ def cfl(tmp):
           flush=True)
 
 
+def cadence(tmp):
+    base = (BASE.replace('--dt_max 4e-9 ', '').replace('--max_steps 11', '--max_steps 9')+
+            '--mode neq --turb 2 --diff 1 --noslip 1 --cfl 0.12 --snap 0 ')
+    for value in ('0', '-1', '1.5', '11'):
+        run(tmp, EXE, base+'--dry_run 1 --cfl_every '+value, '--cfl_every')
+    for interval in (1, 3, 4, 10):
+        opt = base+f'--cfl_every {interval} '
+        first = run(tmp, EXE, opt+'--restart_save whole')
+        assert f'cfl_every={interval}' in first
+        assert ('CUDA-Graph' in first) == (interval % 2 == 0)
+        state = (tmp/'whole').read_bytes()
+        run(tmp, EXE, opt+'--nograph 1 --restart_save direct --history_csv steps.csv --history_every 1')
+        assert (tmp/'direct').read_bytes() == state
+        times = [float(row['time_s']) for row in read(tmp/'steps.csv')]
+        assert len(times) == 10
+        steps = [b-a for a, b in zip(times, times[1:])]
+        for k, dt in enumerate(steps):
+            assert math.isclose(dt, steps[k-k%interval], rel_tol=1.e-12)
+        if interval < 9:
+            assert not math.isclose(steps[interval], steps[0], rel_tol=1.e-7)
+        run(tmp, EXE, opt+'--max_steps 5 --restart_save mid')
+        run(tmp, EXE, opt+'--restart_load mid --restart_save tail')
+        assert (tmp/'tail').read_bytes() == state
+        other = 1 if interval != 1 else 2
+        run(tmp, EXE, base+f'--cfl_every {other} --restart_load mid --dry_run 1', 'checkpoint model')
+    moving = run(tmp, EXE, base+'--move_amp 1 --move_freq 500 --cfl_every 4 --max_steps 1')
+    assert 'cfl_every=1' in moving and 'CUDA-Graph' not in moving
+    print(EXE, 'CFL interval, odd/even buffer swaps, graph parity and rerun after partial batches OK', flush=True)
+
+
 def check(tmp, extra):
     base = BASE + extra + ' '
     run(tmp, EXE, base + '--snap 0 --restart_save sparse --history_csv s.csv --history_every 2')
@@ -76,6 +106,7 @@ def check(tmp, extra):
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as directory:
         cfl(Path(directory))
+        cadence(Path(directory))
     for model in ('--mode neq', '--mode eq --turb 2 --diff 1 --noslip 1'):
         with tempfile.TemporaryDirectory() as directory:
             check(Path(directory), model)

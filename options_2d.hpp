@@ -43,6 +43,13 @@ inline Options2D parse_options_2d(int argc, char** argv) {
         if (arg == "--diff" || arg == "--diffusion") cfg.use_diffusion = flag();
         else if (arg == "--le" || arg == "--lewis") cfg.lewis_num = number();
         else if (arg == "--lts") cfg.use_lts = flag();
+#ifdef __CUDACC__
+        else if (arg == "--cfl_every") {
+            cfg.cfl_every = integer();
+            if (cfg.cfl_every < 1 || cfg.cfl_every > 10)
+                throw std::invalid_argument("--cfl_every expects an integer from 1 to 10");
+        }
+#endif
         else if (arg == "--max_steps") cfg.max_steps = integer();
         // 沿 y 方向的网格速度由常量和正弦分量叠加。
         else if (arg == "--move_vy") cfg.move_vy = number();
