@@ -111,6 +111,7 @@ python3 tools/odw_case.py check examples/probe_rates_gpu.json --bin-dir "$bin" \
 | 命令 | 做什么 |
 | --- | --- |
 | `make -j2 BUILD_DIR=build/cuda check-gpu-build` | CUDA 核函数检查、算例预检和零步初场 |
+| `make -j2 BUILD_DIR=build/guards check-guards-gpu` | 用内置氢气机理单独构建零维、二维、三维测试版，检查显存边界、初场一致性和异常退出清理。流场步数为零 |
 | `make BUILD_DIR=build/cuda check-rates-gpu` | 对照 4 个单温和 48 个双温初态的速率与放热率。单温基准用 Cantera，双温修正另用双精度公式。需 Cantera 和 NumPy，不推进时间 |
 | `make BUILD_DIR=build/cuda check-custom-rates-gpu` | 在临时目录编译零维 GPU 测试机理，核对可逆、不可逆、第三体与 Troe 反应。需 Cantera、NumPy 和 PyYAML，不推进时间 |
 | `make -j2 BUILD_DIR=build/cuda check-quick-gpu` | 含上面的构建检查，每次最多 12 步，关闭化学反应，含独立 V-T 弛豫 |
@@ -120,6 +121,21 @@ python3 tools/odw_case.py check examples/probe_rates_gpu.json --bin-dir "$bin" \
 这些检查用于找出代码回归。短步、低分辨率数据不能判定点火、爆轰稳定性、网格收敛性或实际性能。
 
 **旧双温反应算例需重新初始化。** `deff406` 及更早版本的内置机理在温差跨过 1 K 时可能出现速率跳变。修复版会拒绝这些双温反应断点。未装 Cantera 时，`check-gpu-build` 也会核对 3 个反应的双温速率比。详见[模型与检查范围](README_CN.md#双温反应速率与断点兼容性)。
+
+### 排查 CUDA 显存问题
+
+`check-guards-gpu` 在每块被测显存两端各留 256 字节，释放时检查是否被改写。它用 `0x00` 和 `0xff` 分别预填数据区，比较两次的诊断量、采样文件和流场断点。测试还会模拟显存分配、计算图实例化和写文件失败，检查是否遗留显存、流、计算图或可执行图。正式程序不包含这些测试代码。
+
+上面的测试版编译好后，可在项目根目录按需追加检查。
+
+```bash
+# 在五组初场中逐个模拟分配失败，不推进时间
+ODW_BIN_DIR="$PWD/build/guards" python3 tests/guard_gpu_checks.py --all-allocations
+# 每个算例只走一步，另查化学严格模式中止后的清理
+ODW_BIN_DIR="$PWD/build/guards" python3 tests/guard_gpu_checks.py --advance
+```
+
+保护区检测有局限。越界读取、远离边界的写入、写后恢复和线程竞争都可能漏检。需要逐条定位内存访问时，请在支持调试的环境另用 NVIDIA Compute Sanitizer。
 
 ## 4. 需要推进时
 

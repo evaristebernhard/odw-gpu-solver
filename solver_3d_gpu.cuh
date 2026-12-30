@@ -5,6 +5,7 @@
 // 主机按批读取进度，在输出时刻取得最新流场和统计量。
 #pragma once
 #include "cuda_sources.cuh"
+#include "cuda_run_resources.cuh"
 #include "diffusion_fick.cuh"
 #include "cuda_volume.cuh"
 // CUDA implementation included by solver_3d_unstruct.hpp after the shared state helpers.
@@ -490,8 +491,7 @@ struct Runner {
     Progress last{};
     reliability::ChemBudget budget;
     int batch;
-    cudaStream_t stream{};
-    cudaGraphExec_t exec{};
+    odw_cuda::Execution execution;
 
     Runner(Storage& mem, const Options& o, Step& a, Step& b, const Donors3D<4>* to_fg,
            const Donors3D<8>* to_bg, int nfg, int nbg, double time, int step)
@@ -520,7 +520,8 @@ struct Runner {
         auto profile = s.inflow.view();
         if (profile.count) profile.points = a.inlet_table;
         if (mem.plan || s.run.init_only) return;
-        checked(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+        checked(execution.open(cudaStreamNonBlocking));
+        const auto stream = execution.stream();
         auto refresh = [&](bool stage) {
             update_inlets<<<(a.faces.count + 127) / 128, 128, 0, stream>>>(
                 device, stage, profile, base_inflow(s), s.Ly, s.theta_deg);
@@ -529,7 +530,7 @@ struct Runner {
             refresh(false);
             checked(cudaStreamSynchronize(stream));
         }
-        checked(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+        checked(execution.begin(cudaStreamCaptureModeThreadLocal));
         if (a.history.u) remember<<<cells, block, 0, stream>>>(device);
         // 预测和校正都要重新取面状态和通量，步长只在预测阶段确定。
         for (int stage = 0; stage < 2; ++stage) {
@@ -573,20 +574,13 @@ struct Runner {
                 device, to_fg, nfg, to_bg, nbg);
         finish_kernel<<<1, 1, 0, stream>>>(device);
         checked(cudaGetLastError());
-        cudaGraph_t graph;
-        checked(cudaStreamEndCapture(stream, &graph));
-        checked(cudaGraphInstantiate(&exec, graph, 0));
-        checked(cudaGraphDestroy(graph));
+        checked(execution.instantiate());
     }
     Runner(const Runner&) = delete;
     Runner& operator=(const Runner&) = delete;
-    ~Runner() {
-        if (!stream) return;
-        cudaGraphExecDestroy(exec);
-        cudaStreamDestroy(stream);
-    }
     // 按批次回放至指定时刻或步数上限，批内多余的核由 done 标志跳过。
     Progress advance(double stop, int stop_step) {
+        const auto stream = execution.stream();
         Progress p = last;
         p.stop = stop;
         p.stop_step = stop_step;
@@ -595,7 +589,7 @@ struct Runner {
         do {
             int launches = std::min(batch, stop_step - p.steps);
             for (int k = 0; k < launches; ++k)
-                checked(cudaGraphLaunch(exec, stream));
+                checked(execution.launch());
             checked(cudaMemcpyAsync(&p, &device->p, sizeof(p), cudaMemcpyDeviceToHost, stream));
             checked(cudaStreamSynchronize(stream));
         } while (!p.done);

@@ -51,6 +51,7 @@ The default build writes to the source directory. Use a separate `BUILD_DIR` for
 | `make check-tools` | Python unit tests for the case runner, offline reports, build rules and Sod reference |
 | `make check-build` | CPU compilation, C++ unit tests and case preflight without a flow time loop |
 | `make check-gpu-build` | CUDA-only compilation, GPU unit checks, preflight and zero-step previews |
+| `make check-guards-gpu` | Build three separate CUDA test programs. Check allocation boundaries, output consistency and cleanup after allocation, graph and output failures without advancing the flow. See [GPU checks](GPU_QUICKSTART_CN.md#3-按需选择检查范围) |
 | `make check-quick` | CPU setup checks plus inert flow tests of up to 12 steps each |
 | `make check-quick-gpu` | GPU setup plus nonreacting tests of at most 12 steps each, including V-T relaxation |
 | `make check-rates-gpu` | Check 4 EQ and 48 NEQ states, including reaction heat release. Requires Cantera and NumPy |

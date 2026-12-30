@@ -221,7 +221,7 @@ struct Storage {
         if (plan) return nullptr;
 #ifdef __CUDACC__
         checked(cudaMalloc(&p, n * sizeof(T)));
-        arrays.emplace_back(p, [](void* x) { cudaFree(x); });
+        arrays.push_back(std::shared_ptr<void>(p, [](void* x) { cudaFree(x); }));
         if (src)
             checked(cudaMemcpy(p, src, n * sizeof(T), cudaMemcpyHostToDevice));
 #else

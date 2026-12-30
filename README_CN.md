@@ -31,6 +31,7 @@
 | `make check-tools` | 算例工具、离线报告、编译规则和 Sod 参考解的 Python 单元测试 |
 | `make check-build` | 编译 CPU 程序、检查 C++ 核心函数、预检算例，不进入流场时间循环 |
 | `make check-gpu-build` | 只构建 CUDA 程序，运行 GPU 单元检查、预检和零步初场 |
+| `make check-guards-gpu` | 单独构建三个 CUDA 测试程序，核对显存保护区和初场输出，检查分配、计算图和写文件失败时的资源释放。[用法与局限](GPU_QUICKSTART_CN.md#3-按需选择检查范围) |
 | `make check-quick` | CPU 编译和预检，加上每次最多 12 步、关闭反应的短回归 |
 | `make check-quick-gpu` | GPU 预检，加上每次最多 12 步的无反应短回归，含 V-T 弛豫 |
 | `make check-rates-gpu` | 用 Cantera 和 NumPy 静态核对 4 个单温和 48 个双温状态的正逆速率、净生成率及放热率 |

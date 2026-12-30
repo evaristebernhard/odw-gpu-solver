@@ -19,7 +19,8 @@ B := $(if $(filter . ./,$(BUILD_DIR)),,$(patsubst %/,%,$(BUILD_DIR))/)
 export ODW_BIN_DIR := $(abspath $(BUILD_DIR))
 
 FLOW := odw2d_cpu odw2d_gpu odw3d_cpu odw3d_gpu
-PROGRAMS := $(FLOW) odw0d_gpu odw0d_cpu odw_inspect odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks cuda_worklist
+GUARD_PROGRAMS := guard0d_gpu guard2d_gpu guard3d_gpu
+PROGRAMS := $(FLOW) odw0d_gpu odw0d_cpu odw_inspect odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks cuda_worklist $(GUARD_PROGRAMS)
 .PHONY: all cpu gpu clean mech FORCE
 all: $(FLOW)
 cpu: odw2d_cpu
@@ -72,6 +73,7 @@ $(B)odw_inspect: tools/odw_inspect.cpp checkpoint_format.hpp $(B).odw-cxx
 	$(CXX) $(CXXFLAGS) $< -o "$@"
 
 $(B)odw0d_gpu $(B)odw2d_gpu $(B)odw3d_gpu: cuda_rates.cuh cuda_device.cuh cuda_chem_control.cuh cuda_chem_preview.cuh
+$(B)odw2d_gpu $(B)odw3d_gpu: cuda_run_resources.cuh
 
 $(B)odw0d_gpu: main_0d_gpu.cu reactor_gpu_options.hpp export_h2.hpp $(COMMON) $(B).odw-nvcc
 	$(NVCC) $(MECH_FLAGS) $(NVCCFLAGS) $< -o "$@"
@@ -95,6 +97,14 @@ $(B)eq_checks_gpu: tests/eq_checks.cu $(COMMON) flux_hllc_fast.cuh diffusion_fic
 $(B)cuda_worklist: tests/cuda_worklist.cu $(COMMON) cuda_sources.cuh $(B).odw-nvcc
 	$(NVCC) $(NVCCFLAGS) $< -o "$@"
 
+# Optional test-only builds. Keep the release binaries and compiler flags untouched.
+$(addprefix $(B),$(GUARD_PROGRAMS)): $(B)guard%d_gpu: tests/cuda_guards.cu $(wildcard *.cu *.cuh *.hpp) $(B).odw-nvcc
+	$(NVCC) $(NVCCFLAGS) $(if $(filter 3,$*),$(ODW3D_GPU_FLAGS)) -DODW_GUARD_DIM=$* $< -o "$@"
+
+.PHONY: check-guards-gpu
+check-guards-gpu: $(GUARD_PROGRAMS)
+	$(PYTHON) tests/guard_gpu_checks.py
+
 $(B)fick_checks: tests/fick_checks.cpp $(ODW2D_HEADERS) $(B).odw-cxx
 	$(CXX) $(CXXFLAGS) -Wno-unknown-pragmas -UNDEBUG $< -o "$@"
 
@@ -107,7 +117,7 @@ clean:
 # These tests assume the built-in H2 mechanism. The mechanism generator has
 # separate tests that build custom targets in temporary directories.
 ifneq ($(strip $(MECH)),)
-ifneq ($(filter check check-gpu check-quick check-quick-gpu check-build check-gpu-build check-sources-gpu check-rates-gpu check-custom-rates-gpu check-reference odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks cuda_worklist,$(MAKECMDGOALS)),)
+ifneq ($(filter check check-gpu check-quick check-quick-gpu check-build check-gpu-build check-sources-gpu check-rates-gpu check-custom-rates-gpu check-reference check-guards-gpu $(GUARD_PROGRAMS) odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks cuda_worklist,$(MAKECMDGOALS)),)
 $(error Unset MECH for the built-in H2 checks)
 endif
 endif

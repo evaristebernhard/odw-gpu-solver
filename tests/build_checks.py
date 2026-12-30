@@ -44,7 +44,7 @@ class IsolatedBuild(unittest.TestCase):
 
     def test_check_scopes(self):
         (self.dir / 'tests').mkdir()
-        for name in ('odw3d_checks.cpp', 'eq_checks.cu', 'fick_checks.cpp', 'cuda_worklist.cu'):
+        for name in ('odw3d_checks.cpp', 'eq_checks.cu', 'fick_checks.cpp', 'cuda_worklist.cu', 'cuda_guards.cu'):
             (self.dir / 'tests' / name).touch()
         (self.dir / 'tools/odw_inspect.cpp').touch()
         for goal in ([], ['gpu']):
@@ -52,7 +52,16 @@ class IsolatedBuild(unittest.TestCase):
             self.assertIn('main_0d_gpu.cu', build)
             self.assertIn('main_gpu_v4.cu', build)
             self.assertIn('main_3d_unstruct_gpu.cu', build)
+            self.assertNotIn('cuda_guards', build)
             self.assertNotIn('_cpu', build)
+        guards = self.make('-n', 'BUILD_DIR=build/guards', 'check-guards-gpu')
+        for dim in (0, 2, 3):
+            self.assertIn(f'-DODW_GUARD_DIM={dim}', guards)
+            self.assertIn(f'build/guards/guard{dim}d_gpu', guards)
+        self.assertIn('tests/guard_gpu_checks.py', guards)
+        self.assertNotIn('--advance', guards)
+        self.assertNotIn('_cpu', guards)
+        self.make('-n', 'MECH=demo.cuh', 'check-guards-gpu', success=False)
         sources = self.make('-n', 'check-sources-gpu')
         self.assertIn('tests/source_gpu_checks.py', sources)
         self.assertIn('tests/chem_budget_gpu_checks.py --advance', sources)

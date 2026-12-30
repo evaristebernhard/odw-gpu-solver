@@ -5,6 +5,7 @@
 // 设备端累计时间，主机按批次读取统计量、探针和可视化快照。
 #include "chem_step_v4.cuh"
 #include "cuda_sources.cuh"
+#include "cuda_run_resources.cuh"
 #include "cuda_chem_preview.cuh"
 #include "flux_hllc_fast.cuh"
 #include "diffusion_fick.cuh"
@@ -732,17 +733,17 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (use_curv) curv_dev.upload(curv_host);
+    odw_cuda::DeviceArrays buffers;
     fick::Metric* diffusion = nullptr;
     if (diffusion_bytes) {
-        CK(cudaMalloc(&diffusion, diffusion_bytes));
+        diffusion = buffers.allocate<fick::Metric>(host_diffusion.size());
         CK(cudaMemcpy(diffusion, host_diffusion.data(), diffusion_bytes, cudaMemcpyHostToDevice));
         std::vector<fick::Metric>().swap(host_diffusion);
     }
-    double* history = nullptr;
-    if (history_bytes) CK(cudaMalloc(&history, history_bytes));
-    Failure2D *failure, status{0, -1, 0, 0};
+    double* history = history_bytes ? buffers.allocate<double>(cp.layout.count()) : nullptr;
+    auto* failure = buffers.allocate<Failure2D>(1);
+    Failure2D status{0, -1, 0, 0};
     status.budget = cfg.run.chem_budget;
-    CK(cudaMalloc(&failure, sizeof(status)));
     CK(cudaMemcpyToSymbol(d_mp,      &mp,      sizeof(MechParams)));
     CK(cudaMemcpyToSymbol(d_vt_meta, &vt.meta, sizeof(WuVtTableMeta)));
     CK(cudaMemcpyToSymbol(d_U_in,    U_in,     NVAR * sizeof(double)));
@@ -752,53 +753,47 @@ int main(int argc, char** argv) try {
     // 仅自定义来流分配逐面状态，CSV 数据另拷到显存。
     if (profile.active()) {
         auto y = inlet_face_y(nx, ny, cfg.dx, curv_host);
-        CK(cudaMalloc(&d_face_y, y.size() * sizeof(double)));
+        d_face_y = buffers.allocate<double>(y.size());
         CK(cudaMemcpy(d_face_y, y.data(), y.size() * sizeof(double), cudaMemcpyHostToDevice));
-        CK(cudaMalloc(&d_faces, y.size() * NVAR * sizeof(double)));
+        d_faces = buffers.allocate<double>(y.size() * NVAR);
         if (profile.count) {
             auto bytes = profile.count * sizeof(InflowPoint);
-            CK(cudaMalloc(&d_csv, bytes));
+            d_csv = buffers.allocate<InflowPoint>(profile.count);
             CK(cudaMemcpy(d_csv, profile.points, bytes, cudaMemcpyHostToDevice));
             profile.points = d_csv;
         }
     }
-    MechParams* d_mp_dev = nullptr;
-    double* d_U_in_dev = nullptr;
-    CK(cudaMalloc(&d_mp_dev, sizeof(MechParams)));
-    CK(cudaMalloc(&d_U_in_dev, NVAR * sizeof(double)));
+    auto* d_mp_dev = buffers.allocate<MechParams>(1);
+    auto* d_U_in_dev = buffers.allocate<double>(NVAR);
     CK(cudaMemcpy(d_mp_dev, &mp, sizeof(MechParams), cudaMemcpyHostToDevice));
     CK(cudaMemcpy(d_U_in_dev, U_in, NVAR * sizeof(double), cudaMemcpyHostToDevice));
 
-    double *d_U = nullptr, *d_U1 = nullptr, *d_Tv = nullptr, *d_pmax = nullptr, *d_vt_table = nullptr;
-    double *d_stiff_trem = nullptr, *d_dt = nullptr, *d_dt_fg = nullptr, *d_dt_cell = nullptr;
-    double *d_time = nullptr, *d_probe = nullptr;
+    auto* d_U = buffers.allocate<double>(n * NVAR);
+    auto* d_U1 = buffers.allocate<double>(n * NVAR);
+    auto* d_Tv = buffers.allocate<double>(n);
+    auto* d_pmax = buffers.allocate<double>(n);
+    double* d_vt_table = cfg.chem ? buffers.allocate<double>(vt.table.size()) : nullptr;
+    double* d_stiff_trem = nullptr;
     int    *d_active_idx = nullptr, *d_active_cnt = nullptr, *d_stiff_idx = nullptr, *d_stiff_cnt = nullptr;
-    CK(cudaMalloc(&d_U,          n * NVAR * sizeof(double)));
-    CK(cudaMalloc(&d_U1,         n * NVAR * sizeof(double)));
-    CK(cudaMalloc(&d_Tv,         n * sizeof(double)));
-    CK(cudaMalloc(&d_pmax,       n * sizeof(double)));
-    if (cfg.chem) CK(cudaMalloc(&d_vt_table, vt.bytes()));
     if (cfg.reactions()) {
         if (compact_cuda_sources(cfg.is_neq, nf != 0))
-            CK(cudaMalloc(&d_active_idx, n * sizeof(int)));
-        CK(cudaMalloc(&d_active_cnt, sizeof(int)));
-        CK(cudaMalloc(&d_stiff_idx,  n * sizeof(int)));
-        CK(cudaMalloc(&d_stiff_trem, n * sizeof(double)));
-        CK(cudaMalloc(&d_stiff_cnt,  sizeof(int)));
+            d_active_idx = buffers.allocate<int>(n);
+        d_active_cnt = buffers.allocate<int>(1);
+        d_stiff_idx = buffers.allocate<int>(n);
+        d_stiff_trem = buffers.allocate<double>(n);
+        d_stiff_cnt = buffers.allocate<int>(1);
     }
-    CK(cudaMalloc(&d_dt,         sizeof(double)));
-    CK(cudaMalloc(&d_dt_fg,      sizeof(double)));
-    CK(cudaMalloc(&d_dt_cell,    n * sizeof(double)));
-    CK(cudaMalloc(&d_time,       sizeof(double)));
-    CK(cudaMalloc(&d_probe,      2 * output::probe_width * sizeof(double)));
+    auto* d_dt = buffers.allocate<double>(1);
+    auto* d_dt_fg = buffers.allocate<double>(1);
+    auto* d_dt_cell = buffers.allocate<double>(n);
+    auto* d_time = buffers.allocate<double>(1);
+    auto* d_probe = buffers.allocate<double>(2 * output::probe_width);
     if (cfg.chem) CK(cudaMemcpy(d_vt_table, vt.table.data(), vt.bytes(), cudaMemcpyHostToDevice));
 
     int cfl_blocks = static_cast<int>((n + 255) / 256);
     const int stats_blocks = std::min(cfl_blocks, 1024);
-    double *d_bdt = nullptr;
-    double2 *d_extrema = nullptr;
-    CK(cudaMalloc(&d_bdt, cfl_blocks * sizeof(double)));
-    CK(cudaMalloc(&d_extrema, stats_blocks * sizeof(double2)));
+    auto* d_bdt = buffers.allocate<double>(cfl_blocks);
+    auto* d_extrema = buffers.allocate<double2>(stats_blocks);
 
     // Optional 2-equation kOmegaSST device state (--turb 2)
     SSTDevice sst;
@@ -835,19 +830,20 @@ int main(int argc, char** argv) try {
             fg_sst.allocate(ov.fg_nx, ov.fg_ny, ov.fg_dx, wall.data());
         }
         if (pcfg.enabled) {
-            CK(cudaMalloc(&d_fg_taum, ov.fg_size() * sizeof(float)));
+            d_fg_taum = buffers.allocate<float>(ov.fg_size());
             CK(cudaMemset(d_fg_taum, 0, ov.fg_size() * sizeof(float)));
         }
         ov_substeps = std::max(1, static_cast<int>(std::ceil(cfg.dx / ov.fg_dx)));
         if (cfg.reactions()) {
-            CK(cudaMalloc(&d_fg_act_idx,    ov.fg_size() * sizeof(int)));
-            CK(cudaMalloc(&d_fg_stiff_idx,  ov.fg_size() * sizeof(int)));
-            CK(cudaMalloc(&d_fg_stiff_trem, ov.fg_size() * sizeof(double)));
+            d_fg_act_idx = buffers.allocate<int>(ov.fg_size());
+            d_fg_stiff_idx = buffers.allocate<int>(ov.fg_size());
+            d_fg_stiff_trem = buffers.allocate<double>(ov.fg_size());
         }
     }
 
-    cudaStream_t stream = nullptr;
-    CK(cudaStreamCreate(&stream));
+    odw_cuda::Execution execution;
+    CK(execution.open(cudaStreamDefault));
+    const auto stream = execution.stream();
 
     const TransportFrame fg_frame{ov.d_fg_iblank, float(ov.cos_a), float(ov.sin_a), float(ov.y0)};
     init_field_kernel<<<cfl_blocks, 256, 0, stream>>>(n, cfg.initial_tv(), cfg.p1, d_U, d_Tv, d_pmax, d_time);
@@ -959,7 +955,7 @@ int main(int argc, char** argv) try {
         reliability::volume_cuda::inspect(state, n, totals, step, h_time, "invalid volume state").print(label);
     };
     if (cfg.run.conservation) {
-        CK(cudaMalloc(&totals, reliability::volume_cuda::blocks(n)*sizeof(*totals)));
+        totals = buffers.allocate<reliability::volume_cuda::Record>(reliability::volume_cuda::blocks(n));
         conservation("initial");
     }
     reliability::RunControl control(cfg.run, cfg.t_end, cfg.max_steps, step, h_time);
@@ -990,7 +986,7 @@ int main(int argc, char** argv) try {
                          : "";
     float* d_taum = nullptr;
     if (pcfg.enabled && turb_mode >= 1) {
-        CK(cudaMalloc(&d_taum, n * sizeof(float)));
+        d_taum = buffers.allocate<float>(n);
         CK(cudaMemset(d_taum, 0, n * sizeof(float)));
     }
     double vram_mb = perf.bytes / 1048576.;
@@ -1208,16 +1204,13 @@ int main(int argc, char** argv) try {
 
     // 捕获偶数步，使流场和湍流数组交换后回到原来的指针顺序。
     // Capture a 10-step CUDA Graph (even step count guarantees ping-pong pointers return to original!)
-    cudaGraph_t step10_graph = nullptr;
-    cudaGraphExec_t step10_exec = nullptr;
     if (use_graph) {
         double wy_const = moving ? cfg.move_vy : 0.0;
-        CK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
+        CK(execution.begin(cudaStreamCaptureModeGlobal));
         for (int s10 = 0; s10 < 10; ++s10) {
             enqueue_one_step(static_cast<float>(wy_const));
         }
-        CK(cudaStreamEndCapture(stream, &step10_graph));
-        CK(cudaGraphInstantiate(&step10_exec, step10_graph, nullptr, nullptr, 0));
+        CK(execution.instantiate());
     }
 
     double next_snap =
@@ -1312,7 +1305,7 @@ int main(int argc, char** argv) try {
             ++batch;
         }
         if (use_graph && batch == 10 && cfg.run.next_event(step) >= step + batch)
-            CK(cudaGraphLaunch(step10_exec, stream));
+            CK(execution.launch());
         else {
             // Keep the ten-step CFL cadence and pointer parity. Only batches with
             // an interior event need individual launches and a partial readback.
@@ -1381,37 +1374,11 @@ int main(int argc, char** argv) try {
 
     sample(step, h_time, y_wall);
     const double seconds = std::chrono::duration<double>(reliability::Clock::now() - wall0).count();
-    if (totals) {
-        conservation("final");
-        CK(cudaFree(totals));
-    }
-    if (history) {
-        checkpoint(step, h_time, y_wall);
-        cudaFree(history);
-    }
+    if (totals) conservation("final");
+    if (history) checkpoint(step, h_time, y_wall);
     perf.chemistry = {status.budget, status.counts, cfg.reactions() && NR > 0};
     perf.write(cfg.run.perf, step - first, h_time, seconds, double(step - first) * (n + nf * ov_substeps),
                control, step);
-    cudaFree(failure);
-    if (step10_exec) cudaGraphExecDestroy(step10_exec);
-    if (step10_graph) cudaGraphDestroy(step10_graph);
-    cudaStreamDestroy(stream);
-    if (diffusion) cudaFree(diffusion);
-    curv_dev.free_dev();
-    sst.free_dev();
-    if (cfg.use_overset) {
-        cudaFree(d_fg_taum);
-        cudaFree(d_fg_act_idx); cudaFree(d_fg_stiff_idx); cudaFree(d_fg_stiff_trem);
-    }
-    cudaFree(d_csv);
-    cudaFree(d_face_y);
-    cudaFree(d_faces);
-    cudaFree(d_mp_dev); cudaFree(d_U_in_dev);
-    if (d_taum) cudaFree(d_taum);
-    cudaFree(d_U); cudaFree(d_U1); cudaFree(d_Tv); cudaFree(d_pmax); cudaFree(d_vt_table);
-    cudaFree(d_active_idx); cudaFree(d_active_cnt); cudaFree(d_stiff_idx); cudaFree(d_stiff_trem); cudaFree(d_stiff_cnt);
-    cudaFree(d_dt); cudaFree(d_dt_fg); cudaFree(d_dt_cell); cudaFree(d_time); cudaFree(d_probe);
-    cudaFree(d_bdt); cudaFree(d_extrema);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "GPU solver error: " << e.what() << '\n';
