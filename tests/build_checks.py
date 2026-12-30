@@ -1,0 +1,87 @@
+"""Exercise the Makefile in a throwaway tree, without a compiler or GPU."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class IsolatedBuild(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+        shutil.copyfile(ROOT / 'Makefile', self.dir / 'Makefile')
+        for suffix in ('*.cpp', '*.cu', '*.hpp', '*.cuh'):
+            for file in ROOT.glob(suffix):
+                if not file.name.startswith('.'):
+                    (self.dir / file.name).touch()
+        (self.dir / 'mock.py').write_text(
+            'import pathlib, sys\n'
+            'args = sys.argv[1:]\n'
+            'out = pathlib.Path(args[args.index("-o")+1])\n'
+            'with out.open("a") as f: print(*args, file=f)\n')
+        (self.dir / 'demo.cuh').touch()
+        (self.dir / 'air.yaml').touch()
+        (self.dir / 'tools').mkdir()
+        shutil.copyfile(self.dir / 'mock.py', self.dir / 'tools/mech_gen.py')
+
+    def make(self, *args, success=True):
+        env = dict(os.environ)
+        for var in ('MAKEFLAGS', 'MFLAGS', 'MAKELEVEL', 'MAKEOVERRIDES', 'MECH', 'MECH_ARGS',
+                    'BUILD_DIR', 'CXXFLAGS', 'NVCCFLAGS', 'CUDA_ARCH', 'ODW3D_GPU_FLAGS'):
+            env.pop(var, None)
+        compiler = f'{sys.executable} mock.py'
+        proc = subprocess.run(['make', '-j2', f'PYTHON={sys.executable}', f'CXX={compiler}',
+                               f'NVCC={compiler}', *args], cwd=self.dir, env=env,
+                              text=True, capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode == 0, success, proc.stdout + proc.stderr)
+
+    def test_directories(self):
+        self.make('all', 'odw0d_cpu')
+        built_in = self.dir / 'odw2d_cpu'
+        original = built_in.read_text()
+        self.assertIn('main_cpu_v4.cpp', original)
+        self.assertNotIn('ODW_MECH_HEADER', original)
+        variant = self.dir / 'build/air'
+        self.make('all', 'odw0d_cpu', 'BUILD_DIR=build/air/', 'MECH=air.yaml')
+        for name in ('odw0d_cpu', 'odw2d_gpu', 'odw2d_cpu', 'odw3d_gpu', 'odw3d_cpu'):
+            self.assertIn('ODW_MECH_HEADER="build/air/.odw-generated.cuh"', (variant / name).read_text())
+        self.assertIn('air.yaml', (variant / '.odw-generated.cuh').read_text())
+        self.assertFalse((self.dir / '.odw-generated.cuh').exists())
+        (variant / 'results.csv').touch()
+        self.make('clean', 'BUILD_DIR=build/air')
+        self.assertEqual([p.name for p in variant.iterdir()], ['results.csv'])
+        self.assertEqual(built_in.read_text(), original)
+        self.make('BUILD_DIR=', 'clean', success=False)
+        self.make('check-build', 'MECH=air.yaml', success=False)
+
+    def test_settings(self):
+        args = ['cpu', 'gpu', 'BUILD_DIR=tmp']
+        cpu, gpu = [self.dir / 'tmp' / name for name in ('odw2d_cpu', 'odw2d_gpu')]
+        self.make(*args)
+        self.make(*args)
+        self.assertEqual([len(p.read_text().splitlines()) for p in (cpu, gpu)], [1, 1])
+        args.append('CUDA_ARCH=-arch=sm_89')
+        self.make(*args)
+        self.assertEqual([len(p.read_text().splitlines()) for p in (cpu, gpu)], [1, 2])
+        self.assertIn('-arch=sm_89', gpu.read_text())
+        args.append('CXXFLAGS=-O0')
+        self.make(*args)
+        self.assertEqual([len(p.read_text().splitlines()) for p in (cpu, gpu)], [2, 2])
+        self.assertIn('-O0', cpu.read_text())
+        self.make(*args, 'MECH=demo.cuh')
+        self.make(*args)
+        for p in (cpu, gpu):
+            lines = p.read_text().splitlines()
+            self.assertEqual(len(lines), 4)
+            self.assertIn('ODW_MECH_HEADER="demo.cuh"', lines[2])
+            self.assertNotIn('ODW_MECH_HEADER', lines[3])
+
+
+if __name__ == '__main__':
+    unittest.main()

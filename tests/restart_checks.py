@@ -7,11 +7,12 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+BIN_DIR = Path(os.environ.get('ODW_BIN_DIR', ROOT)).resolve()
 BACKGROUNDS = {2: '--dx 1e-4', 3: '--nx 10 --ny 5 --nz 2'}
 
 
 def run(tmp, exe, args, error=None):
-    cmd = [ROOT / exe, *args.split()]
+    cmd = [BIN_DIR / exe, *args.split()]
     p = subprocess.run(cmd, cwd=tmp, env=dict(os.environ, OMP_NUM_THREADS='2'),
                        text=True, capture_output=True, timeout=90)
     if error:

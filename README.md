@@ -39,9 +39,11 @@ make odw2d_cpu odw3d_cpu
 
 All four executables support `--help` / `-h`.
 
+The default build writes to the source directory. Use a separate `BUILD_DIR` for each mechanism or compiler configuration. For example, `make -j2 BUILD_DIR=build/h2 check-build` puts the CPU programs and unit tests in `build/h2/`. Pass `--bin-dir build/h2` to `tools/odw_case.py` for those binaries. `make BUILD_DIR=build/h2 clean` removes the selected products and generated headers. Use paths without spaces and keep one build configuration per directory during concurrent builds.
+
 | Target | Scope with the built-in H₂ mechanism |
 | --- | --- |
-| `make check-tools` | Python unit tests with mocked solver processes |
+| `make check-tools` | Python unit tests for the case runner and build rules |
 | `make check-build` | CPU compilation, C++ unit tests and case preflight without a flow time loop |
 | `make check-gpu-build` | Also build and preflight CUDA executables on a machine with a GPU |
 | `make check` | Also run small CPU reactor, restart and history tests |

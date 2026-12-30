@@ -7,6 +7,7 @@ not Cantera's NASA7 heat capacities. This isolates the source term integrator.
 import argparse
 import csv
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -18,7 +19,7 @@ from scipy.integrate import solve_ivp
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-REACTOR = ROOT / 'odw0d_cpu'
+REACTOR = Path(os.environ.get('ODW_BIN_DIR', ROOT)).resolve() / 'odw0d_cpu'
 RISE = 400.
 
 

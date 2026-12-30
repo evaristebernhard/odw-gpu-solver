@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from restart_checks import BACKGROUNDS, ROOT, run
+from restart_checks import BACKGROUNDS, BIN_DIR, ROOT, run
 
 
 def read_fields(path, dim, zone=0):
@@ -151,7 +151,7 @@ def check_meshes(tmp, exe, dim):
 def case_runner(tmp, backend):
     target = tmp / 'result'
     cmd = [sys.executable, ROOT / 'tools/odw_case.py', 'init', ROOT / 'examples/initial_regions.json',
-           '--backend', backend, '--out-dir', target]
+           '--backend', backend, '--bin-dir', BIN_DIR, '--out-dir', target]
     p = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, timeout=90)
     assert not p.returncode, p
     job, = json.loads((target / 'manifest.json').read_text())['jobs']

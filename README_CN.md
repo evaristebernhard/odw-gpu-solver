@@ -22,9 +22,11 @@ done
 
 ## 编译和分级检查
 
+默认在源码目录生成可执行文件。可以给不同机理或编译参数指定独立目录。例如，`make -j2 BUILD_DIR=build/h2 check-build` 会把 CPU 程序和单元测试放在 `build/h2/`，使用算例工具时传入 `--bin-dir build/h2`。运行 `make BUILD_DIR=build/h2 clean` 只清理该目录的程序和生成文件。目录名中不要带空格，并发编译时请为每套配置使用不同目录。
+
 | 命令 | 内置氢气机理的检查范围 |
 | --- | --- |
-| `make check-tools` | Python 工具单元测试，使用模拟求解器 |
+| `make check-tools` | 算例工具和编译规则的 Python 单元测试 |
 | `make check-build` | 编译 CPU 程序、检查 C++ 核心函数、预检算例，不进入流场时间循环 |
 | `make check-gpu-build` | 在有显卡的机器上追加 CUDA 编译和预检 |
 | `make check` | 追加小规模 CPU 反应器、续算和历史记录测试 |

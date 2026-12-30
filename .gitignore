@@ -8,6 +8,9 @@ odw3d_checks
 *.o
 *.out
 .odw-mech
+.odw-cxx
+.odw-nvcc
+/build/
 .odw-generated.cuh
 *.odwrst
 
