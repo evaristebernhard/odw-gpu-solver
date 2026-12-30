@@ -53,6 +53,16 @@ tbody tr:hover{background:#f4f9fb}td button{border:0;padding:4px 7px;min-height:
 .breakdown .controls{gap:9px}.breakdown .controls select{max-width:min(65vw,260px)}
 .breakdown .bars{margin-bottom:13px}.breakdown .hint{margin-top:6px}
 .breakdown .bar-row{grid-template-columns:58px 1fr 118px}
+.pairs{margin:18px 0;padding:16px;border:1px solid var(--line);border-radius:10px;background:#f8fbfc}
+.pairs .controls{gap:8px}.pairs .controls select{max-width:min(65vw,260px)}
+.pairrow{display:grid;grid-template-columns:52px repeat(3,minmax(0,1fr));gap:7px 12px;align-items:center;padding:11px 0;border-top:1px solid var(--line);font:14px var(--mono);text-align:right}
+.pairrow:first-child{border:0;font:600 13px system-ui}.pairrow>*{min-width:0;overflow-wrap:anywhere}
+.pairrow>:first-child{text-align:left}.pairrow>:nth-child(2){color:#006e65}.pairrow>:nth-child(3){color:#714cb0}
+.splitbar{grid-column:2/-1;height:7px;position:relative;background:#8263be;border-radius:4px;overflow:hidden}
+.splitbar div{height:100%;background:#00887e}.splitbar:after{content:"";position:absolute;inset:0 auto 0 50%;width:1px;background:white}
+.pairs .hint{margin:7px 0}.pairs .muted{margin:6px 0 0}
+@media(max-width:600px){.pairs{padding:10px}.pairrow{grid-template-columns:36px repeat(3,minmax(0,1fr));font-size:12px;gap:6px 4px}.pairrow:first-child{font-size:12px}}
+@media(max-width:380px){.pairs{padding:8px}.pairrow{grid-template-columns:25px repeat(3,minmax(0,1fr));font-size:11px;gap:6px 2px;letter-spacing:-.2px}}
 .bar-row{display:grid;grid-template-columns:minmax(85px,17%) 1fr minmax(95px,17%);gap:12px;align-items:center;font:14px var(--mono)}
 .track{position:relative;background:#eef3f5;height:20px;border-radius:3px}.bar{position:absolute;height:100%;border-radius:3px}.baseline{position:absolute;top:-3px;bottom:-3px;width:1px;background:#7a93a8}
 .bar-row>span:last-child{text-align:right}.bar-row>span{overflow-wrap:anywhere}
@@ -461,6 +471,64 @@ function heatBreakdown(ui,data,reactor){
   });
   draw();
 }
+function ratePairs(ui,groups,reactor){
+  const rows=g=>Object.keys(g.values).flatMap(k=>{
+    const m=/^rop_fwd_(\d+)_kmol_m3_s$/.exec(k);
+    if(!m)return [];
+    const id=m[1],f=last(g,k),r=last(g,'rop_rev_'+id+'_kmol_m3_s'),net=last(g,'rop_'+id+'_kmol_m3_s');
+    return f>=0&&r>=0&&Number.isFinite(net)?[{id,f,r,net}]:[];
+  });
+  const choices=groups.filter(g=>Object.keys(g.values).some(k=>/^rop_fwd_\d+_kmol_m3_s$/.test(k)));
+  if(!choices.length)return;
+  const panel=el('section','pairs'),tools=el('div','tools'),controls=el('div','controls'),body=el('div');
+  panel.id='rate-pairs';body.setAttribute('aria-live','polite');
+  tools.append(el('strong','',t('末次采样 · 反应进度速率','Last sample · Progress rates')),controls);
+  panel.append(tools,body);
+  let selected=Math.max(0,choices.findIndex(g=>g.name===state.pairGroup)),all=false;
+  function draw(){
+    const g=choices[selected],list=rows(g).sort((a,b)=>(b.f+b.r)-(a.f+a.r));
+    body.replaceChildren(el('p','muted',fmt(g.t*1e6)+' μs · kmol/(m³·s)'));
+    if(!list.length||!list.some(d=>d.f+d.r>0)){
+      body.append(el('p','hint',list.length?t('该样本正逆速率均为零。','Both directions are zero for this sample.'):
+        t('缺少成对的速率数据。','No complete rate pairs available.')));
+      return;
+    }
+    const head=el('div','pairrow');
+    for(const label of [t('反应','ID'),t('正向','Forward'),t('逆向','Reverse'),t('净速率','Net')])head.append(el('span','',label));
+    body.append(head);
+    const active=list.filter(d=>d.f+d.r>0);
+    for(const d of all?list:active.slice(0,5)){
+      const line=el('div','pairrow'),sum=d.f+d.r;
+      line.append(el('strong','','R'+d.id));
+      for(const v of [d.f,d.r,d.net]){
+        const label=fmt(v,5),cell=el('span','',label.length>10?v.toExponential(4):label);
+        cell.title=String(v);line.append(cell);
+      }
+      if(sum>0){
+        const track=el('div','splitbar'),fill=el('div');
+        fill.style.width=(100*d.f/sum)+'%';track.append(fill);track.setAttribute('aria-hidden','true');line.append(track);
+      }
+      body.append(line);
+    }
+    body.append(el('p','hint',t('按正逆速率之和排序。每行色条表示该反应中正向（绿）和逆向（紫）的占比，白线为 50%。净速率取自求解器。',
+      'Sorted by total activity. Bars show the forward (green) and reverse (purple) shares within each reaction. The white mark is 50%. Net rates come from the solver.')));
+    if(list.length>Math.min(5,active.length)){
+      const fewer=active.length>5?t('只看前 5 项','Show top 5'):t('只看非零反应','Hide inactive reactions');
+      body.append(button(all?fewer:t('显示全部反应','Show all reactions'),()=>{all=!all;draw()}));
+    }
+  }
+  dropdown(controls,reactor?t('反应器','Reactor'):t('测点','Point'),choices.map((g,i)=>[i,g.name]),selected,v=>{
+    selected=Number(v);state.pairGroup=choices[selected].name;draw();
+  });
+  const toggle=button(t('正逆速率','Rate pairs'),()=>{
+    state.pairsOpen=!state.pairsOpen;update();
+  });
+  function update(){
+    panel.hidden=!state.pairsOpen;toggle.classList.toggle('active',!panel.hidden);
+    toggle.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden)draw();
+  }
+  toggle.setAttribute('aria-controls',panel.id);ui.controls.append(toggle);ui.view.append(panel);update();
+}
 function signalView(ui){
   const groups=job()[state.tab],domain=state.tab==='history';
   const keys=[...new Set(groups.flatMap(g=>Object.keys(g.values)))];
@@ -469,6 +537,7 @@ function signalView(ui){
   const metric=metricSelect(ui,keys,({history:'T_max_K',surfaces:heated?'wall_heat_W':'mdot_kg_s',points:'T_K',reactors:'T_K'})[state.tab]);
   const wall=heated&&metric.startsWith('wall_');
   const kinetic=reactor||state.tab==='points';
+  if(kinetic)ratePairs(ui,groups,reactor);
   const heat=kinetic&&/^heat_release_(?:\d+_)?W_m3$/.test(metric);
   if(kinetic&&metric!=='heat_release_W_m3'&&keys.includes('heat_release_W_m3'))
     ui.controls.append(button(t('查看放热率','Heat release'),()=>{
@@ -519,8 +588,8 @@ function signalView(ui){
     'delta_T_K is measured from initial T. ignition_s marks the interpolated first temperature-rise crossing. V-T exchange also affects this indicator.')));
   const rateMetric=/^(omega_|rop_)/.test(metric);
   if((reactor||state.tab==='points')&&rateMetric)ui.view.append(el('p','hint',t(
-    '瞬时净速率单位为 kmol/(m³·s)。omega 表示组分生成率，负值表示该组分被消耗。rop 按机理中从 1 开始的反应序号排列，正值表示正向反应占优。',
-    'Instantaneous net rates in kmol/(m³·s). Negative omega means net consumption. Reaction progress (rop) uses one-based mechanism order. Positive values indicate net forward reaction.')));
+    '瞬时速率单位为 kmol/(m³·s)。omega 为负表示组分净消耗。rop 按反应编号从 1 开始，净值为正表示正向占优。fwd 和 rev 分别表示正向和逆向速率。',
+    'Instantaneous rates in kmol/(m³·s). Negative omega means net consumption. Positive net progress (rop) means forward reaction dominates. IDs start at 1. The fwd and rev fields give each direction.')));
   if(heat)ui.view.append(el('p','hint',t(
     '化学放热率单位为 W/m³，正值放热，负值吸热。采用局部温度与振动温度下的组分焓，不含 V-T 弛豫、壁面换热或输运。',
     'Chemical heat release in W/m³. Positive values release heat and negative values absorb it. Local species enthalpies use T and Tv. V-T exchange, wall heat transfer and transport are excluded.')));

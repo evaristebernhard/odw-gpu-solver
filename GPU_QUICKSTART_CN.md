@@ -41,7 +41,7 @@ echo "$out"
 
 ```bash
 "$bin/odw0d_gpu" --mode eq --conditions_csv examples/rates_gpu.csv \
-    --rates 1 --init_only 1 --out "$out/rates.csv"
+    --rates 1 --rate_pairs 1 --init_only 1 --out "$out/rates.csv"
 python3 tools/odw_report.py "$out/rates.csv" -o "$out/rates.html" \
     --view reactors --field omega_OH_kmol_m3_s
 "$bin/odw0d_gpu" --export_yaml "$out/h2_builtin.yaml"
@@ -76,6 +76,8 @@ python3 tools/odw_report.py "$out/probes" -o "$out/probes.html" --view points --
 
 `core` 位于前景网格，`outer` 和 `cold` 位于背景网格。`points.csv` 按测点记录组分和反应净速率。内置机理在低于 450 K 时关闭反应，所以 300 K 的 `cold` 行速率为零。二维使用相同的 `point_rates` 选项。
 
+在 `rates.html` 或 `probes.html` 中点击“正逆速率”，可以判断某条反应的净速率接近零是因为两个方向都慢，还是因为两者几乎相消。绿色和紫色分别表示该反应的正向和逆向占比。这个视图需要额外启用 `--rate_pairs 1`，上述两个示例已开启。CSV 列名与数值约定见[正逆反应速率](README_CN.md#分开记录正逆反应速率)。
+
 在 `rates.html` 或 `probes.html` 点击“查看放热率”。`heat_release_W_m3` 是总化学放热率，单位 W/m³。选择反应器或测点可查看末次采样时各反应的贡献。橙色表示放热，蓝色表示吸热。反应序号与导出机理中的顺序一致，从 1 开始。
 
 ## 3. 按需选择检查范围
@@ -84,6 +86,7 @@ python3 tools/odw_report.py "$out/probes" -o "$out/probes.html" --view points --
 | --- | --- |
 | `make -j2 BUILD_DIR=build/cuda check-gpu-build` | CUDA 核函数检查、算例预检和零步初场 |
 | `make BUILD_DIR=build/cuda check-rates-gpu` | 对照 4 个单温和 48 个双温初态的速率与放热率。单温基准用 Cantera，双温修正另用双精度公式。需 Cantera 和 NumPy，不推进时间 |
+| `make BUILD_DIR=build/cuda check-custom-rates-gpu` | 在临时目录编译零维 GPU 测试机理，核对可逆、不可逆、第三体与 Troe 反应。需 Cantera、NumPy 和 PyYAML，不推进时间 |
 | `make -j2 BUILD_DIR=build/cuda check-quick-gpu` | 含上面的构建检查，每次最多 12 步，关闭化学反应，含独立 V-T 弛豫 |
 | `make BUILD_DIR=build/cuda check-sources-gpu` | 小规模 GPU 化学源项检查，包含零维、二维、三维相同初态下的单步对照 |
 | `make -j2 check-sod-gpu` | 在独立目录构建单组分空气机理，用解析解检查二维和三维无反应激波管。需 PyYAML |

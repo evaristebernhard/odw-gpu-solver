@@ -33,7 +33,8 @@
 | `make check-gpu-build` | 只构建 CUDA 程序，运行 GPU 单元检查、预检和零步初场 |
 | `make check-quick` | CPU 编译和预检，加上每次最多 12 步、关闭反应的短回归 |
 | `make check-quick-gpu` | GPU 预检，加上每次最多 12 步的无反应短回归，含 V-T 弛豫 |
-| `make check-rates-gpu` | 用可选的 Cantera 和 NumPy 静态对照 19 条单温反应及 9 个组分的净速率 |
+| `make check-rates-gpu` | 用 Cantera 和 NumPy 静态核对 4 个单温和 48 个双温状态的正逆速率、净生成率及放热率 |
+| `make check-custom-rates-gpu` | 在独立临时目录编译零维 GPU 测试机理，核对可逆、不可逆、第三体和 Troe 反应。需 Cantera、NumPy 和 PyYAML |
 | `make check-sources-gpu` | GPU 零维反应器检查，并在零维、二维、三维各做一次相同的静止源项更新 |
 | `make check` | 追加小规模 CPU 反应器、续算和历史记录测试 |
 | `make check-gpu` | 仅 CUDA，追加有反应的断点和历史记录测试 |
@@ -329,6 +330,12 @@ python3 tools/odw_report.py rates.csv -o rates.html --view reactors --field omeg
 - `heat_release_W_m3` 是总化学放热率，`heat_release_序号_W_m3` 是各条反应的贡献，单位 W/m³，正值放热，负值吸热。零维与二维、三维测点使用相同定义。选择报告中的“查看放热率”，可以按绝对值排列某个反应器或测点在末次采样时的反应贡献。
 - 逐反应贡献为负的反应焓乘以净进度速率。反应焓按净计量数求和，组分摩尔焓为 `W × [(cv_tr + R) T + hf0 + ev(Tv)]`。单温时取 `Tv = T`。焓采用与能量通量一致的热力学模型，在 298.15 K 与 NASA7 对齐。它只用于诊断，不会再次加入包含生成能的总能量。该量不包含 V-T 弛豫、壁面换热或输运，也不能直接当作定容温升率。
 - `--export_yaml` 单独使用，导出内置平衡反应和 NASA7 数据。文件附带振动温度与简并度，没有双温速率修正或 V-T 源项。
+
+### 分开记录正逆反应速率
+
+零维 GPU 使用 `--rates 1 --rate_pairs 1`，二维和三维 GPU 测点使用 `--point_rates 1 --rate_pairs 1`。[三维测点示例](examples/probe_rates_gpu.json)已开启此选项。默认关闭，打开后在 CSV 末尾按机理顺序为每个反应追加 `rop_fwd_序号_kmol_m3_s` 和 `rop_rev_序号_kmol_m3_s`。每个反应器或测点的每条反应额外占用 16 字节显存和 16 字节主机缓冲区。
+
+两个方向都计入相应的浓度、第三体、压力相关和温度修正，未乘 PaSR 混合因子。不可逆反应的逆向值为零。正逆速率都很大时，净值也可能接近零。请用求解器直接输出的 `rop_序号_kmol_m3_s` 读取净值，手动相减可能受浮点舍入影响。离线报告中的“正逆速率”展示末次采样，按两个方向之和排序，每行色条表示该反应内部的正逆占比。
 
 ### 双温反应速率与断点兼容性
 

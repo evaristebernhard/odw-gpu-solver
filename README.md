@@ -54,6 +54,7 @@ The default build writes to the source directory. Use a separate `BUILD_DIR` for
 | `make check-quick` | CPU setup checks plus inert flow tests of up to 12 steps each |
 | `make check-quick-gpu` | GPU setup plus nonreacting tests of at most 12 steps each, including V-T relaxation |
 | `make check-rates-gpu` | Check 4 EQ and 48 NEQ states, including reaction heat release. Requires Cantera and NumPy |
+| `make check-custom-rates-gpu` | Build an isolated 0D CUDA test mechanism and check directional rates with Cantera, NumPy and PyYAML |
 | `make check-sources-gpu` | GPU reactor checks and one stationary source update in 0D, 2D and 3D for each condition |
 | `make check` | Also run small CPU reactor, restart and history tests |
 | `make check-gpu` | GPU-only suite including reactive restart and history checks |
@@ -345,6 +346,12 @@ The [four synthetic mixtures](examples/rates_gpu.csv) include radicals so that b
 
 Use `--rates 1` with enabled chemistry to record instantaneous net species production `omega_<species>_kmol_m3_s` and net reaction progress `rop_<index>_kmol_m3_s` in kmol/(m³ s). The one-based reaction index follows mechanism order. Positive progress indicates net forward reaction. These are the source rates before the implicit update. The built-in mechanism returns zero chemistry below the solver's 450 K cutoff.
 
+### Forward and reverse progress
+
+Use `--rates 1 --rate_pairs 1` on a CUDA reactor or `--point_rates 1 --rate_pairs 1` on a 2D or 3D GPU probe. The [probe example](examples/probe_rates_gpu.json) enables both. The CSV appends `rop_fwd_<index>_kmol_m3_s` and `rop_rev_<index>_kmol_m3_s` for each reaction. Either direction can be large when the net progress is close to zero. An irreversible reaction has zero reverse progress. Both directions include the applicable concentration, third-body, falloff and temperature factors, before PaSR mixing.
+
+The solver records the original net value separately. Small rounding differences are expected when subtracting the two CSV columns. The optional storage adds 16 bytes per reaction per sampled reactor or probe on the device and the same amount on the host. With the option off, existing CSV columns and memory estimates are unchanged. Choose **Rate pairs** in the offline report to compare both directions in the last sample. The bars show their shares within each reaction. The list is ordered by the sum of both rates.
+
 `--export_yaml` alone exports the built-in EQ rates, NASA7 data and mode metadata. Two-temperature corrections and V-T dynamics are outside that export.
 
 ### Two-temperature rates and restart compatibility
@@ -353,7 +360,7 @@ The built-in CVCV efficiency uses the temperature arguments in [Shi et al. (2017
 
 **Start a fresh built-in reactive NEQ run after upgrading from `deff406` or earlier.** The previous formula could jump to the upper bound across a 1 K difference. Both CUDA flow solvers reject those reactive NEQ checkpoints. This correction leaves EQ, frozen chemistry and V-T-only checkpoint compatibility unchanged.
 
-`make check-gpu-build` checks the ratios of R5, R10 and R18 against the formula using only the GPU reactor and Python's standard library. With Cantera and NumPy, `make check-rates-gpu` checks all 19 reactions at 4 EQ and 48 NEQ states. [The test](tests/rate_gpu_checks.py) applies independent double-precision QCT-Park and CVCV expressions to Cantera's forward and reverse EQ rates. It scales progress errors by the sum of both directions to account for cancellation. These static tests verify the implementation without integrating a reactor or validating its parameters against experiments.
+`make check-gpu-build` checks the ratios of R5, R10 and R18 against the formula using only the GPU reactor and Python's standard library. With Cantera and NumPy, `make check-rates-gpu` checks all 19 reactions at 4 EQ and 48 NEQ states. [The test](tests/rate_gpu_checks.py) applies independent double-precision QCT-Park and CVCV expressions to Cantera's forward and reverse EQ rates. Each direction is checked against its own reference. The net progress error is scaled by the sum of both directions to account for cancellation. These static tests verify the implementation without integrating a reactor or validating its parameters against experiments.
 
 ### Heat release by reaction
 

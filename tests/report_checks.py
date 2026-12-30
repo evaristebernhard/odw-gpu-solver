@@ -53,6 +53,19 @@ class TestReport(unittest.TestCase):
         self.assertEqual(fields['heat_release_W_m3'][-1][2], 0)
         self.assertIn('"field":"heat_release_W_m3"', report.render(data, True))
 
+    def test_reaction_directions(self):
+        (self.root/'points.csv').write_text(
+            'step,time_s,name,grid,cell,x_m,y_m,z_m,rop_1_kmol_m3_s,rop_fwd_1_kmol_m3_s,rop_rev_1_kmol_m3_s\n'
+            '0,0,first,bg,0,0,0,0,0,7,7\n'
+            '1,1e-6,first,bg,0,0,0,0,-0.5,2,2.5\n')
+        data = report.collect(self.root)
+        report.select_view(data, 'points', 'rop_rev_1_kmol_m3_s')
+        fields = data['cases'][0]['points'][0]['values']
+        self.assertEqual(fields['rop_1_kmol_m3_s'][-1][2], -.5)
+        self.assertEqual(fields['rop_fwd_1_kmol_m3_s'][-1][2], 2)
+        self.assertEqual(fields['rop_rev_1_kmol_m3_s'][-1][2], 2.5)
+        self.assertIn('"field":"rop_rev_1_kmol_m3_s"', report.render(data, True))
+
     def test_device_records_in_completion_order(self):
         manifest = dict(jobs=[dict(id='case-0001'), dict(id='case-0002')])
         (self.root/'manifest.json').write_text(json.dumps(manifest))
