@@ -107,6 +107,8 @@ const report=JSON.parse(document.getElementById('payload').textContent);
 const $=id=>document.getElementById(id);
 const palette=['#126f9b','#c05635','#078777','#815fc8','#b18216','#ce4475','#485779','#0599ac'];
 const gradient=['#25356e','#2167a0','#139799','#83cba4','#eed676','#f48848','#ba392e'];
+const signedGradient=['#114e83','#247ca8','#87c6df','#f7f7f2','#ffcf86','#e97c39','#ad3719'];
+const gridName=g=>g==='bg'?t('背景 bg','Background bg'):t('前景 fg','Foreground fg');
 const state={en:false,index:0,tab:report.view||(report.cases.length>1?'cases':''),metric:{},zone:0,cell:null,muted:new Set(),redraw:null};
 if(report.field)state.metric[state.tab]=report.field;
 const job=()=>report.cases[state.index], t=(zh,en)=>state.en?en:zh;
@@ -130,7 +132,7 @@ function dropdown(root,label,entries,value,change){
 }
 function tabNames(){
   return {reactors:t('零维反应器','Reactors'),zones:t('二维场','2D fields'),points:t('测点','Points'),surfaces:t('边界与截面','Surfaces'),
-    history:t('全域历史','History'),quality:t('网格质量','Mesh quality'),
+    heat:t('放热功率','Heat release'),history:t('全域历史','History'),quality:t('网格质量','Mesh quality'),
     chem_preview:t('化学子步','Chemistry steps'),cases:t('批次对比','Batch')};
 }
 function status(j){
@@ -141,7 +143,7 @@ function status(j){
 function params(j){return Object.entries(j.params).map(([k,v])=>k+' = '+v).join('   ·   ')}
 function last(group,key){const a=group?.values[key];return a?.[a.length-1]?.[2]}
 const units={T:'K',Tv:'K',p:'Pa',p_max_smokefoil:'Pa',T_minus_Tv:'K',rho:'kg/m³',u:'m/s',v:'m/s',
-  Y_H2:'',Mach:'',k:'m²/s²',omega:'1/s',mu_t:'Pa·s'};
+  Y_H2:'',Mach:'',k:'m²/s²',omega:'1/s',mu_t:'Pa·s',heat_release_W_m3:'W/m³'};
 const unit=k=>units[k]||'';
 function renderHeader(){
   const j=job(),h=j.history?.[0];
@@ -252,10 +254,16 @@ function fieldView(ui){
   canvas.id='map';canvas.tabIndex=0;canvas.setAttribute('aria-label',t('流场，方向键选择单元','Flow map, use arrows to select a cell'));
   wrap.append(plot,side);ui.view.append(wrap);plot.append(canvas);
   if(state.cell==null||state.cell>=n)state.cell=pts.length?pos(pts[Math.floor(pts.length/2)]):Math.floor(n/2);
-  const [lo,hi]=range(v[field]),span=hi-lo,flat=span<=1e-12*Math.max(1,Math.abs(hi),Math.abs(lo));
+  const signed=field==='heat_release_W_m3',colors=signed?signedGradient:gradient;
+  const hidden=i=>signed&&v.iblank&&v.iblank[i]!==1;
+  const [a,b]=range(v[field]),bound=Math.max(Math.abs(a),Math.abs(b));
+  const lo=signed?-bound:a,hi=signed?bound:b,span=hi-lo,flat=signed?!bound:span<=1e-12*Math.max(1,bound);
   const legend=el('div','legend'),scale=el('div','scale');
-  scale.style.background=flat?gradient[3]:'linear-gradient(90deg,'+gradient.join(',')+')';
-  legend.append(el('span','',fmt(lo)),scale,el('span','',fmt(hi)));plot.append(legend);
+  scale.style.background=flat?colors[3]:'linear-gradient(90deg,'+colors.join(',')+')';
+  legend.append(el('span','',fmt(lo,4)),scale,el('span','',fmt(hi,4)));plot.append(legend);
+  if(signed)plot.append(el('p','hint',t('蓝色吸热，橙色放热，白色为零。','Blue absorbs heat, orange releases it. White marks zero.')+
+    (v.iblank?t(' 灰色单元未计入功率。',' Grey cells are excluded from the power integral.'):'')+
+    t(' 显示范围内的最小和最大值为 ',' Sampled min and max are ')+fmt(a)+' / '+fmt(b)+' W/m³.'));
   const key=el('div','key');plot.append(key);
   const choices=pts.map((p,i)=>{
     const b=button((i+1)+'  '+p.name,()=>pick(pos(p)));key.append(b);return b;
@@ -266,13 +274,13 @@ function fieldView(ui){
     regular(x,v.X[0],v.X[nx-1],i%nx,nx)&&regular(v.Y[i],v.Y[0],v.Y[n-1],Math.floor(i/nx),ny));
   plot.append(el('p','hint',cart?t('坐标单位为毫米。点击流场或使用方向键查看单元值。','Coordinates in mm. Click a cell or use arrow keys to inspect it.'):
     t('曲线或旋转网格按逻辑单元排列。右侧显示实际物理坐标。','Curved or rotated grid in logical cell order. The inspector shows physical coordinates.')));
-  const rgb=gradient.map(hex=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)));
+  const rgb=colors.map(hex=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)));
   const buffer=document.createElement('canvas');buffer.width=nx;buffer.height=ny;
   const bc=buffer.getContext('2d'),img=bc.createImageData(nx,ny);
   for(let i=0;i<n;i++){
-    const p=flat?3:6*(v[field][i]-lo)/span,k=Math.min(5,Math.floor(p)),f=p-k;
+    const p=flat?3:signed?3*(1+v[field][i]/bound):6*(v[field][i]-lo)/span,k=Math.min(5,Math.floor(p)),f=p-k;
     const at=4*((ny-1-Math.floor(i/nx))*nx+i%nx);
-    for(let c=0;c<3;c++)img.data[at+c]=rgb[k][c]*(1-f)+rgb[k+1][c]*f;
+    for(let c=0;c<3;c++)img.data[at+c]=hidden(i)?[178,187,194][c]:rgb[k][c]*(1-f)+rgb[k+1][c]*f;
     img.data[at+3]=255;
   }
   bc.putImageData(img,0,0);
@@ -282,7 +290,8 @@ function fieldView(ui){
     side.replaceChildren();
     const label=pts.find(p=>p.cell===cell)?.name;
     side.append(el('strong','',label||t('单元读数','Cell data')),el('p','muted code',z.grid+'  ·  #'+cell));
-    side.append(el('div','reading',fmt(v[field][i],7)+' '+unit(field)),el('p','muted code',field));
+    side.append(el('div','reading',hidden(i)?t('未计入','Excluded'):fmt(v[field][i],7)+' '+unit(field)),el('p','muted code',field));
+    if(v.iblank)side.append(el('p','muted code','iblank = '+v.iblank[i]));
     for(const name of ['X','Y','T','Tv','p','Mach','rho','Y_H2']){
       if(!v[name]||name===field)continue;
       const coord=['X','Y'].includes(name),row=el('div','kv');
@@ -314,7 +323,8 @@ function fieldView(ui){
     const i=state.cell;
     c.setLineDash([4,4]);c.strokeStyle='#ffffffb0';c.beginPath();c.moveTo(px(i),y);c.lineTo(px(i),y+ph);
     c.moveTo(x,py(i));c.lineTo(x+pw,py(i));c.stroke();c.setLineDash([]);
-    c.lineWidth=2;c.strokeStyle='white';c.strokeRect(px(i)-pw/nx/2,py(i)-ph/ny/2,pw/nx,ph/ny);
+    c.lineWidth=2;c.strokeStyle=signed?'#102637':'white';c.strokeRect(px(i)-pw/nx/2,py(i)-ph/ny/2,pw/nx,ph/ny);
+    c.strokeStyle='white';
     pts.forEach((p,k)=>{
       const q=pos(p);c.beginPath();c.arc(px(q),py(q),q===i?12:10,0,2*Math.PI);
       c.fillStyle=q===i?'#087064':'#12253e';c.fill();c.stroke();
@@ -456,9 +466,13 @@ function batchView(ui){
   ui.heading.textContent=t('批次对比','Batch comparison');
   ui.meta.textContent=jobs.length+t(' 组算例 · 点击编号查看记录',' cases · Select an ID to inspect its samples');
   const keys=['n_cells','final_step','final_time','wall_s','ms_per_step','mcups','est_mem_mb',
-    'chem_forced','chem_forced_fg','chem_preview_split','chem_preview_min_dt_s'].filter(k=>jobs.some(j=>j[k]!=null));
+    'chem_forced','chem_forced_fg','chem_preview_split','chem_preview_min_dt_s',
+    ...['bg','fg'].flatMap(g=>['W','max_W_m3','min_W_m3'].map(k=>'heat_'+g+'_'+k))].filter(k=>jobs.some(j=>j[k]!=null));
   if(keys.length){
     const metric=metricSelect(ui,keys,'est_mem_mb');
+    if(metric.startsWith('heat_'))ui.meta.textContent=t(
+      '按网格比较。功率取末次采样，最大和最小放热率覆盖全部采样时刻。',
+      'Grid comparison. Power uses the last sample. Max and min heat release rates span all samples.');
     bars(ui.view,jobs.filter(j=>j[metric]!=null).map((j,i)=>({name:j.id,v:j[metric],color:palette[i%palette.length]})));
   }
   summaryTable(ui.view,jobs);
@@ -522,25 +536,28 @@ function trend(root,items){
   state.redraw=draw;draw();
 }
 const heatColor=v=>v>0?'#bd5933':'#1979a4';
-function heatBreakdown(ui,data,reactor){
-  const groups=data.map(d=>d.g).filter(g=>Object.keys(g.values).some(k=>/^heat_release_\d+_W_m3$/.test(k)));
+function heatBreakdown(ui,data,reactor,power=false){
+  const key=power?/^heat_release_(\d+)_W$/:/^heat_release_(\d+)_W_m3$/;
+  const groups=data.map(d=>d.g).filter(g=>Object.keys(g.values).some(k=>key.test(k)));
   if(!groups.length)return;
   const panel=el('section','breakdown'),tools=el('div','tools'),controls=el('div','controls');
   const result=el('div');result.setAttribute('aria-live','polite');
   tools.append(el('strong','',t('末次采样 · 逐反应贡献','Last sample · Heat release by reaction')),controls);
   panel.append(tools,result);ui.view.append(panel);
-  let selected=Math.max(0,groups.findIndex(g=>g.name===state.heatGroup)),all=false;
+  const id=power?'powerGroup':'heatGroup';
+  let selected=Math.max(0,groups.findIndex(g=>g.name===state[id])),all=false;
   function draw(){
     const g=groups[selected],rows=[];
     for(const k of Object.keys(g.values)){
-      const m=/^heat_release_(\d+)_W_m3$/.exec(k);
+      const m=key.exec(k);
       if(!m)continue;
       const v=last(g,k);
       rows.push({name:'R'+m[1],v,color:heatColor(v)});
     }
     rows.sort((a,b)=>Math.abs(b.v)-Math.abs(a.v));
     result.replaceChildren();
-    result.append(el('p','muted',t('净放热率 ','Net heat release ')+fmt(last(g,'heat_release_W_m3'),7)+' W/m³'));
+    result.append(el('p','muted',power?t('净放热功率 ','Net chemical power ')+fmt(last(g,'heat_release_W'),7)+' W':
+      t('净放热率 ','Net heat release ')+fmt(last(g,'heat_release_W_m3'),7)+' W/m³'));
     if(!rows.some(d=>d.v)){
       result.append(el('p','hint',t('该样本各反应贡献均为零。','All reaction contributions are zero for this sample.')));
       return;
@@ -549,10 +566,59 @@ function heatBreakdown(ui,data,reactor){
     if(rows.length>5)result.append(button(all?t('只看前 5 项','Show top 5'):t('显示全部反应','Show all reactions'),()=>{all=!all;draw()}));
     result.append(el('p','hint',t('按贡献绝对值排序。橙色表示放热，蓝色表示吸热。反应编号从 1 开始。','Sorted by magnitude. Orange releases heat, blue absorbs it. Reaction IDs start at 1.')));
   }
-  dropdown(controls,reactor?t('反应器','Reactor'):t('测点','Point'),groups.map((g,i)=>[i,g.name]),selected,v=>{
-    selected=Number(v);state.heatGroup=groups[selected].name;draw();
+  dropdown(controls,power?t('网格','Grid'):reactor?t('反应器','Reactor'):t('测点','Point'),
+    groups.map((g,i)=>[i,power?gridName(g.name):g.name]),selected,v=>{
+    selected=Number(v);state[id]=groups[selected].name;draw();
   });
   draw();
+}
+function heatCell(grid,timestamp,cell){
+  // A peak may be older than the last snapshot or missing at the display stride.
+  // Link only when the exact grid, time, cell and field are available.
+  const at=job().zones?.findIndex(z=>z.grid===grid&&z.time===timestamp&&z.values.heat_release_W_m3);
+  if(at==null||at<0)return integer(cell);
+  const z=job().zones[at],x=cell%z.nx,y=Math.floor(cell/z.nx);
+  if(y>=z.ny||x%z.stride||y%z.stride)return integer(cell);
+  const index=(y/z.stride)*Math.ceil(z.nx/z.stride)+x/z.stride;
+  if(z.values.iblank&&z.values.iblank[index]!==1)return integer(cell);
+  const b=button('#'+integer(cell)+' ↗',()=>{
+    state.tab='zones';state.zone=at;state.metric.zones='heat_release_W_m3';
+    state.cell=index;render();$('map').focus();
+  });
+  b.title=t('定位到二维场','Locate in 2D field');
+  return b;
+}
+function powerSummary(ui,groups){
+  ui.view.append(el('p','hint',t(
+    '净功率是活动单元放热率的体积分。正、负功率按单元净值分组。结果采用 PaSR 混合前的机理速率，二维按 1 m 展向厚度积分。',
+    'Power integrates local heat release over active cells. Positive and negative parts use each cell’s net rate before PaSR mixing. The 2D span is 1 m.')+
+    (groups.length>1?t(' 背景和前景可能重叠，请分开查看。',' Background and foreground can overlap. Keep their totals separate.') : '')));
+  const samples=groups.some(g=>g.n>1);
+  const panel=el('section','breakdown'),tools=el('div','tools'),controls=el('div','controls'),content=el('div');
+  tools.append(el('strong','',t('放热率极值与位置','Heat release extrema and locations')),controls);
+  panel.append(tools,content);ui.view.append(panel);
+  function draw(full){
+    const rows=[];
+    for(const g of groups){
+      if(!g.extrema||(!full&&!last(g,'active_cells')))continue;
+      for(const side of ['max','min']){
+        const peak=g.extrema[side],v=k=>full?peak[k]:last(g,k),stamp=full?peak.time_s:g.t;
+        rows.push([gridName(g.name),side==='max'?t('最大值','Maximum'):t('最小值','Minimum'),
+          v('heat_release_'+side+'_W_m3'),heatCell(g.name,stamp,v(side+'_cell')),stamp*1e6,full?peak.step:g.step,
+          ...['x','y','z'].map(k=>v(side+'_'+k+'_m')*1000),v(side+'_T_K'),v(side+'_Tv_K')]);
+      }
+    }
+    content.replaceChildren();
+    if(!rows.length)content.append(el('p','hint',t('没有活动单元。','No active cells.')));
+    else table(content,[t('网格','Grid'),t('极值','Extremum'),'W/m³',t('单元','Cell'),'μs',t('步','Step'),
+      'x / mm','y / mm','z / mm','T / K','Tv / K'],rows);
+    if(content.querySelector('button'))content.append(el('p','hint',t(
+      '点击带箭头的单元编号可查看同一时刻的二维场。','Select a cell marked with an arrow to open the matching 2D field.')));
+  }
+  if(samples)dropdown(controls,t('范围','Scope'),[['last',t('末次采样','Last sample')],['all',t('全部采样','All samples')]],
+    'last',v=>draw(v==='all'));
+  draw(false);
+  heatBreakdown(ui,groups.map(g=>({g})),false,true);
 }
 function ratePairs(ui,groups,reactor){
   const rows=g=>Object.keys(g.values).flatMap(k=>{
@@ -617,7 +683,8 @@ function signalView(ui){
   const keys=[...new Set(groups.flatMap(g=>Object.keys(g.values)))];
   const reactor=state.tab==='reactors';
   const heated=state.tab==='surfaces'&&keys.includes('wall_heat_W');
-  const metric=metricSelect(ui,keys,({history:'T_max_K',surfaces:heated?'wall_heat_W':'mdot_kg_s',points:'T_K',reactors:'T_K'})[state.tab]);
+  const power=state.tab==='heat';
+  const metric=metricSelect(ui,keys,({history:'T_max_K',heat:'heat_release_W',surfaces:heated?'wall_heat_W':'mdot_kg_s',points:'T_K',reactors:'T_K'})[state.tab]);
   const wall=heated&&metric.startsWith('wall_');
   const kinetic=reactor||state.tab==='points';
   if(kinetic)ratePairs(ui,groups,reactor);
@@ -627,7 +694,7 @@ function signalView(ui){
       state.metric[state.tab]='heat_release_W_m3';state.muted.clear();render();
     }));
   const data=groups.filter(g=>g.values[metric]).map((g,i)=>({
-    name:domain?metric:(state.tab==='surfaces'?g.kind+' / ':'')+g.name,series:g.values[metric],g,
+    name:domain?metric:power?gridName(g.name):(state.tab==='surfaces'?g.kind+' / ':'')+g.name,series:g.values[metric],g,
     v:last(g,metric),color:palette[i%palette.length]}));
   ui.heading.textContent=metric;
   const many=data.some(d=>d.series.length>1);
@@ -647,7 +714,7 @@ function signalView(ui){
       const dot=el('span','dot');dot.style.background=item.color;b.prepend(dot);key.append(b);
     }
     const graph=el('div','plot');ui.view.append(graph);trend(graph,shown);
-  }else if(!domain)bars(ui.view,heat?data.map(d=>({...d,color:heatColor(d.v)})):data);
+  }else if(!domain)bars(ui.view,heat||(power&&/^heat_/.test(metric))?data.map(d=>({...d,color:heatColor(d.v)})):data);
   const min=t('最小值','Minimum'),max=t('最大值','Maximum'),end=t('末值','Last');
   if(domain){
     table(ui.view,[t('全域变量','Domain metric'),min,max,end,t('峰值步','Peak step')],keys.map(k=>{
@@ -655,14 +722,15 @@ function signalView(ui){
       return [button(k,()=>{state.metric.history=k;render()},k===metric),...bounds,last(groups[0],k),series.find(p=>p[2]===bounds[1])[0]];
     }));
   }else{
-    const fields=wall?['T_K','wall_T_K','wall_heat_W','wall_q_W_m2','area_m2']:
+    const fields=power?['heat_release_W','heat_positive_W','heat_negative_W','active_cells','heating_cells','cooling_cells','volume_m3']:
+      wall?['T_K','wall_T_K','wall_heat_W','wall_q_W_m2','area_m2']:
       reactor?['T0_K','Tv0_K','p0_Pa','phi','T_K','Tv_K','Y_OH','ignition_s']:
       state.tab==='points'?['T_K','Tv_K','p_Pa','Mach','Y_H2']:['area_m2','mdot_kg_s','p_Pa','T_K','Mach'];
     const more=fields.filter(k=>k!==metric&&keys.includes(k));
-    const cols=[reactor?t('编号','ID'):t('位置','Location'),t('样本数','Samples'),...(many?[min,max]:[]),metric+' · '+end,...more];
+    const cols=[reactor?t('编号','ID'):power?t('网格','Grid'):t('位置','Location'),t('样本数','Samples'),...(many?[min,max]:[]),metric+' · '+end,...more];
     table(ui.view,cols,data.map(item=>{
       const row=[item.name,item.g.n];if(many)row.push(...range(item.series.map(p=>p[2])));
-      return [...row,item.v,...more.map(k=>last(item.g,k))];
+      return [...row,power&&item.series.at(-1)[1]!==item.g.t?null:item.v,...more.map(k=>last(item.g,k))];
     }));
   }
   if(wall)ui.view.append(el('p','hint',t('热流为正表示气体向壁面放热，为负表示壁面加热气体。T_K 为邻壁气体温度，wall_T_K 为给定壁温。功率仅含导热。隔热面和截面不参与统计。',
@@ -683,6 +751,7 @@ function signalView(ui){
   if(ui.view.querySelector('.tbl').scrollWidth>ui.view.querySelector('.tbl').clientWidth)
     ui.view.append(el('p','hint',t('左右滑动表格查看更多变量。','Scroll the table sideways for more fields.')));
   if(kinetic&&metric==='heat_release_W_m3')heatBreakdown(ui,data,reactor);
+  if(power)powerSummary(ui,groups);
 }
 $('lang').onclick=()=>{state.en=!state.en;render()};
 $('print').onclick=()=>window.print();

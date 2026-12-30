@@ -93,6 +93,7 @@ python3 tools/odw_report.py "$out/probes" -o "$out/probes.html" --view points --
 python3 tools/odw_case.py init examples/probe_rates_gpu.json --bin-dir "$bin" \
   --out-dir "$out/heat" --set heat_field=1 --set out_fmt=both
 head -n 3 "$out/heat/case-0001/heat.csv"
+python3 tools/odw_report.py "$out/heat" -o "$out/heat.html" --view heat
 ```
 
 ### 在一个初场里区分放热与吸热
@@ -107,6 +108,8 @@ python3 tools/odw_report.py "$out/regions-heat" --view zones --field heat_releas
 ```
 
 在 `heat.csv` 中应看到 1800 个活动单元，其中 160 个放热、800 个吸热、840 个放热率为零。可在测点页对照 `release`、`absorb`、`air` 三处的温度、质量分数和逐反应贡献。所有结果都在初始时刻取得，区域设置不会改变后续入口。
+
+在“放热功率”页点击极值表里带箭头的单元编号，可以定位到二维场中的对应单元。下方的反应条形图按各反应对功率的贡献绝对值排序，默认显示前五项。
 
 ### 零步查看化学子步
 

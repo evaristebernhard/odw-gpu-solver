@@ -1,5 +1,6 @@
 """Offline reports must preserve extrema and avoid executing or following input metadata."""
 import contextlib
+import csv
 import io
 import json
 from pathlib import Path
@@ -67,6 +68,81 @@ class TestReport(unittest.TestCase):
         self.assertEqual(fields['heat_release_2_W_m3'][0][2], 2.5)
         self.assertEqual(fields['heat_release_W_m3'][-1][2], 0)
         self.assertIn('"field":"heat_release_W_m3"', report.render(data, True))
+
+    @staticmethod
+    def power(grid='bg', step=0, hi=5., lo=-6.):
+        q = dict(step=step, time_s=step*1.e-6, grid=grid, active_cells=4, heating_cells=1,
+                 cooling_cells=1, volume_m3=.04, heat_positive_W=.01*hi, heat_negative_W=.01*lo,
+                 heat_release_W=.01*(hi+lo), heat_release_1_W=.01*(hi+lo)+1, heat_release_2_W=-1)
+        for side, value in [('max', hi), ('min', lo)]:
+            q[f'heat_release_{side}_W_m3'] = value
+            for key, v in zip(('cell', 'x_m', 'y_m', 'z_m', 'T_K', 'Tv_K'), (step%3, step*.001, .002, 0, 950, 800)):
+                q[f'{side}_{key}'] = v
+        q['min_cell'] = 3
+        return q
+
+    def power_csv(self, *rows):
+        path = self.root/'heat.csv'
+        with path.open('w', newline='') as f:
+            writer = csv.DictWriter(f, fieldnames=rows[0].keys())
+            writer.writeheader()
+            writer.writerows(rows)
+        return path
+
+    def test_heat_power_and_peaks(self):
+        path = self.power_csv(*(self.power(grid, step, hi=19 if step == 43 else 7, lo=-20 if step == 89 else -8)
+                                for step in range(100) for grid in ('bg', 'fg')))
+        data = report.collect(self.root, points=6)
+        report.select_view(data, 'heat', 'heat_release_max_W_m3')
+        job, = data['cases']
+        bg, fg = job['heat']
+        self.assertEqual(bg['name'], 'bg')
+        self.assertEqual(fg['name'], 'fg')
+        self.assertEqual(bg['n'], 100)
+        self.assertTrue(all(len(v) <= 6 for v in bg['values'].values()))
+        peak = fg['extrema']['max']
+        self.assertEqual((peak['step'], peak['max_cell'], peak['max_x_m']), (43, 1, 43*.001))
+        self.assertEqual(bg['extrema']['min']['step'], 89)
+        self.assertEqual(job['heat_bg_W'], -.01)
+        self.assertEqual(job['heat_fg_max_W_m3'], 19)
+        self.assertEqual(job['heat_fg_min_W_m3'], -20)
+        self.assertEqual(report.collect(path, points=6)['cases'][0]['heat'], job['heat'])
+        report.select_view({'cases': [job, job]}, 'cases', 'heat_fg_min_W_m3')
+        with self.assertRaisesRegex(ValueError, 'reactor CSV'):
+            report.collect(path, reactors=['first'])
+        self.assertIn('"view":"heat"', report.render(data, True))
+
+    def test_heat_empty_and_clipped(self):
+        q = {k: v for k, v in self.power(step=2).items() if not re.match(r'heat_release_\d+', k)}
+        empty = {k: (v if k in ('time_s', 'grid', 'step') else 0 if k in
+                 (*report.HEAT_COUNTS, *report.HEAT_POWER, 'volume_m3') else '') for k, v in q.items()}
+        self.power_csv(empty, dict(q, time_s=3.e-6), dict(empty, step=3, time_s=4.e-6))
+        bg, = report.collect(self.root)['cases'][0]['heat']
+        self.assertEqual(bg['values']['max_cell'], [(2, 3.e-6, 2.)])
+        self.assertEqual(bg['n'], 3)
+        self.power_csv(empty)
+        result = report.collect(self.root)['cases'][0]
+        self.assertEqual(result['heat_bg_W'], 0)
+        self.assertNotIn('heat_bg_min_W_m3', result)
+        self.assertNotIn('extrema', result['heat'][0])
+        for bad in (dict(max_cell=0), dict(heat_positive_W=1), dict(volume_m3=1)):
+            self.power_csv({**empty, **bad})
+            with self.assertRaises(ValueError):
+                report.collect(self.root)
+
+    def test_invalid_heat_logs(self):
+        q, fg = self.power(), self.power('fg')
+        for k, v in [('grid', 'other'), ('cooling_cells', 4), ('heating_cells', -1),
+                     ('volume_m3', 0), ('min_cell', 1.5), ('max_x_m', 'NaN'), ('min_T_K', 0),
+                     ('heat_negative_W', 1), ('heat_release_W', 2), ('heat_release_2_W', 0),
+                     ('heat_release_max_W_m3', -4), ('heat_release_min_W_m3', 1),
+                     ('heat_release_4_W', 0)]:
+            with self.subTest(field=k), self.assertRaises(ValueError):
+                report.collect(self.power_csv(dict(q, **{k: v})))
+        for rows in [(fg,), (q, fg, self.power(step=1)), (q, self.power('fg', 1)), (q, fg, fg),
+                     (q, self.power(step=1), self.power('fg', 1)), (q, q)]:
+            with self.assertRaises(ValueError):
+                report.collect(self.power_csv(*rows))
 
     def test_reaction_directions(self):
         (self.root/'points.csv').write_text(

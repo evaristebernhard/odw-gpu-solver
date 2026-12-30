@@ -162,7 +162,9 @@ python3 tools/odw_report.py runs/regions/case-0001 -o points.json --max-cells 0
 
 Open the self-contained HTML in a browser to inspect cells, sample traces, surface integrals and batch metrics in Chinese or English. The generator uses the Python standard library. Give it a batch or a single job directory and a new `.html` or `.json` file. By default reused jobs show summaries. Supply `--reused-root` to include old results under that directory.
 
-- Inputs are `history.csv`, `points.csv`, `surfaces.csv`, `perf.json` and the latest 2D `flow_*_snapN.dat` or `flow_*_init.dat`. For a specific chart use e.g. `--view points --field p_Pa`.
+- Inputs are `history.csv`, `points.csv`, `surfaces.csv`, `heat.csv`, `perf.json` and the latest 2D `flow_*_snapN.dat` or `flow_*_init.dat`. For a specific chart use e.g. `--view points --field p_Pa`.
+- Use `--view heat` for integrated power, the last reaction breakdown and extrema by grid. The report accepts a standalone heat CSV. It keeps the location and temperature of each extreme over all samples before downsampling. An arrow links an extremum to a 2D snapshot when its grid, time and cell are present. Use `--view zones --field heat_release_W_m3` to open the signed field directly.
+- With multiple cases containing heat logs, `--view cases --field heat_bg_W` compares final sampled powers. `heat_bg_max_W_m3` and `heat_bg_min_W_m3` compare extremes over all sampled times. Replace `bg` by `fg` for foreground values.
 - Each signal retains endpoints and interval extrema, with up to 512 samples by default. Each 2D zone displays up to 24000 regularly sampled cells with 9 significant digits. Adjust `--max-points` and `--max-cells` or skip fields with `--max-cells 0`. Curved grids use logical cell order. For volumetric fields use `tools/hfoam_viz.py` on VTK.
 - [pressure_pulse.json](examples/pressure_pulse.json) provides an optional 11-step inert pressure pulse regression. Use `run` with that file and a fresh directory to exercise peak tracking and point sampling. Zero-step previews do not measure solver throughput.
 

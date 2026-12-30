@@ -145,7 +145,9 @@ python3 tools/odw_report.py runs/regions/case-0001 -o points.json --max-cells 0
 
 用浏览器直接打开 HTML，支持中英文切换、点选单元、测点曲线、三维截面数据及批次对比。生成工具只需 Python 标准库，离线页面无需服务器。可传批次目录或单个任务目录。输出文件必须是新文件，后缀为 `.html` 或 `.json`。复用结果默认仅列摘要，提供 `--reused-root` 后还会读取该目录内对应的旧记录。
 
-- 默认读取 `history.csv`、`points.csv`、`surfaces.csv`、`perf.json` 及最新的二维 `flow_*_snapN.dat` 或 `flow_*_init.dat`。用 `--view points --field p_Pa` 指定打开时查看的曲线。
+- 默认读取 `history.csv`、`points.csv`、`surfaces.csv`、`heat.csv`、`perf.json` 及最新的二维 `flow_*_snapN.dat` 或 `flow_*_init.dat`。用 `--view points --field p_Pa` 指定打开时查看的曲线。
+- 用 `--view heat` 查看分网格功率、末次采样的逐反应贡献和放热率极值。也可直接传入单个功率 CSV 文件。报告在抽样前记录全部采样时刻中的极值、位置和温度。极值单元有箭头时可跳到同一时刻的二维场。用 `--view zones --field heat_release_W_m3` 直接打开有符号放热率场。
+- 多个算例有功率日志时，可用 `--view cases --field heat_bg_W` 比较背景网格末次采样的功率，用 `heat_bg_max_W_m3` 和 `heat_bg_min_W_m3` 比较所有采样时刻中的极值。将 `bg` 改为 `fg` 查看前景。
 - 每条序列默认最多 512 个点，保留首尾和分段极值。每个二维区域最多显示 24000 个单元，较大网格按固定步幅抽样，场值保留 9 位有效数字。用 `--max-points` 和 `--max-cells` 调整。后者设为 0 跳过场文件。曲线网格按单元索引排列。三维体场请用 `tools/hfoam_viz.py` 查看 VTK。
 - 可选的 `examples/pressure_pulse.json` 是 11 步无反应压力脉冲回归，用于检查峰值和采样。将首行的 `init` 换成 `run` 并使用此配置和新的输出目录即可推进。零步报告不代表求解性能。
 
