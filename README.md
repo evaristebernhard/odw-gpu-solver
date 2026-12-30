@@ -55,7 +55,7 @@ The default build writes to the source directory. Use a separate `BUILD_DIR` for
 | `make check-quick-gpu` | GPU setup plus nonreacting tests of at most 12 steps each, including V-T relaxation |
 | `make check-rates-gpu` | Check 4 EQ and 48 NEQ states, including reaction heat release. Requires Cantera and NumPy |
 | `make check-custom-rates-gpu` | Build an isolated 0D CUDA test mechanism and check directional rates with Cantera, NumPy and PyYAML |
-| `make check-sources-gpu` | GPU reactor checks and one stationary source update in 0D, 2D and 3D for each condition |
+| `make check-sources-gpu` | GPU reactor checks, a stationary 0D/2D/3D source comparison and synthetic single-step tests for the chemistry limit, including overset grids and restart replay |
 | `make check` | Also run small CPU reactor, restart and history tests |
 | `make check-gpu` | GPU-only suite including reactive restart and history checks |
 | `make check-gpu-inspect` | Separately build the offline reader and inspect CUDA zero-step checkpoints |
@@ -216,7 +216,7 @@ Species follow mechanism order as `rhoY[i]`. SST stores k and ω in 2D and ρk a
 
 Add `--point_rates 1` to a CUDA flow run to append local species production and reaction progress rates. The columns and units match `odw0d_gpu --rates 1`. Use the [3D overset example](examples/probe_rates_gpu.json) with `init` or combine `--restart_load` and `--init_only 1` to probe a compatible checkpoint without advancing it.
 
-Samples use the conserved state at the recorded time and include the two-temperature correction. They precede PaSR mixing and exclude transport and substep limiting. The built-in mechanism returns zero below 450 K. The option requires active chemistry with at least one reaction and excludes V-T-only mode. The buffer uses `8 × (NS + 2 NR + 1)` bytes per probe, or 384 bytes for the built-in mechanism, allocated only when requested.
+Samples use the conserved state at the recorded time and include the two-temperature correction. They precede PaSR mixing and exclude transport and substep limiting. The built-in mechanism returns zero below 450 K. The option requires active chemistry with at least one reaction and excludes V-T-only mode. The optional rate buffer uses `8 × (NS + 2 NR + 1)` bytes per probe, plus `16 × NR` bytes for `--rate_pairs 1`. The built-in mechanism uses 384 or 688 bytes respectively.
 
 ```bash
 ./odw2d_gpu --dx 1e-4 --init_only 1 --point_csv points.csv \
@@ -353,6 +353,16 @@ Use `--rates 1 --rate_pairs 1` on a CUDA reactor or `--point_rates 1 --rate_pair
 The solver records the original net value separately. Small rounding differences are expected when subtracting the two CSV columns. The optional storage adds 16 bytes per reaction per sampled reactor or probe on the device and the same amount on the host. With the option off, existing CSV columns and memory estimates are unchanged. Choose **Rate pairs** in the offline report to compare both directions in the last sample. The bars show their shares within each reaction. The list is ordered by the sum of both rates.
 
 `--export_yaml` alone exports the built-in EQ rates, NASA7 data and mode metadata. Two-temperature corrections and V-T dynamics are outside that export.
+
+### GPU chemistry substep limit
+
+The three CUDA solvers default to `--chem_max_substeps 16 --chem_strict 0`. The limit applies separately to each reactor or cell in each reaction source update. A nondefault policy requires enabled reactions and is part of the 2D/3D restart fingerprint. The default policy keeps compatible checkpoints usable.
+
+On the last allowed call, the solver checks whether the proposed substep would leave more than 1e-18 s unconsumed. By default it consumes the entire remainder and warns at the end of the run. With `--chem_strict 1` it stops with a nonzero exit code and reports the step and location before taking the oversized substep. Reduce `--dt` (0D) or `--dt_max` (flow), or increase the positive integer limit and check time-step sensitivity. A zero count alone cannot establish time accuracy.
+
+- Use `--perf_json perf.json` for the policy and `chem_forced`, the number of forced source updates executed **in this invocation**. Foreground subcycles and replayed steps count each time they run. The 2D/3D subset `chem_forced_fg` is already included in the total. These counters are independent of sampling and are never restored from a checkpoint.
+- For a positive count, `chem_first_forced_step` is the earliest one-based outer step. Ties use background before foreground, then the lowest zero-based grid-local cell or reactor row. See `chem_first_forced_grid` (`bg`, `fg`, `reactor`) and `chem_first_forced_cell`. The 0D CSV column `substep_cap_hits` also counts calls that finish naturally at the limit.
+- GPU batch runs include these diagnostics in `summary.csv`. Reusing a completed case preserves its original metrics. Use `--view cases --field chem_forced` in the [offline report](tools/odw_report.py) to compare cases. A blank entry means the metric was unavailable.
 
 ### Two-temperature rates and restart compatibility
 

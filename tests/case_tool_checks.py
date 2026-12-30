@@ -67,6 +67,31 @@ class Cases(unittest.TestCase):
             self.assertEqual(cmd[cmd.index('--chem') + 1], '1')
         self.assertFalse(self.out.exists())
 
+    def test_chemistry_telemetry(self):
+        self.spec.write_text(json.dumps({'solver': 'odw2d_gpu', 'options': {'chem': True}}))
+
+        def gpu(cmd, cwd, **kwargs):
+            result = fake_solver(cmd, cwd, **kwargs)
+            if '--dry_run' not in cmd:
+                path = Path(cwd)/'perf.json'
+                values = json.loads(path.read_text())
+                values.update(chem_strict=False, chem_max_substeps=8, chem_forced=9, chem_forced_fg=2,
+                              chem_first_forced_step=3, chem_first_forced_grid='fg', chem_first_forced_cell=4)
+                path.write_text(json.dumps(values))
+            return result
+
+        warning = io.StringIO()
+        with patch('subprocess.run', side_effect=gpu), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(warning):
+            self.assertEqual(case.main(['run', str(self.spec), '--out-dir', str(self.out)]), 0)
+        self.assertIn('warning: chem_forced=9', warning.getvalue())
+        with (self.out/'summary.csv').open(newline='') as stream:
+            row, = csv.DictReader(stream)
+        self.assertEqual(row['chem_forced'], '9')
+        self.assertEqual(row['chem_first_forced_grid'], 'fg')
+        self.assertEqual(row['chem_forced_fg'], '2')
+        self.assertEqual(row['chem_strict'], 'False')
+
     def test_device_plan(self):
         spec = ROOT / 'examples/h2_sweep.json'
         args = ['plan', str(spec), '--devices']

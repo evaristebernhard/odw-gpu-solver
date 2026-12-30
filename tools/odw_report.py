@@ -8,6 +8,11 @@ from pathlib import Path
 import re
 import sys
 
+if __package__:
+    from .chem_metrics import chemistry_metrics
+else:
+    from chem_metrics import chemistry_metrics
+
 LOGS = {'history': 'history.csv', 'points': 'points.csv', 'surfaces': 'surfaces.csv'}
 LABELS = {'step', 'time_s', 'name', 'kind', 'grid', 'cell', 'axis'}
 NUMERIC = ('n_cells', 'steps', 'final_time', 'wall_s', 'ms_per_step', 'mcups',
@@ -244,7 +249,11 @@ def read_results(folder, entry, points, cells):
                 entry['zones'] = field_zones(path, cells)
 
 
-def set_metrics(entry, values, where):
+def set_metrics(entry, values, where, *, csv=False):
+    chemistry = chemistry_metrics(values, where, csv=csv)
+    if any(key in entry and entry[key] != value for key, value in chemistry.items()):
+        raise ValueError(f'{where}: chemistry diagnostics disagree with summary')
+    entry.update(chemistry)
     if values.get('device_id') not in (None, ''):
         ordinal = str(values['device_id'])
         if not re.fullmatch(r'[0-9]+', ordinal):
@@ -294,7 +303,7 @@ def batch_cases(folder, summary, previous):
         params = {k[6:]: v for k, v in row.items() if k.startswith('param_')}
         entry = {'id': ident, 'status': row['status'], 'params': params}
         entries[ident] = entry
-        set_metrics(entry, row, where)
+        set_metrics(entry, row, where, csv=True)
         if row['status'] == 'reused':
             # Reused results can reside outside this batch. Only follow an
             # explicit user-supplied root, never arbitrary paths from CSV.
@@ -372,7 +381,8 @@ def select_view(data, view, field):
         data['view'] = view
         return
     if view == 'cases':
-        keys = {'n_cells', 'final_step', 'final_time', 'wall_s', 'ms_per_step', 'mcups', 'est_mem_mb'}
+        keys = {'n_cells', 'final_step', 'final_time', 'wall_s', 'ms_per_step', 'mcups', 'est_mem_mb',
+                'chem_forced', 'chem_forced_fg'}
         available = {k for k in keys if len(jobs) > 1 and any(k in job for job in jobs)}
     else:
         available = {key for group in jobs[0].get(view, []) for key in group['values']}

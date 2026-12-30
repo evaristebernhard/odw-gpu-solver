@@ -80,6 +80,17 @@ python3 tools/odw_report.py "$out/probes" -o "$out/probes.html" --view points --
 
 在 `rates.html` 或 `probes.html` 点击“查看放热率”。`heat_release_W_m3` 是总化学放热率，单位 W/m³。选择反应器或测点可查看末次采样时各反应的贡献。橙色表示放热，蓝色表示吸热。反应序号与导出机理中的顺序一致，从 1 开始。
 
+### 预检化学子步设置
+
+```bash
+python3 tools/odw_case.py check examples/probe_rates_gpu.json --bin-dir "$bin" \
+  --set chem_max_substeps=32 --set chem_strict=1
+```
+
+这条命令只检查配置。正式推进时，三个 GPU 程序默认每次反应源项更新最多用 16 个子步。如果最后一个子步需强制走完剩余时间，程序会在结束时告警。上例把上限改为 32，并要求遇到这种情况时停止。两个参数都要在续算时保持一致。
+
+先看 `perf.json` 或批量 `summary.csv` 的 `chem_forced`。非零时，离线报告会标出首次发生的步号、网格和单元。可用更小的外层时间步做对照。详见[计数与回放规则](README_CN.md#gpu-化学子步上限)。
+
 ## 3. 按需选择检查范围
 
 | 命令 | 做什么 |
@@ -88,7 +99,7 @@ python3 tools/odw_report.py "$out/probes" -o "$out/probes.html" --view points --
 | `make BUILD_DIR=build/cuda check-rates-gpu` | 对照 4 个单温和 48 个双温初态的速率与放热率。单温基准用 Cantera，双温修正另用双精度公式。需 Cantera 和 NumPy，不推进时间 |
 | `make BUILD_DIR=build/cuda check-custom-rates-gpu` | 在临时目录编译零维 GPU 测试机理，核对可逆、不可逆、第三体与 Troe 反应。需 Cantera、NumPy 和 PyYAML，不推进时间 |
 | `make -j2 BUILD_DIR=build/cuda check-quick-gpu` | 含上面的构建检查，每次最多 12 步，关闭化学反应，含独立 V-T 弛豫 |
-| `make BUILD_DIR=build/cuda check-sources-gpu` | 小规模 GPU 化学源项检查，包含零维、二维、三维相同初态下的单步对照 |
+| `make BUILD_DIR=build/cuda check-sources-gpu` | GPU 化学源项单步对照，以及强制完成、严格模式、重叠网格和断点回放测试。触发子步上限的高压状态只用于检查代码路径 |
 | `make -j2 check-sod-gpu` | 在独立目录构建单组分空气机理，用解析解检查二维和三维无反应激波管。需 PyYAML |
 
 这些检查用于找出代码回归。短步、低分辨率数据不能判定点火、爆轰稳定性、网格收敛性或实际性能。

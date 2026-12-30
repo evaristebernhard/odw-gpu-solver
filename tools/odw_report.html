@@ -23,6 +23,7 @@ h1{font-size:clamp(23px,3vw,32px);line-height:1.25;letter-spacing:-.025em;margin
 .title{padding:27px 0 19px;gap:16px}.title>div:first-child{flex:1;min-width:220px}
 .muted,.hint{font-size:13px;color:var(--muted)}.hint{margin-top:15px;line-height:1.7}
 .chip{padding:5px 11px;border-radius:5px;font-size:13px;font-weight:650;color:#01685c;background:#dff3ed}.chip.warning{background:#fff0d2;color:#8a470a}
+.notice{border-left:4px solid #c47904;background:#fff2da;color:#70420a;padding:12px 16px;margin:12px 0 0;border-radius:4px;font-size:14px;overflow-wrap:anywhere}
 .metrics{display:grid;grid-template-columns:repeat(4,1fr);background:white;border:1px solid var(--line);border-radius:11px;padding:17px 0}
 .metric{padding:0 24px;border-left:1px solid var(--line);min-width:0}.metric:first-child{border:0}.metric strong{display:block;font-size:clamp(18px,2.3vw,26px);font-weight:620;line-height:1.35;letter-spacing:-.02em;overflow-wrap:anywhere}.unit{font-size:13px;letter-spacing:0;color:var(--muted);font-weight:450}
 nav{gap:24px;margin:18px 0 14px;border-bottom:1px solid #ccd7df}
@@ -84,6 +85,7 @@ ODW <small id="brand">流场报告</small></div><div class="grow"></div><span id
 <div class="row title"><div><h1 id="title"></h1><p class="muted" id="meta"></p></div>
 <span id="status" class="chip"></span><select id="case" aria-label="Case"></select></div>
 <div id="metrics" class="metrics"></div>
+<div class="notice" role="status" id="chem-warning" hidden></div>
 <nav id="tabs" aria-label="Data"></nav>
 <section class="panel" id="view"></section>
 <footer id="footer"></footer>
@@ -139,6 +141,18 @@ function renderHeader(){
   const gpu=[j.device_id==null?'':'GPU '+j.device_id,j.gpu_name,j.compute_capability?'CC '+j.compute_capability:''].filter(Boolean).join(' · ');
   text('meta',[j.id,params(j),j.reason,gpu].filter(Boolean).join('   /   '));
   text('status',status(j));$('status').className='chip'+(['pending','failed','paused'].includes(j.status)?' warning':'');
+  const notice=$('chem-warning'),batch=state.tab==='cases'&&report.cases.length>1;
+  const affected=(batch?report.cases:[j]).filter(c=>c.chem_forced>0);
+  notice.hidden=!affected.length;
+  if(affected.length){
+    const c=affected[0],grid=({fg:t('前景网格单元','foreground cell'),bg:t('背景网格单元','background cell'),reactor:t('反应器','reactor')})[c.chem_first_forced_grid];
+    const site=grid+' '+c.chem_first_forced_cell;
+    const message=batch?t(affected.length+' 组算例因化学子步上限强制完成了源项更新。选择算例查看首次发生的位置。',
+      affected.length+(affected.length===1?' case':' cases')+' required a forced final chemistry substep. Select a case to inspect its first event.'):
+      t('化学子步上限为 '+c.chem_max_substeps+'。有 '+integer(c.chem_forced)+' 次源项更新强制完成最后一个子步。首次发生在第 '+c.chem_first_forced_step+' 步，'+site+'。请检查时间步敏感性。',
+        'The chemistry limit of '+c.chem_max_substeps+' forced a final substep in '+integer(c.chem_forced)+(c.chem_forced===1?' source update.':' source updates.')+' First event at step '+c.chem_first_forced_step+', '+site+'. Check time-step sensitivity.');
+    notice.textContent=message;
+  }
   $('case').hidden=report.cases.length===1;
   options($('case'),report.cases.map((c,i)=>[i,[c.id,params(c)].filter(Boolean).join(' · ')]),state.index,selectCase);
   const cards=[[t('网格单元','Cells'),integer(j.n_cells),''],[t('当前步','Current step'),integer(j.final_step??h?.step??j.steps),''],
@@ -165,10 +179,15 @@ function selectCase(index){
   render();
 }
 function render(){
-  state.redraw=null;renderHeader();
+  state.redraw=null;
   const j=job(),names=tabNames();
   const tabs=Object.keys(names).filter(k=>k==='cases'?report.cases.length>1:j[k]?.length);
+  if(tabs.length===1&&tabs[0]==='cases'){
+    names.summary=t('运行摘要','Run summary');
+    tabs.unshift('summary');
+  }
   if(!tabs.includes(state.tab))state.tab=tabs[0]||'';
+  renderHeader();
   $('tabs').replaceChildren();
   for(const id of tabs){
     const b=button(names[id],()=>{state.tab=id;state.muted.clear();render()},id===state.tab);
@@ -181,7 +200,7 @@ function render(){
   if(state.tab==='zones')fieldView(ui);
   else if(state.tab==='quality')qualityView(ui);
   else if(state.tab==='cases')batchView(ui);
-  else if(state.tab)signalView(ui);
+  else if(state.tab&&state.tab!=='summary')signalView(ui);
   else{
     heading.textContent=t('运行摘要','Run summary');
     meta.textContent=t('此目录没有可用的采样数据，详见原始运行日志。','No recorded samples are available. See the original run log.');
@@ -351,10 +370,11 @@ function qualityView(ui){
 function summaryTable(root,jobs){
   const paramKeys=[...new Set(jobs.flatMap(j=>Object.keys(j.params)))];
   const devices=jobs.some(j=>j.device_id!=null);
-  table(root,[t('算例','Case'),t('状态','Status'),...(devices?['GPU']:[]),...paramKeys,t('单元','Cells'),t('当前步','Step'),
+  const forced=jobs.some(j=>j.chem_forced!=null);
+  table(root,[t('算例','Case'),t('状态','Status'),...(devices?['GPU']:[]),...(forced?[t('强制完成次数','Forced updates')]:[]),...paramKeys,t('单元','Cells'),t('当前步','Step'),
     t('物理时间 / μs','Time / μs'),t('耗时 / s','Wall / s'),'MCUPS',t('内存 / MB','Memory / MB')],
     jobs.map((j,i)=>[button(j.id,()=>selectCase(report.cases.indexOf(j)),j===job()),status(j),
-      ...(devices?[j.device_id==null?'—':String(j.device_id)]:[]),...paramKeys.map(k=>j.params[k]),
+      ...(devices?[j.device_id==null?'—':String(j.device_id)]:[]),...(forced?[integer(j.chem_forced)]:[]),...paramKeys.map(k=>j.params[k]),
       integer(j.n_cells),integer(j.final_step??j.steps),j.final_time==null?null:j.final_time*1e6,j.wall_s,j.mcups,j.est_mem_mb]));
 }
 function bars(root,items){
@@ -373,7 +393,7 @@ function batchView(ui){
   const jobs=report.cases;
   ui.heading.textContent=t('批次对比','Batch comparison');
   ui.meta.textContent=jobs.length+t(' 组算例 · 点击编号查看记录',' cases · Select an ID to inspect its samples');
-  const keys=['n_cells','final_step','final_time','wall_s','ms_per_step','mcups','est_mem_mb'].filter(k=>jobs.some(j=>j[k]!=null));
+  const keys=['n_cells','final_step','final_time','wall_s','ms_per_step','mcups','est_mem_mb','chem_forced','chem_forced_fg'].filter(k=>jobs.some(j=>j[k]!=null));
   if(keys.length){
     const metric=metricSelect(ui,keys,'est_mem_mb');
     bars(ui.view,jobs.filter(j=>j[metric]!=null).map((j,i)=>({name:j.id,v:j[metric],color:palette[i%palette.length]})));

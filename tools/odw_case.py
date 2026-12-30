@@ -17,6 +17,11 @@ import sys
 import tempfile
 import time
 
+if __package__:
+    from .chem_metrics import CHEM_FIELDS, chemistry_metrics
+else:
+    from chem_metrics import CHEM_FIELDS, chemistry_metrics
+
 ROOT = Path(__file__).resolve().parents[1]
 SOLVERS = {f'odw{d}d_{b}' for d in (2, 3) for b in ('cpu', 'gpu')}
 FILES = {'grid', 'inflow_csv', 'msh', 'mesh_file', 'polymesh', 'bc_file', 'restart_load'}
@@ -338,6 +343,8 @@ def read_metrics(folder, job):
                 or (reason == 'init_only') != ('--init_only' in job['argv'])):
             raise ValueError('invalid progress in performance report')
         values.update({key: perf[key] for key in PROGRESS})
+    if perf['binary'].endswith('_gpu'):
+        values.update(chemistry_metrics(perf, folder/'perf.json'))
     if not job.get('reuse_from') and '--restart_save' in job['argv'] and not (folder / 'state.odwrst').is_file():
         raise ValueError('solver did not write the requested checkpoint')
     return values
@@ -421,7 +428,7 @@ def run_batch(jobs, target, case, keep_going, files=None):
     failed = paused = False
     axes = ['param_' + key for key in jobs[0]['sweep']]
     with (target / 'summary.csv').open('x', encoding='utf-8', newline='') as out:
-        gpu_info = GPU_INFO if Path(jobs[0]['argv'][0]).name.endswith('_gpu') else ()
+        gpu_info = GPU_INFO + CHEM_FIELDS if Path(jobs[0]['argv'][0]).name.endswith('_gpu') else ()
         writer = csv.DictWriter(out, fieldnames=['id', 'status', *axes, *METRICS, *PROGRESS, *gpu_info,
                                                  'process_s', 'result_dir', 'error'])
         writer.writeheader()
@@ -432,6 +439,10 @@ def run_batch(jobs, target, case, keep_going, files=None):
             writer.writerow(row)
             out.flush()
             print(row['id'], row['status'], row.get('error', ''), flush=True)
+            if row.get('chem_forced'):
+                print(row['id'], f"warning: chem_forced={row['chem_forced']}",
+                      f"first step={row['chem_first_forced_step']} grid={row['chem_first_forced_grid']}",
+                      f"cell={row['chem_first_forced_cell']}", file=sys.stderr, flush=True)
     return 1 if failed else 3 if paused else 0
 
 

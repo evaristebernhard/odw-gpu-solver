@@ -66,6 +66,32 @@ class TestReport(unittest.TestCase):
         self.assertEqual(fields['rop_rev_1_kmol_m3_s'][-1][2], 2.5)
         self.assertIn('"field":"rop_rev_1_kmol_m3_s"', report.render(data, True))
 
+    def test_chemistry_warnings_and_counters(self):
+        (self.root/'summary.csv').write_text(
+            'id,status,chem_max_substeps,chem_strict,chem_forced,chem_forced_fg,'
+            'chem_first_forced_step,chem_first_forced_grid,chem_first_forced_cell\n'
+            'case-0001,reused,16,False,4,0,1,bg,0\n'
+            'case-0002,ok,32,True,0,0,,,\n'
+            'case-0003,ok,,,,,,,\n')
+        data = report.collect(self.root)
+        report.select_view(data, 'cases', 'chem_forced')
+        a, b, old = data['cases']
+        self.assertEqual(a['chem_forced'], 4)
+        self.assertEqual(a['chem_first_forced_cell'], 0)
+        self.assertTrue(b['chem_strict'])
+        self.assertNotIn('chem_first_forced_grid', b)
+        self.assertNotIn('chem_forced', old)
+        good = dict(chem_strict=False, chem_max_substeps=8, chem_forced=5, chem_forced_fg=2,
+                    chem_first_forced_step=1, chem_first_forced_grid='fg', chem_first_forced_cell=3)
+        with self.assertRaisesRegex(ValueError, 'disagree with summary'):
+            report.set_metrics(a, good, 'perf.json')
+        for change in (dict(chem_strict=True), dict(chem_forced_fg=6), dict(chem_first_forced_step=0),
+                       dict(chem_max_substeps=2**31), dict(chem_forced=2**64), dict(steps=0),
+                       dict(chem_forced_fg=0), dict(chem_max_substeps=1.5), dict(chem_forced=True),
+                       dict(chem_first_forced_grid='bad'), dict(n_cells=3), dict(final_step=0)):
+            with self.assertRaises(ValueError):
+                report.set_metrics({}, {**good, **change}, 'bad metrics')
+
     def test_device_records_in_completion_order(self):
         manifest = dict(jobs=[dict(id='case-0001'), dict(id='case-0002')])
         (self.root/'manifest.json').write_text(json.dumps(manifest))

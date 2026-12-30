@@ -35,7 +35,7 @@
 | `make check-quick-gpu` | GPU 预检，加上每次最多 12 步的无反应短回归，含 V-T 弛豫 |
 | `make check-rates-gpu` | 用 Cantera 和 NumPy 静态核对 4 个单温和 48 个双温状态的正逆速率、净生成率及放热率 |
 | `make check-custom-rates-gpu` | 在独立临时目录编译零维 GPU 测试机理，核对可逆、不可逆、第三体和 Troe 反应。需 Cantera、NumPy 和 PyYAML |
-| `make check-sources-gpu` | GPU 零维反应器检查，并在零维、二维、三维各做一次相同的静止源项更新 |
+| `make check-sources-gpu` | GPU 零维反应器检查，零维、二维、三维相同初态下的静止源项对照，以及化学子步上限的单步测试，包含重叠网格和断点回放 |
 | `make check` | 追加小规模 CPU 反应器、续算和历史记录测试 |
 | `make check-gpu` | 仅 CUDA，追加有反应的断点和历史记录测试 |
 | `make check-gpu-inspect` | 单独编译离线检查工具并读取 CUDA 零步断点 |
@@ -199,7 +199,7 @@ make check-inspect
 
 在二维或三维 GPU 程序上加 `--point_rates 1`，可把选中单元的瞬时组分净生成率和各反应净进度速率写入同一份测点 CSV。字段顺序、单位与零维 `--rates 1` 一致。可对[重叠网格示例](examples/probe_rates_gpu.json)执行 `init`，也可在兼容的检查点上用 `--restart_load ... --init_only 1` 补采新测点。
 
-速率由采样时的守恒量和振动温度计算，保留双温修正，不乘 PaSR 混合因子，不包括输运和子步限制。内置机理的化学核在低于 450 K 时返回零。需打开化学反应，不能同时使用 `--vt_only 1`。关闭此选项时不分配速率缓冲区。开启后每个测点新增 `8 × (组分数 + 2 × 反应数 + 1)` 字节设备内存，内置机理每个测点为 384 字节。
+速率由采样时的守恒量和振动温度计算，保留双温修正，不乘 PaSR 混合因子，不包括输运和子步限制。内置机理的化学核在低于 450 K 时返回零。需打开化学反应，不能同时使用 `--vt_only 1`。关闭此选项时不分配速率缓冲区。开启后每个测点新增 `8 × (组分数 + 2 × 反应数 + 1)` 字节设备内存，启用 `--rate_pairs 1` 再增加 `16 × 反应数` 字节。内置机理两种配置分别为 384 和 688 字节。
 
 ```bash
 ./odw2d_gpu --dx 1e-4 --init_only 1 --point_csv points.csv \
@@ -336,6 +336,16 @@ python3 tools/odw_report.py rates.csv -o rates.html --view reactors --field omeg
 零维 GPU 使用 `--rates 1 --rate_pairs 1`，二维和三维 GPU 测点使用 `--point_rates 1 --rate_pairs 1`。[三维测点示例](examples/probe_rates_gpu.json)已开启此选项。默认关闭，打开后在 CSV 末尾按机理顺序为每个反应追加 `rop_fwd_序号_kmol_m3_s` 和 `rop_rev_序号_kmol_m3_s`。每个反应器或测点的每条反应额外占用 16 字节显存和 16 字节主机缓冲区。
 
 两个方向都计入相应的浓度、第三体、压力相关和温度修正，未乘 PaSR 混合因子。不可逆反应的逆向值为零。正逆速率都很大时，净值也可能接近零。请用求解器直接输出的 `rop_序号_kmol_m3_s` 读取净值，手动相减可能受浮点舍入影响。离线报告中的“正逆速率”展示末次采样，按两个方向之和排序，每行色条表示该反应内部的正逆占比。
+
+### GPU 化学子步上限
+
+三个 CUDA 程序默认采用 `--chem_max_substeps 16 --chem_strict 0`。每次更新反应源项时，每个反应器或单元独立使用这一上限。更改策略要求启用化学反应。二维和三维把非默认策略写入断点指纹，续算时需保持相同设置。默认策略保留原有断点兼容性。
+
+到达最后一个允许的子步时，若按当前建议步长执行后仍会剩余超过 1e-18 秒，默认用这一个子步走完剩余时间，并在结束时告警。启用 `--chem_strict 1` 后，程序会在执行过大的子步之前报错，指出步号和位置，以非零状态退出。可以减小零维的 `--dt` 或流场的 `--dt_max`，也可以提高子步上限（正整数），再检查时间步敏感性。告警数为零也不能证明时间精度达标。
+
+- 加 `--perf_json perf.json` 会写入策略和 `chem_forced`，统计**本次调用**中强制完成的源项更新次数。前景子循环和内部回放的每次实际更新都计数。二维、三维的 `chem_forced_fg` 已包含在总数内。计数不随采样间隔变化，不从断点继承。
+- 如果总数大于零，`chem_first_forced_step` 表示最早的外层步号，从 1 开始。同一步内优先选背景，再取最小编号。网格名见 `chem_first_forced_grid`（`bg`、`fg` 或 `reactor`），网格内单元编号或反应器行号见 `chem_first_forced_cell`，从 0 开始。零维 CSV 的 `substep_cap_hits` 还包括恰好在最后一次调用正常完成的步。
+- GPU 批量算例在 `summary.csv` 中保留这些指标，复用已完成算例时沿用原记录。[离线报告](tools/odw_report.py)可用 `--view cases --field chem_forced` 比较各算例。空白表示无该项数据。
 
 ### 双温反应速率与断点兼容性
 
