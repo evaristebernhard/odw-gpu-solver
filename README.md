@@ -106,6 +106,18 @@ Checkpoint format v2 checks species and reactions, parsed inlet profiles, grid c
 
 Run `python3 tests/v03_reliability_probes_checks.py` after building all four default targets.
 
+## Time histories at named points
+
+```bash
+./odw2d_cpu --dx 1e-4 --init_only 1 --point_csv points.csv \
+    --point_probe left:0.00105,0.00155 --point_probe right:0.00505,0.00155 \
+    --point_max_dist 8e-5 --point_every 10
+```
+
+Use `name:x,y,z` in 3D. Coordinates and the optional maximum distance are in metres. The solver selects the nearest active cell in either grid, excluding holes and interpolation receivers. Preflight reports the cell centre and offset. Equidistant cells are resolved in background then foreground storage order. The probe follows that cell during rigid ALE translation. Each row records the actual moving centre, initial offset, density, pressure, T, Tv, velocity, Mach and all species mass fractions. CUDA gathers just the selected samples.
+
+The first and last states are always included. The default interval is 100 accepted background steps, independent of the history and checkpoint intervals. Replayed steps are skipped. The case runner accepts a `point_probe` list and generates `points.csv`. See the [2D](examples/initial_regions.json) and [3D](examples/thermal_inlet.yaml) examples.
+
 ## Run history and uniform initial conditions
 
 All four flow binaries accept `--Ma1` (nonnegative Mach number) and `--p1` (positive static pressure in Pa) in addition to `--T1`, `--theta` and mixture controls. To monitor a run without writing a flow snapshot every few steps, use

@@ -15,6 +15,10 @@ options:
   tend: 1.0e-6
   max_steps: 20
   history_every: 5
+  point_probe:
+    - "upstream:0.00075,0.00125,0.0001"
+    - "downstream:0.00525,0.00125,0.0001"
+  point_every: 2
   restart_every: 10
   plane_probe:
     - "inlet_cut:x=0.001"

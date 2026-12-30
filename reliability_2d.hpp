@@ -1,6 +1,7 @@
 #pragma once
 #include "restart_io.hpp"
 #include "run_history.hpp"
+#include "point_probe.hpp"
 #include "curvilinear_grid.cuh"
 #include "options_2d.hpp"
 
@@ -23,6 +24,45 @@ inline void initial_2d(const SimConfig& cfg, const MechParams& mp,
     if (nf) apply_boxes_2d(field, nf, true, check_only, fg.u, fg.tv, fg.peak, centre);
     field.report();
 }
+
+template<class Centre, class Active>
+inline void locate_points_2d(reliability::PointLog& points, const SimConfig& cfg,
+                             const CurvilinearGridHost& grid, int nx, size_t n, size_t nf,
+                             Centre fg_centre, Active active) {
+    if (!points.enabled()) return;
+    for (size_t i = 0; i < n; ++i) {
+        if (nf && !active(i, false)) continue;
+        const double x = grid.xc.empty() ? (i % nx + .5) * cfg.dx : grid.xc[i];
+        const double y = grid.yc.empty() ? (i / nx + .5) * cfg.dx : grid.yc[i];
+        points.consider(i, false, x, y);
+    }
+    for (size_t i = 0; i < nf; ++i) {
+        if (!active(i, true)) continue;
+        double x, y;
+        fg_centre(i, x, y);
+        points.consider(i, true, x, y);
+    }
+    points.verify(cfg.run);
+}
+
+struct Points2D {
+    const MechParams* mp;
+    const double *bg, *fg, *bg_tv, *fg_tv;
+    size_t nb, nf;
+    bool neq;
+    ODW_HD reliability::PointValues operator()(reliability::PointIndex index) const {
+        const size_t i = index.cell, n = index.foreground ? nf : nb;
+        const auto* u = index.foreground ? fg : bg;
+        double state[NVAR], a;
+        for (int k = 0; k < NVAR; ++k) state[k] = u[k * n + i];
+        reliability::PointValues q{};
+        q.T = 1000.;
+        q.Tv = (index.foreground ? fg_tv : bg_tv)[i];
+        conserved_to_primitive(*mp, state, neq, q.rho, q.Y, q.u, q.v, q.p, q.T, q.Tv, a);
+        q.mach = sqrt(q.u * q.u + q.v * q.v) / a;
+        return q;
+    }
+};
 
 struct History2D {
     const MechParams* mp;

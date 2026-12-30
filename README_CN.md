@@ -92,6 +92,19 @@ python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/prev
 
 编译四个默认目标后，运行 `python3 tests/v03_reliability_probes_checks.py` 验证。
 
+## 指定坐标的测点时间序列
+
+```bash
+./odw2d_cpu --dx 1e-4 --init_only 1 --point_csv points.csv \
+    --point_probe left:0.00105,0.00155 --point_probe right:0.00505,0.00155 \
+    --point_max_dist 8e-5 --point_every 10
+```
+
+- 三维使用 `名称:x,y,z`。名称以英文字母开头，可包含数字、点、下划线及短横线。坐标和可选的最大允许偏移量单位均为米。
+- 预检会打印最近的有效单元中心、单元编号和距离，跳过重叠网格的洞区和插值接收区。等距时先选背景，再按存储先后选取。网格刚体平移时，测点随网格移动。CSV 记录实际单元中心、初始偏移距离、密度、压力、T、Tv、三向速度、马赫数及全部组分质量分数。
+- 起始状态、每个采样步和末步都会输出。默认间隔为 100 个累计背景步，和全场历史、断点保存的间隔互相独立。续算时跳过内部重算的旧步。CUDA 只复制选中单元的采样结果。
+- 算例文件用 `point_probe` 列表，批量工具自动生成 `points.csv` 并在预检清单里保留测点映射。见[二维示例](examples/initial_regions.json)和[三维示例](examples/thermal_inlet.yaml)。
+
 ## 运行历史与统一来流参数
 
 二维和三维 CPU、GPU 程序均支持 `--Ma1`（非负马赫数）、`--p1`（静压，Pa）、`--T1` 和 `--theta`。长算例可减少全场快照，另存一份可实时读取的 CSV。

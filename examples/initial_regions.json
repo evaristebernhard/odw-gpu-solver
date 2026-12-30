@@ -15,6 +15,13 @@
     "dt_max": 1e-8,
     "snap": 0,
     "history_every": 5,
+    "point_probe": [
+      "left:0.00105,0.00155",
+      "centre:0.00305,0.00155",
+      "right:0.00505,0.00155"
+    ],
+    "point_every": 2,
+    "point_max_dist": 0.00008,
     "restart_every": 10,
     "out_fmt": "both"
   }

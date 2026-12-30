@@ -859,15 +859,33 @@ inline int solve(const Options& o) {
         if (o.ov.enabled) apply_boxes_3d(field, ov.fg, fg, true, check_only, kw, rho);
         field.report();
     }
+    reliability::PointLog points(s.run, 3);
+    if (points.enabled()) {
+        auto locate = [&](const Mesh3D& grid, const vector<int>& mask, bool foreground) {
+            for (int i = 0; i < grid.ncells; ++i)
+                if (mask.empty() || mask[i] == Active)
+                    points.consider(i, foreground, grid.xc[i], grid.yc[i], grid.zc[i]);
+        };
+        locate(m, ov.bg_iblank, false);
+        if (o.ov.enabled) locate(ov.fg, ov.fg_iblank, true);
+        points.verify(s.run);
+        points.open(s.run);
+    }
     reliability::History log;
     log.open(s.run, m.ncells);
-    auto sample = [&] {
+    auto sample = [&](bool endpoint = true) {
 #ifdef __CUDACC__
         const double* volume = d.g.volume;
 #else
         const double* volume = m.V.data();
 #endif
-        log.sample(step, time, History3D{d.base.u, d.tv, volume, &mp, d.neq});
+        if (endpoint || s.run.history_due(step))
+            log.sample(step, time, History3D{d.base.u, d.tv, volume, &mp, d.neq});
+        if (points.enabled() && (endpoint || s.run.point_due(step))) {
+            const double freq = 6.28318530717958647692 * s.move_freq;
+            const double dy = s.move_vy * time + (freq > 0 ? s.move_amp * (1. - cos(freq * time)) / freq : 0.);
+            points.sample(step, time, dy, Points3D{d.base.u, fg.base.u, d.tv, fg.tv, &mp, d.neq});
+        }
     };
     auto transfer = [&](restart::Frame& f, bool load, bool history = false) {
         transfer3d(f, cp.layout.count(), load, history, d, fg, m, ov, time, step);
@@ -884,12 +902,14 @@ inline int solve(const Options& o) {
     size_t cells = size_t(m.ncells) + ov.fg.ncells;
 #ifdef __CUDACC__
     gpu::Runner runner(mem, o, d, fg, to_fg, to_bg, nfg, nbg, time, step);
-    reliability::Performance perf("odw3d_gpu", cells, mem.bytes + reliability::History::bytes(s.run, m.ncells));
+    reliability::Performance perf("odw3d_gpu", cells,
+                                  mem.bytes + points.bytes() + reliability::History::bytes(s.run, m.ncells));
     std::cout << "CUDA solver buffers (bytes)=" << perf.bytes << std::endl;
 #else
     size_t bytes = mem.bytes + host_bytes3d(m, ov, layout, s, vt);
     if (!s.run.load.empty() || !s.run.save.empty()) bytes += 2 * cp.layout.count() * sizeof(double);
-    reliability::Performance perf("odw3d_cpu", cells, bytes + reliability::History::bytes(s.run, m.ncells));
+    reliability::Performance perf("odw3d_cpu", cells,
+                                  bytes + points.bytes() + reliability::History::bytes(s.run, m.ncells));
     std::cout << "OpenMP threads=" << omp_get_max_threads() << std::endl;
 #endif
     if (mem.plan) {
@@ -954,7 +974,7 @@ inline int solve(const Options& o) {
 #endif
         ms += std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
         bool final_step = time >= s.t_end || step == s.max_steps;
-        if (final_step || s.run.sample_due(step)) sample();
+        if (final_step || s.run.sample_due(step)) sample(final_step);
         if (!final_step && cp.due(s.run, step)) checkpoint();
         // 背景与前景共用同一快照时间，VTK 分开写，Tecplot 追加区域。
         if (time >= next_snap || final_step) {

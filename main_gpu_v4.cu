@@ -776,9 +776,13 @@ int main(int argc, char** argv) try {
     auto fg_centre = [&](size_t i, double& x, double& y) {
         ov.fg_center(i % ov.fg_nx, i / ov.fg_nx, x, y);
     };
+    reliability::PointLog points(cfg.run, 2);
+    locate_points_2d(points, cfg, curv_host, nx, n, nf, fg_centre, [&](size_t i, bool fg) {
+        return (fg ? overset_fg_kind(ov, i) : overset_bg_kind(ov, i)) == overset_detail::field;
+    });
     const size_t history_bytes = cfg.run.save.empty() ? 0 : cp.layout.count() * sizeof(double);
     reliability::Performance perf("odw2d_gpu", n + nf,
-                                  history_bytes + reliability::History::bytes(cfg.run, n) +
+                                  history_bytes + points.bytes() + reliability::History::bytes(cfg.run, n) +
                                   device_bytes2d(options, nx, ny, nf, vt.bytes(), curv_host));
     if (cfg.run.dry) {
         initial_2d(cfg, mp, curv_host, nx, n, nf, fg_centre);
@@ -956,10 +960,15 @@ int main(int argc, char** argv) try {
     check_state();
     reliability::History log;
     log.open(cfg.run, n);
-    auto sample = [&](int accepted, double time) {
-        log.sample(accepted, time, History2D{d_mp_dev, d_U, d_Tv, curv_dev.d_area, n, cfg.dx, cfg.is_neq});
+    points.open(cfg.run);
+    auto sample = [&](int accepted, double time, double wall, bool endpoint = true) {
+        if (endpoint || cfg.run.history_due(accepted))
+            log.sample(accepted, time, History2D{d_mp_dev, d_U, d_Tv, curv_dev.d_area, n, cfg.dx, cfg.is_neq});
+        if (endpoint || cfg.run.point_due(accepted))
+            points.sample(accepted, time, wall, Points2D{d_mp_dev, d_U, ov.d_U_fg, d_Tv, ov.d_Tv_fg,
+                                                        n, nf, cfg.is_neq});
     };
-    sample(step, h_time);
+    sample(step, h_time, y_wall);
     if (cfg.run.conservation) totals2d("initial", d_U, n, cfg.dx, curv_host);
     if (!cfg.run.init_only && !cfg.run.load.empty() && cp.resume(cfg.t_end, cfg.max_steps)) transfer(cp.previous, true);
     const int first = step;
@@ -1292,7 +1301,8 @@ int main(int argc, char** argv) try {
                 time += std::min(dt, cfg.t_end - time);
                 if (b < batch && (cp.due(cfg.run, step + b) || cfg.run.sample_due(step + b))) {
                     check_state();
-                    if (cfg.run.sample_due(step + b)) sample(step + b, time);
+                    if (cfg.run.sample_due(step + b))
+                        sample(step + b, time, y_wall + wy_now * (time - prev_time), false);
                     if (cp.due(cfg.run, step + b))
                         checkpoint(step + b, time, y_wall + wy_now * (time - prev_time));
                 }
@@ -1302,7 +1312,7 @@ int main(int argc, char** argv) try {
         y_wall += wy_now * (h_time - prev_time);
         if (should_continue() && (cp.due(cfg.run, step) || cfg.run.sample_due(step))) {
             check_state();
-            if (cfg.run.sample_due(step)) sample(step, h_time);
+            if (cfg.run.sample_due(step)) sample(step, h_time, y_wall, false);
             if (cp.due(cfg.run, step)) checkpoint(step, h_time, y_wall);
         }
         if (should_continue() && step % sync_batch && h_time < next_snap) continue;
@@ -1347,7 +1357,7 @@ int main(int argc, char** argv) try {
         }
     }
 
-    sample(step, h_time);
+    sample(step, h_time, y_wall);
     const double seconds = std::chrono::duration<double>(reliability::Clock::now() - wall0).count();
     perf.write(cfg.run.perf, step - first, h_time, seconds, double(step - first) * (n + nf * ov_substeps));
     if (cfg.run.conservation) totals2d("final", d_U, n, cfg.dx, curv_host);

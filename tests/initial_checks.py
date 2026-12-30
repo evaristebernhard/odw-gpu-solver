@@ -138,6 +138,12 @@ def case_runner(tmp, backend):
     assert job['initial_regions'] == ['init_box=1 bg_cells=800 fg_cells=0',
                                       'init_box=2 bg_cells=200 fg_cells=0']
     folder = target / job['id']
+    assert len(job['probes']) == 3
+    with (folder / 'points.csv').open(newline='') as f:
+        points = list(csv.DictReader(f))
+    assert [r['name'] for r in points] == ['left', 'centre', 'right']
+    for point, T in zip(points, [800, 1500, 600]):
+        near(float(point['T_K']), T)
     for name in ('flow_neq_init.vtk', 'flow_neq_init.dat', 'state.odwrst', 'history.csv'):
         assert (folder / name).is_file(), name
     with (target / 'summary.csv').open(newline='') as f:

@@ -19,10 +19,11 @@
 
 namespace reliability {
 struct Options {
-    std::string save, load, perf, history;
-    std::vector<std::string> inputs;
+    std::string save, load, perf, history, point_csv;
+    std::vector<std::string> inputs, point_specs;
     bool dry = false, init_only = false, conservation = false;
-    int restart_every = 0, history_every = 0;
+    int restart_every = 0, history_every = 0, point_every = 0;
+    double point_max_dist = 0;
 
     static int interval(const std::string& key, const std::string& value) {
         int n = 0;
@@ -34,11 +35,14 @@ struct Options {
     }
     bool checkpoint_due(int step) const { return restart_every && step % restart_every == 0; }
     int sample_interval() const { return history.empty() ? 0 : (history_every ? history_every : 100); }
-    bool sample_due(int step) const { return !history.empty() && step % sample_interval() == 0; }
+    int point_interval() const { return point_specs.empty() ? 0 : (point_every ? point_every : 100); }
+    bool history_due(int step) const { return !history.empty() && step % sample_interval() == 0; }
+    bool point_due(int step) const { return !point_specs.empty() && step % point_interval() == 0; }
+    bool sample_due(int step) const { return history_due(step) || point_due(step); }
     // A step boundary can stop a graph batch without modifying the numerical dt.
     int next_event(int step) const {
         int distance = INT_MAX - step;
-        for (int n : {restart_every, sample_interval()})
+        for (int n : {restart_every, sample_interval(), point_interval()})
             if (n) distance = std::min(distance, n - step % n);
         return step + distance;
     }
@@ -52,7 +56,7 @@ struct Options {
             throw std::invalid_argument("conflicting file paths: " + a + " and " + b);
     }
     void separate_output(const std::string& path) const {
-        for (const auto* file : {&load, &save, &perf, &history}) distinct(*file, path);
+        for (const auto* file : {&load, &save, &perf, &history, &point_csv}) distinct(*file, path);
         for (const auto& input : inputs) distinct(input, path);
     }
     // Reserve the numeric series before opening any output. Individual
@@ -71,7 +75,7 @@ struct Options {
                 fs::weakly_canonical(fs::absolute(stem).parent_path()))
                 throw std::invalid_argument("conflicting file paths: " + path + " matches snapshot series");
         };
-        for (const auto* file : {&load, &save, &perf, &history}) check(*file);
+        for (const auto* file : {&load, &save, &perf, &history, &point_csv}) check(*file);
         for (const auto& input : inputs) check(input);
     }
     void validate() const {
@@ -79,13 +83,18 @@ struct Options {
             throw std::invalid_argument("--restart_every requires --restart_save");
         if (history_every && history.empty())
             throw std::invalid_argument("--history_every requires --history_csv");
+        if (point_specs.empty() && (!point_csv.empty() || point_every || point_max_dist))
+            throw std::invalid_argument("point output options require --point_probe");
+        if (!point_specs.empty() && point_csv.empty())
+            throw std::invalid_argument("--point_probe requires --point_csv");
         distinct(perf, load);
         distinct(perf, save);
         distinct(history, load);
         distinct(history, save);
         distinct(history, perf);
+        for (const auto* file : {&load, &save, &perf, &history}) distinct(point_csv, *file);
         for (const auto& input : inputs)
-            for (const auto* out : {&save, &perf, &history}) distinct(input, *out);
+            for (const auto* out : {&save, &perf, &history, &point_csv}) distinct(input, *out);
     }
 
     bool parse(const std::string& key, const std::string& value) {
@@ -107,6 +116,18 @@ struct Options {
             history = value;
         else if (key == "--history_every")
             history_every = interval(key, value);
+        else if (key == "--point_probe")
+            point_specs.push_back(value);
+        else if (key == "--point_csv")
+            point_csv = value;
+        else if (key == "--point_every")
+            point_every = interval(key, value);
+        else if (key == "--point_max_dist") {
+            size_t used;
+            point_max_dist = std::stod(value, &used);
+            if (used != value.size() || !std::isfinite(point_max_dist) || !(point_max_dist > 0))
+                throw std::invalid_argument("--point_max_dist expects a positive distance in metres");
+        }
         else if (key == "--dry_run" || key == "--init_only" || key == "--check_conservation") {
             if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
             if (key == "--dry_run") dry = value == "1";

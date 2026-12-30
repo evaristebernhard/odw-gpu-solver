@@ -2,7 +2,29 @@
 // Included after the host or CUDA Step definition in solver_3d_unstruct.hpp.
 #include "restart_io.hpp"
 #include "run_history.hpp"
+#include "point_probe.hpp"
 namespace odw3d {
+struct Points3D {
+    const State *bg, *fg;
+    const double *bg_tv, *fg_tv;
+    const MechParams* mp;
+    bool neq;
+    ODW_HD reliability::PointValues operator()(reliability::PointIndex index) const {
+#ifdef __CUDA_ARCH__
+        const auto& mechanism = gpu::mech;
+#else
+        const auto& mechanism = *mp;
+#endif
+        const auto& state = (index.foreground ? fg : bg)[index.cell];
+        double tv = (index.foreground ? fg_tv : bg_tv)[index.cell], a;
+        auto q = decode(mechanism, state, {}, neq, tv, a);
+        reliability::PointValues v{q.q[Rho], q.q[P], q.q[Temp], tv, q.q[U], q.q[V], q.q[W],
+                                   norm(q.velocity()) / a, {}};
+        for (int k = 0; k < NS; ++k) v.Y[k] = q.q[Y0 + k];
+        return v;
+    }
+};
+
 struct History3D {
     const State* state;
     const double *hint, *volume;

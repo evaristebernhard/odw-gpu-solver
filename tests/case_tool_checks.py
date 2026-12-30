@@ -128,6 +128,8 @@ class Cases(unittest.TestCase):
         for call in run.call_args_list:
             cmd = call.args[0]
             self.assertEqual(cmd.count('--init_box'), 2)
+            self.assertEqual(cmd.count('--point_probe'), 3)
+            self.assertEqual(cmd[cmd.index('--point_csv') + 1], 'points.csv')
             self.assertEqual(cmd[cmd.index('--init_only') + 1], '1')
 
     def test_keep_going(self):

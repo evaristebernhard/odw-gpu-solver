@@ -238,24 +238,20 @@ __device__ __forceinline__ void interpolate(
 
 } // namespace overset_detail
 
-// 背景中心投影到前景坐标系后，按到最近边的距离划分洞区和接收带。
-static __global__ void overset_classify_iblank_kernel(OversetGeometry grid, int* bg_iblank) {
+// Shared by the device masks and host-side point probe selection.
+ODW_HD int overset_bg_kind(const OversetGeometry& grid, size_t idx) {
     using namespace overset_detail;
-    const std::size_t idx = thread_index();
-    if (idx >= grid.bg_size()) return;
     const int i = idx % grid.bg_nx, j = idx / grid.bg_nx;
     double xi, eta;
     grid.to_local((i + 0.5) * grid.bg_dx, (j + 0.5) * grid.bg_dx, xi, eta);
     const double edge = fmin(fmin(xi, grid.fg_nx * grid.fg_dx - xi),
                              fmin(eta, grid.fg_ny * grid.fg_dx - eta));
-    bg_iblank[idx] = edge > 3.0 * grid.fg_dx ? hole : (edge >= grid.fg_dx ? fringe : field);
+    return edge > 3.0 * grid.fg_dx ? hole : (edge >= grid.fg_dx ? fringe : field);
 }
 
 // 前景外围由背景供值，贴近物理底壁的单元仍参与求解。
-static __global__ void overset_classify_fg_kernel(OversetGeometry grid, int* fg_iblank) {
+ODW_HD int overset_fg_kind(const OversetGeometry& grid, size_t idx) {
     using namespace overset_detail;
-    const std::size_t idx = thread_index();
-    if (idx >= grid.fg_size()) return;
     const int i = idx % grid.fg_nx, j = idx / grid.fg_nx;
     const int width = grid.fringe_width;
     const bool outer = i < width || i >= grid.fg_nx - width ||
@@ -263,7 +259,17 @@ static __global__ void overset_classify_fg_kernel(OversetGeometry grid, int* fg_
     double x, y;
     grid.fg_center(i, j, x, y);
     const bool bottom_wall = j < width && y < grid.fg_dx;
-    fg_iblank[idx] = outer && !bottom_wall ? fringe : field;
+    return outer && !bottom_wall ? fringe : field;
+}
+
+static __global__ void overset_classify_iblank_kernel(OversetGeometry grid, int* bg_iblank) {
+    const size_t idx = overset_detail::thread_index();
+    if (idx < grid.bg_size()) bg_iblank[idx] = overset_bg_kind(grid, idx);
+}
+
+static __global__ void overset_classify_fg_kernel(OversetGeometry grid, int* fg_iblank) {
+    const size_t idx = overset_detail::thread_index();
+    if (idx < grid.fg_size()) fg_iblank[idx] = overset_fg_kind(grid, idx);
 }
 
 // Initialize from the full background before it advances with holes. Subsequent

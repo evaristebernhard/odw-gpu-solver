@@ -101,6 +101,8 @@ inline int print_help(const char* program, bool three_d) {
                  "  --history_csv 文件 --history_every N   运行历史，默认每 100 步采样\n"
                  "  --dry_run 0|1 --perf_json 文件\n"
                  "  --init_only 0|1        仅导出初始或读入状态，不推进时间\n"
+                 "  --point_probe 名称:x,y[,z] --point_csv 文件   最近的有效单元，可重复\n"
+                 "  --point_every N --point_max_dist M   采样间隔步数和可选最大距离（米）\n"
                  "  --out 前缀 --snap S   文件名前缀和快照间隔\n"
                  "  --out_fmt vtk|tecplot|both|none   全场输出格式，none 仅停用全场文件\n"
                  "  --full_out 0|1        0 基本场，1 完整场（默认）\n";
