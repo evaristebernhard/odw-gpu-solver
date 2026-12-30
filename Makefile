@@ -179,6 +179,7 @@ check-quick check-quick-gpu:
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/species_gpu_checks.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/fick_3d_gpu_checks.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/periodic_3d_gpu_checks.py --advance)
+	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/inlet_mixture_gpu_checks.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/volume_gpu_checks.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/surface_gpu_reduction.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/wall_gpu_checks.py --advance)

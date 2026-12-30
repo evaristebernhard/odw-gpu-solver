@@ -137,8 +137,7 @@ struct Context {
         } else if (f.bc == Inflow) {
             Primitive b = d.inlet;
             if (f.slot >= 0) {
-                const auto inputs = profile.sample(d.faces.y[f.slot], time, height, base);
-                b = face_inflow(mp, inputs, d.neq, theta);
+                b = profile_inflow(mp, profile, d.faces.y[f.slot], time, height, base, d.neq, theta);
             }
             State u;
             flux = hllc(mp, d.neq, q, b, n, motion, u);
@@ -300,6 +299,7 @@ class Plan {
         const auto& s = o.sim;
         auto profile = s.inflow.view();
         profile.points = d.inlet_table;
+        profile.fractions = d.inlet_fractions;
         Context ctx{profile, base_inflow(s), s.Ly, s.theta_deg, time,
                     {0., eval_mesh_vy(s, time), 0.}, boundary, o.forces};
         checked(cudaMemset(totals, 0, output.size()*sizeof(Result)));

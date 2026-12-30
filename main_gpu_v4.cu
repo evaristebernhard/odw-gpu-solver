@@ -66,8 +66,11 @@ struct ChemPreview2D {
 __global__ void update_inlet(int count, const double* y, const double* time, InflowProfile profile,
                              InflowValues base, double Ly, bool neq, double theta, double* faces) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count)
-        inflow_conserved(d_mp, profile.sample(y[i], *time, Ly, base), neq, theta, faces + i * NVAR);
+    if (i >= count) return;
+    double fractions[NS];
+    const auto q = profile.sample_mixture(d_mp, y[i], *time, Ly, base, fractions);
+    if (profile.fractions) inflow_from_mass(d_mp, q, neq, theta, fractions, faces + i * NVAR);
+    else inflow_conserved(d_mp, q, neq, theta, faces + i * NVAR);
 }
 
 // 左侧指定来流，右侧取末列值，底部反射相对网格的法向速度。
@@ -784,6 +787,12 @@ int main(int argc, char** argv) try {
             d_csv = buffers.allocate<InflowPoint>(profile.count);
             CK(cudaMemcpy(d_csv, profile.points, bytes, cudaMemcpyHostToDevice));
             profile.points = d_csv;
+            if (profile.fractions) {
+                const auto nvalues = cfg.inflow.fractions.size();
+                auto* ratios = buffers.allocate<double>(nvalues);
+                CK(cudaMemcpy(ratios, profile.fractions, nvalues*sizeof(double), cudaMemcpyHostToDevice));
+                profile.fractions = ratios;
+            }
         }
     }
     auto* d_mp_dev = buffers.allocate<MechParams>(1);

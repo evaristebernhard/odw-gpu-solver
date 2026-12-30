@@ -25,6 +25,8 @@ OVERSET = '--overset 1 --ov_dx 8e-5 --ov_alpha 0 '
 
 def exercise(tmp, dim, args, fill, *, self_test=False, fault='', error=None):
     exe = BIN_DIR/f'guard{dim}d_gpu'
+    if '--inflow_csv inlet.csv' in args:
+        (tmp/'inlet.csv').write_bytes((ROOT/'examples/species_inlet_gpu.csv').read_bytes())
     proc = subprocess.run([exe, *args.split()], cwd=tmp, capture_output=True, text=True,
                           env=dict(os.environ, ODW_TEST_FILL=str(fill), ODW_TEST_FAULT=str(fault)), timeout=120)
     diagnostic = (dim, args, fault, proc.returncode, proc.stdout[-600:], proc.stderr[-1200:])
@@ -123,7 +125,7 @@ def check(advance, exhaustive):
         else:
             z = ',0.0001' if dim == 3 else ''
             grid = '--dx 1e-4 ' if dim == 2 else '--nx 30 --ny 15 --nz 2 --ov_nz 2 --periodic_z 1 '
-            args = (FLOW + grid + OVERSET + '--turb 2 '
+            args = (FLOW + grid + OVERSET + '--turb 2 --inflow_csv inlet.csv '
                     f'--point_probe core:0.002,0.0008{z} --point_probe outer:0.0051,0.0015{z} ')
         if advance:
             step = '--max_steps 1 --tend 1e-8 '+('--dt_max 1e-10 ' if dim else '')

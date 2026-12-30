@@ -1,0 +1,38 @@
+{
+  "solver": "odw3d_gpu",
+  "options": {
+    "nx": 10,
+    "ny": 5,
+    "nz": 2,
+    "periodic_z": true,
+    "mode": "neq",
+    "T1": 700,
+    "Tv1": 600,
+    "p1": 101325,
+    "Ma1": 2,
+    "theta": 0,
+    "chem": false,
+    "diff": false,
+    "inflow_mix": "X_N2=4,X_O2=1",
+    "inflow_csv": "species_inlet_gpu.csv",
+    "inflow_at": [
+      "0.001,0",
+      "0.001,1e-9",
+      "0.001,2e-9"
+    ],
+    "point_probe": [
+      "low:0.0003,0.0003,0.0001",
+      "middle:0.0003,0.0015,0.0001",
+      "high:0.0003,0.0027,0.0001"
+    ],
+    "point_every": 1,
+    "surface_every": 1,
+    "history_every": 1,
+    "history_species": true,
+    "mesh_quality": true,
+    "max_steps": 3,
+    "dt_max": 1e-9,
+    "snap": 0,
+    "out_fmt": "none"
+  }
+}

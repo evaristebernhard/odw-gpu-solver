@@ -108,6 +108,9 @@ inline int print_help(const char* program, bool three_d) {
                  "  --inflow_M_y0 A --inflow_M_y1 B       马赫数端点（成对设置）\n"
                  "  --inflow_bl_delta D   入口边界层厚度\n"
                  "  --inflow_csv 文件     y_m、t_s 或 t_s,y_m，后接 p_Pa,T_K,Mach,phi[,Tv_K]\n"
+#ifdef __CUDACC__
+                 "                        GPU 可将 phi[,Tv_K] 换为 [Tv_K,] 后接多列 X_ 或 Y_ 组分\n"
+#endif
                  "  --inflow_at Y,T       查询指定高度(m)和时刻(s)的入口值，可重复\n"
                  "  --inflow_unsteady none|sin|step|pulse   无扰动、正弦、阶跃或高斯脉冲\n"
                  "  --inflow_p_amp A --inflow_T_amp A     压力、温度的相对幅值\n"
@@ -380,14 +383,20 @@ inline void preview_inflow(const SimConfig& cfg) {
     const auto profile = cfg.inflow.view();
     size_t id = 0;
     for (const auto& query : cfg.inflow.queries) {
+#ifdef __CUDACC__
+        double fractions[NS];
+        const auto v = profile.sample_mixture(mp, query.y, query.time, cfg.Ly, base_inflow(cfg), fractions);
+#else
         const auto v = profile.sample(query.y, query.time, cfg.Ly, base_inflow(cfg));
+#endif
         std::ostringstream row;
         row << std::setprecision(17) << "inflow_at=" << ++id << " y_m=" << query.y
             << " time_s=" << query.time << " p_Pa=" << v.p << " T_K=" << v.T
             << " Tv_K=" << v.Tv << " Mach=" << v.Mach;
 #ifdef __CUDACC__
-        if (cfg.inflow.mix.basis) {
-            for (int s = 0; s < NS; ++s) row << " Y_" << SPECIES_NAMES[s] << "=" << mp.inflow_y[s];
+        if (cfg.inflow.mix.basis || profile.fractions) {
+            const auto* y = profile.fractions ? fractions : mp.inflow_y;
+            for (int s = 0; s < NS; ++s) row << " Y_" << SPECIES_NAMES[s] << "=" << y[s];
         } else
 #endif
             row << " phi=" << v.phi;

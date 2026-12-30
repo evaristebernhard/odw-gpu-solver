@@ -44,6 +44,13 @@ struct Inputs {
             inflow.name("time-height");
             for (const auto& row : c.inflow.table) inflow.fields(row.time);
         }
+#ifdef __CUDACC__
+        if (p.basis) {
+            inflow.name("inlet_species");
+            inflow.fields(p.basis);
+            inflow.array(c.inflow.fractions);
+        }
+#endif
         if (c.independent_tv()) {
             inflow.name("Tv");
             inflow.fields(c.Tv1, p.Tv0, p.Tv1, p.amp.Tv);

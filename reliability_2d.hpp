@@ -242,7 +242,7 @@ inline size_t device_bytes2d(const Options2D& o, int nx, int ny, size_t fg, size
     if (o.mode == 2) doubles += 6 * (n + fg);
     if (c.inflow.profile.active()) doubles += (size_t(nx) + ny) * (NVAR + 1);
     size_t bytes = sizeof(MechParams) + sizeof(Failure2D) + doubles * sizeof(double) +
-                   c.inflow.table.size() * sizeof(InflowPoint);
+                   c.inflow.table.size() * sizeof(InflowPoint) + c.inflow.fractions.size() * sizeof(double);
     if (fg) bytes += (fg + n) * sizeof(int);
     if (o.pasr.enabled) bytes += (n + fg) * sizeof(float);
     if (c.chem) bytes += table;

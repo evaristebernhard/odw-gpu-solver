@@ -21,6 +21,35 @@ and `--inflow_Y`. Use `--inflow_at 0.001,0 --dry_run 1` on a flow grid
 to see the resulting mass fractions. Changing the inlet composition
 invalidates existing checkpoints.
 
+### Changing composition at the boundary
+
+For CUDA tables, follow `y_m`, `t_s` or `t_s,y_m` with `p_Pa,T_K,Mach`,
+optional `Tv_K`, then any subset of the mechanism's named species, e.g.
+`X_N2,X_H2,X_O2`. Use either X or Y for the entire file. Omitted species
+are zero. Each row is normalized independently before interpolation.
+The solver interpolates fractions in the **input basis**, first in height
+and then in time. It converts the interpolated mole fractions to mass
+fractions using mechanism molecular weights. This matters when the mean
+molecular weight changes between stations. Endpoints are held outside
+the tabulated range.
+
+The table controls the common inlet only. The initial bulk outside any
+regions follows the base setting (`--phi`, `--inflow_mix` or the generated
+mechanism's composition). Prescribed 3D total-pressure and mass-flow patches
+keep their own boundary treatment and base composition. Use `--inflow_at`
+to inspect mass fractions. The reported patch fractions in `surfaces.csv`
+are area averages. A point probe samples the nearest active interior cell.
+
+Do not combine species columns with a `phi` column, a linear phi profile
+or a phi amplitude. To vary only pressure, temperature or Mach with a fixed
+`--inflow_mix`, end the table header at `Mach` or `Tv_K`. The same format
+works with a generated mechanism's fixed composition. Named tables require
+one extra double per species per row on the device. The checkpoint records
+both the basis and the normalized values in mechanism order.
+
+See [example data](examples/species_inlet_gpu.csv) and the corresponding
+[3D case](examples/species_inlet_gpu.json).
+
 ## Initial regions
 
 By default the interior starts at the uniform base state. Repeat `--init_box`
@@ -106,7 +135,7 @@ the velocity layer. The step is inclusive at its onset. The mixture uses
 mole proportions `2*phi H2 + O2 + 3.76 N2` and the original inflow angle.
 
 CSV input takes one or more numeric rows. One-dimensional tables require a strictly increasing first column.
-The header must follow the order `y_m,p_Pa,T_K,Mach,phi` (space) or
+For an equivalence-ratio table the order is `y_m,p_Pa,T_K,Mach,phi` (space) or
 `t_s,p_Pa,T_K,Mach,phi` (time). Short forms `y`, `t`, `p`, `T` and `Ma`
 are also accepted. An optional final column named `Tv_K` sets the NEQ
 vibration temperature. Interpolation is linear and holds

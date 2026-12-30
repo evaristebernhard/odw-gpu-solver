@@ -64,6 +64,7 @@ struct Step {
     float cmix, kmin;
     FaceInlets faces;
     const InflowPoint* inlet_table;
+    const double* inlet_fractions;
     PatchView patches;
     __device__ bool active(int i) const { return !iblank || __ldg(iblank + i) == Active; }
     __device__ float at(int v, int i) const { return __ldg(q + v * stride + i); }
@@ -283,8 +284,7 @@ __global__ void update_inlets(Control* c, bool stage, InflowProfile profile, Inf
     const auto& d = c->current();
     if (c->p.done || i >= d.faces.count) return;
     double t = stage ? c->end : c->p.time;
-    auto q = profile.sample(d.faces.y[i], t, Ly, base);
-    d.faces.values[i] = face_inflow(mech, q, d.neq, theta);
+    d.faces.values[i] = profile_inflow(mech, profile, d.faces.y[i], t, Ly, base, d.neq, theta);
 }
 
 // Each block owns one range. Only mass-flow patches need a pressure reduction.
@@ -562,7 +562,8 @@ struct Runner {
         int faces = (std::max(a.nf, b.nf) + block - 1) / block;
 
         auto profile = s.inflow.view();
-        if (profile.count) profile.points = a.inlet_table;
+        profile.points = a.inlet_table;
+        profile.fractions = a.inlet_fractions;
         if (mem.plan || s.run.init_only) return;
         checked(execution.open(cudaStreamNonBlocking));
         const auto stream = execution.stream();

@@ -979,6 +979,7 @@ inline int solve(const Options& o) {
     // The accepted-state sampler and the RK graph use the same immutable
     // inflow table, including when only the initial state is requested.
     if (!s.inflow.table.empty()) d.inlet_table = mem.copy(s.inflow.table);
+    if (!s.inflow.fractions.empty()) d.inlet_fractions = mem.copy(s.inflow.fractions);
 #else
     initialize_grid(mem, d, m, s, inlet, kw, tv);
 #endif

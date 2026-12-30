@@ -66,8 +66,8 @@ python3 tools/odw_report.py "$out/field" -o "$out/field.html"
 [圆环示例](examples/radial_gpu.json)关闭化学反应，按单元中心分区。查看速度分量 `u`，中心圆应为 90 m/s，圆环为 −60 m/s，外围为零。切换到 `Y_H2` 可以核对圆环内侧的组分边界。
 
 ```bash
-python3 tools/odw_case.py init examples/radial_gpu.json --bin-dir build/cuda --out-dir runs/radial
-python3 tools/odw_report.py runs/radial -o radial.html --view zones --field u
+python3 tools/odw_case.py init examples/radial_gpu.json --bin-dir "$bin" --out-dir "$out/radial"
+python3 tools/odw_report.py "$out/radial" -o "$out/radial.html" --view zones --field u
 ```
 
 ### 三维壁面换热
@@ -89,6 +89,15 @@ python3 tools/odw_report.py "$out/periodic" -o "$out/periodic.html" --view point
 ```
 
 需要验证跨端传输时，把 `init` 换成 `run` 并使用新目录。示例设为三步。检查 `next` 和 `last` 测点的氢气质量分数，两者应相等，`far` 应更小。详见[周期面的匹配要求](README_CN.md#三维-gpu-展向周期边界)。
+
+### 三维变组分入口
+
+[入口示例](examples/species_inlet_gpu.json)的初始流场为氧气和氮气，入口摩尔比随高度和时间改变。预检在高度 1 mm 查询 0、1、2 ns 的氢气质量分数，预期约为 0.00769、0.01214、0.01708。零步报告的入口值是整个面的面积平均值，内部测点此时仍为零。
+
+```bash
+python3 tools/odw_case.py init examples/species_inlet_gpu.json --bin-dir "$bin" --out-dir "$out/species-inlet"
+python3 tools/odw_report.py "$out/species-inlet" -o "$out/species-inlet.html" --view surfaces --field Y_H2
+```
 
 ### 三维重叠网格测点速率
 

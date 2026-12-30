@@ -5,9 +5,11 @@
 
 namespace odw3d {
 // 将公共入口守恒量转换为三维面状态，展向速度为零。
-ODW_HD Primitive face_inflow(const MechParams& mp, InflowValues q, bool neq, double theta) {
+ODW_HD Primitive face_inflow(const MechParams& mp, InflowValues q, bool neq, double theta,
+                             const double* fractions = nullptr) {
     double u[NVAR];
-    inflow_conserved(mp, q, neq, theta, u);
+    if (fractions) inflow_from_mass(mp, q, neq, theta, fractions, u);
+    else inflow_conserved(mp, q, neq, theta, u);
     Primitive result{};
     double rho = 0;
     for (int s = 0; s < NS; ++s)
@@ -24,6 +26,17 @@ ODW_HD Primitive face_inflow(const MechParams& mp, InflowValues q, bool neq, dou
     result.q[Omega] = omega_in;
     return result;
 }
+
+#ifdef __CUDACC__
+// The RK face update and accepted-state surface integrals must sample
+// the same composition, including at a held endpoint of a time series.
+ODW_HD Primitive profile_inflow(const MechParams& mp, const InflowProfile& profile, double y, double t,
+                                double Ly, InflowValues base, bool neq, double theta) {
+    double fractions[NS];
+    const auto q = profile.sample_mixture(mp, y, t, Ly, base, fractions);
+    return face_inflow(mp, q, neq, theta, profile.fractions ? fractions : nullptr);
+}
+#endif
 
 // One percent turbulence intensity for industrial inlets. Keep k positive at rest.
 ODW_HD double inlet_k(double speed2) { return 1.5e-4 * fmax(1., speed2); }

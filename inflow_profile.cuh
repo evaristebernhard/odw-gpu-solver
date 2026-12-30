@@ -47,6 +47,10 @@ struct InflowProfile {
     bool time_series = false, space_time = false;
     int count = 0;
     const InflowPoint* points = nullptr;
+#ifdef __CUDACC__
+    const double* fractions = nullptr; // packed by row, only for named composition tables
+    char basis = 0;
+#endif
 
     bool unsteady() const { return time_series || wave != Wave::None; }
     bool active() const {
@@ -57,10 +61,18 @@ struct InflowProfile {
         return {interpolate(a.p, b.p, f), interpolate(a.T, b.T, f), interpolate(a.Mach, b.Mach, f),
                 interpolate(a.phi, b.phi, f), interpolate(a.Tv, b.Tv, f)};
     }
-    ODW_HD InflowValues lookup(double x, int lo = 0, int hi = -1) const {
+    // Record the same rows and interpolation fractions for every species
+    // without doing another binary search or storing NS values at each face.
+    struct Segment { int lo, hi; double weight; };
+    struct Stencil { Segment a, b; double time_weight; };
+
+    ODW_HD InflowValues lookup(double x, int lo, int hi, Segment* where) const {
         if (hi < 0) hi = count - 1;
-        if (x <= points[lo].x) return points[lo].value;
-        if (x >= points[hi].x) return points[hi].value;
+        if (x <= points[lo].x || x >= points[hi].x) {
+            const int row = x <= points[lo].x ? lo : hi;
+            if (where) *where = {row, row, 0.};
+            return points[row].value;
+        }
         while (hi - lo > 1) {
             const int mid = lo + (hi - lo) / 2;
             if (x < points[mid].x)
@@ -69,29 +81,35 @@ struct InflowProfile {
                 lo = mid;
         }
         double f = (x - points[lo].x) / (points[hi].x - points[lo].x);
+        if (where) *where = {lo, hi, f};
         return blend(points[lo].value, points[hi].value, f);
     }
     // Interpolate height within each bracketing slice first. Height stations
     // and their number may differ from one measurement time to the next.
-    ODW_HD InflowValues lookup_space_time(double y, double t) const {
+    ODW_HD InflowValues lookup_space_time(double y, double t, Stencil* where) const {
         int lo = 0, hi = count - 1;
-        if (t <= points[lo].time) return lookup(y, lo, points[lo].last);
-        if (t >= points[hi].time) return lookup(y, points[hi].first, hi);
+        auto* first = where ? &where->a : nullptr;
+        if (t <= points[lo].time) return lookup(y, lo, points[lo].last, first);
+        if (t >= points[hi].time) return lookup(y, points[hi].first, hi, first);
         while (hi - lo > 1) {
             const int mid = lo + (hi - lo) / 2;
             if (points[mid].time <= t) lo = mid;
             else hi = mid;
         }
-        const auto a = lookup(y, points[lo].first, lo);
+        const auto a = lookup(y, points[lo].first, lo, first);
         if (t == points[lo].time) return a;
-        const auto b = lookup(y, hi, points[hi].last);
-        return blend(a, b, (t-points[lo].time)/(points[hi].time-points[lo].time));
+        const auto b = lookup(y, hi, points[hi].last, where ? &where->b : nullptr);
+        const double f = (t-points[lo].time)/(points[hi].time-points[lo].time);
+        if (where) where->time_weight = f;
+        return blend(a, b, f);
     }
     // 显式指定的端点只覆盖对应物理量，其他量保留查表值或基准值。
-    ODW_HD InflowValues sample(double y, double t, double Ly, InflowValues base) const {
+    ODW_HD InflowValues sample(double y, double t, double Ly, InflowValues base, Stencil* where = nullptr) const {
         if (count) {
             const double uniform_tv = base.Tv;
-            base = space_time ? lookup_space_time(y, t) : lookup(time_series ? t : y);
+            if (where) where->time_weight = 0.;
+            base = space_time ? lookup_space_time(y, t, where) :
+                lookup(time_series ? t : y, 0, count-1, where ? &where->a : nullptr);
             if (!base.Tv) base.Tv = uniform_tv;
         }
         double r = fmin(1., fmax(0., y / Ly));
@@ -115,6 +133,30 @@ struct InflowProfile {
         if (delta > 0 && y < delta) base.Mach *= pow(fmin(1., fmax(0.05, y / delta)), 1. / 7.);
         return base;
     }
+#ifdef __CUDACC__
+    ODW_HD double ratio(Segment piece, int s) const {
+        const double a = fractions[size_t(piece.lo)*NS+s];
+        const double b = fractions[size_t(piece.hi)*NS+s];
+        // Convex form retains tiny trace abundances near either endpoint.
+        return a == b ? a : (1.-piece.weight)*a + piece.weight*b;
+    }
+    ODW_HD InflowValues sample_mixture(const MechParams& mp, double y, double t, double Ly,
+                                       InflowValues base, double* output) const {
+        if (!fractions) return sample(y, t, Ly, base);
+        Stencil where{};
+        const auto q = sample(y, t, Ly, base, &where);
+        for (int s = 0; s < NS; ++s) {
+            double v = ratio(where.a, s);
+            if (where.time_weight > 0.) {
+                const double b = ratio(where.b, s);
+                if (v != b) v = (1.-where.time_weight)*v + where.time_weight*b;
+            }
+            output[s] = v;
+        }
+        if (basis == 'X') mole_to_mass(mp, output);
+        return q;
+    }
+#endif
 };
 
 // 主机端持有表数据，view() 返回供各面共用的只读视图。
@@ -122,11 +164,16 @@ struct InflowOptions {
     InflowProfile profile;
 #ifdef __CUDACC__
     MixtureSpec mix;
-    bool specified_phi = false;
+    std::vector<double> fractions;
+    bool specified_phi = false, profile_phi = false, table_phi = false;
 
     void validate_mixture() const {
+        if (profile.basis && profile_phi)
+            throw std::invalid_argument("inflow species columns cannot combine with a phi profile");
+        if (!table.empty() && !table_phi && !profile.basis && !mix.basis && ODW_USE_REDUCED_H2_SOLVER)
+            throw std::invalid_argument("inflow CSV header needs phi or species columns without --inflow_mix");
         if (!mix.basis) return;
-        if (specified_phi || !table.empty())
+        if (specified_phi || profile_phi || table_phi)
             throw std::invalid_argument("--inflow_mix cannot combine with phi or a phi profile");
 #ifdef ODW_CUSTOM_MECH
         if (!mass_fractions.empty()) throw std::invalid_argument("--inflow_mix replaces --inflow_Y");
@@ -161,6 +208,9 @@ struct InflowOptions {
     InflowProfile view() const {
         auto v = profile;
         v.points = table.data();
+#ifdef __CUDACC__
+        v.fractions = fractions.empty() ? nullptr : fractions.data();
+#endif
         return v;
     }
     // 一维表按首列递增，时空表按时间分组，每组内按高度递增。
@@ -170,10 +220,15 @@ struct InflowOptions {
         if (!std::getline(in, line)) throw std::runtime_error("Cannot read inflow CSV " + path);
         if (line.compare(0, 3, "\xef\xbb\xbf") == 0) line.erase(0, 3);
         const auto columns = std::count(line.begin(), line.end(), ',') + 1;
+#ifdef __CUDACC__
+        const char* expected = "inflow CSV header expects y_m, t_s or t_s,y_m followed by p_Pa,T_K,Mach and phi[,Tv_K] or [Tv_K,]X_... or Y_...";
+        if (columns < 4 || columns > NS+6) throw std::invalid_argument(expected);
+#else
         const char* expected = "inflow CSV header expects y_m, t_s or t_s,y_m followed by p_Pa,T_K,Mach,phi[,Tv_K]";
         if (columns < 5 || columns > 7) throw std::invalid_argument(expected);
+#endif
         std::istringstream header(line);
-        std::string names[7];
+        std::vector<std::string> names(columns);
         for (int j = 0; j < columns; ++j) {
             std::string field;
             std::getline(header, field, ',');
@@ -184,13 +239,28 @@ struct InflowOptions {
         profile.time_series = names[0] == "t" || names[0] == "t_s";
         profile.space_time = profile.time_series && height(names[1]);
         const int offset = profile.space_time ? 2 : 1;
-        const bool has_tv = columns == offset+5;
-        if ((!profile.time_series && !height(names[0])) || (columns != offset+4 && !has_tv) ||
+        if ((!profile.time_series && !height(names[0])) || columns < offset+3 ||
             (names[offset] != "p_Pa" && names[offset] != "p") ||
             (names[offset+1] != "T_K" && names[offset+1] != "T") ||
-            (names[offset+2] != "Mach" && names[offset+2] != "Ma") ||
-            names[offset+3] != "phi" || (has_tv && names[offset+4] != "Tv_K"))
+            (names[offset+2] != "Mach" && names[offset+2] != "Ma"))
             throw std::invalid_argument(expected);
+        size_t first = offset+3;
+        const bool has_phi = first < names.size() && names[first] == "phi";
+        if (has_phi) ++first;
+        const bool has_tv = first < names.size() && names[first] == "Tv_K";
+        if (has_tv) ++first;
+#ifdef __CUDACC__
+        MixtureColumns species;
+        if (first != names.size()) {
+            if (has_phi) throw std::invalid_argument(expected);
+            species.parse(names, first, false, "inflow CSV header");
+        }
+        table_phi = has_phi;
+        profile.basis = species.basis;
+        fractions.clear();
+#else
+        if (!has_phi || first != names.size()) throw std::invalid_argument(expected);
+#endif
         table.clear();
         size_t line_number = 1;
         while (std::getline(in, line)) {
@@ -201,12 +271,29 @@ struct InflowOptions {
             InflowPoint pt{};
             auto& v = pt.value;
             if ((profile.space_time && (!(row >> pt.time >> split) || split != ',' || !std::isfinite(pt.time))) ||
-                !(row >> pt.x >> a >> v.p >> b >> v.T >> c >> v.Mach >> d >> v.phi) || a != ',' ||
-                b != ',' || c != ',' || d != ',' ||
+                !(row >> pt.x >> a >> v.p >> b >> v.T >> c >> v.Mach) || a != ',' || b != ',' || c != ',' ||
+                (has_phi && (!(row >> d >> v.phi) || d != ',')) ||
                 (has_tv && (!(row >> e >> v.Tv) || e != ',' || !(v.Tv >= 100 && v.Tv <= 30000))) ||
-                !(row >> std::ws).eof() || !std::isfinite(pt.x) ||
+                !std::isfinite(pt.x) ||
                 !(v.p > 0 && v.T >= 100 && v.T <= 30000 && v.Mach >= 0 && v.phi >= 0) ||
                 !std::isfinite(v.p) || !std::isfinite(v.Mach) || !std::isfinite(v.phi))
+                throw std::invalid_argument("Invalid inflow CSV row " + std::to_string(line_number));
+#ifdef __CUDACC__
+            if (species.basis) {
+                try {
+                    species.append(fractions, names, first, [&](size_t k) {
+                        char comma;
+                        double value;
+                        if (!(row >> comma >> value) || comma != ',' || !std::isfinite(value))
+                            throw std::invalid_argument("invalid fraction " + names[k]);
+                        return value;
+                    });
+                } catch (const std::invalid_argument& err) {
+                    throw std::invalid_argument("Invalid inflow CSV row "+std::to_string(line_number)+" "+err.what());
+                }
+            }
+#endif
+            if (!(row >> std::ws).eof())
                 throw std::invalid_argument("Invalid inflow CSV row " + std::to_string(line_number));
             if (table.size() >= size_t(std::numeric_limits<int>::max()))
                 throw std::invalid_argument("inflow CSV exceeds index range");
@@ -240,7 +327,7 @@ struct InflowOptions {
 #ifdef __CUDACC__
         if (key == "--inflow_mix") return mix.parse(value, key);
         if (key == "--inflow_phi_y0" || key == "--inflow_phi_y1" || key == "--inflow_phi_amp")
-            specified_phi = true;
+            profile_phi = true;
 #endif
 #ifdef ODW_CUSTOM_MECH
         if (key == "--inflow_Y") return parse_mass_fractions(value);

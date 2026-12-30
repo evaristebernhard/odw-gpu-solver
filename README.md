@@ -326,6 +326,8 @@ python3 tools/odw_case.py check examples/time_height.json
 
 The 2D and 3D solvers read [time-height tables](examples/time_height.csv). Each time slice may have different height stations. The solver interpolates along y first and then in time. Repeat `--inflow_at y_m,time_s` to query the common inlet without advancing the flow. Batch manifests store the samples under `inflow_samples`. See [inlet conventions](INFLOW_OUTPUT.md#boundary-conditions) for units and precedence.
 
+On CUDA the inlet may also vary in composition. The [3D example](examples/species_inlet_gpu.json) interpolates [mole ratios](examples/species_inlet_gpu.csv) at each inlet face. Use `Y_` columns for interpolation in mass fractions. Each row is normalized before interpolation. See [composition, precedence and restart rules](INFLOW_OUTPUT.md#changing-composition-at-the-boundary).
+
 ## CUDA reactor ensembles
 
 `odw0d_gpu` assigns one CUDA thread per independent, homogeneous adiabatic constant-volume reactor. It shares the GPU flow solvers' mechanism, thermodynamic conversion, V-T relaxation and implicit chemical updates. Preview [five initial conditions](examples/reactors_gpu.csv) without advancing time.

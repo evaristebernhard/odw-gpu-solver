@@ -1,16 +1,105 @@
 """Named CUDA inlet mixtures shared by the reactor and flow backends."""
+import argparse
+import math
 from pathlib import Path
+import re
 import tempfile
 
 from heat_gpu_checks import near
 from point_rates_gpu_checks import compare
 from reactor_gpu_checks import BIN, read
-from restart_checks import BACKGROUNDS, run
+from restart_checks import BACKGROUNDS, ROOT, run
 
 MIX = 'X_O2=1,X_N2=3.76,X_H2=2,X_H2O=0.1'
 NAMED = '--inflow_mix '+MIX+' '
 BASE = '--mode neq --chem 1 --T1 1500 --Tv1 870 --p1 125000 --init_only 1 '
 RATES = '--rates 1 --rate_pairs 1 --out reactor.csv '
+TABLE = ROOT/'examples/species_inlet_gpu.csv'
+INLET = (' --mode neq --chem 0 --T1 700 --Tv1 600 --Ma1 2 --theta 0 --diff 0 --out_fmt none --snap 0 '
+         '--inflow_mix X_N2=4,X_O2=1 --inflow_csv profile.csv --dt_max 1e-9 --max_steps 3 ')
+
+
+def expected(y, t, basis):
+    # Independent analytic interpolant for the example. The row sums
+    # alternate between 10 and 100, with different height grids at t=0,2 ns.
+    early = min(max(100*y, 0.), .2)
+    late = (.1 if y < .0005 else .1+200*(y-.0005) if y < .0015 else
+            .3-(y-.0015)/.006 if y < .003 else .05)
+    f = min(max(t/2.e-9, 0.), 1.)
+    h = early*(1-f)+late*f
+    parts = {'H2': h, 'O2': .2, 'N2': .8-h}
+    if basis == 'X':
+        for name, mass in (('H2', 2.01588), ('O2', 31.9988), ('N2', 28.0134)):
+            parts[name] *= mass
+    return {'Y_'+k: v/sum(parts.values()) for k, v in parts.items()}
+
+
+def surface(rows, basis):
+    for row in rows:
+        parts = [expected((j+.5)*.003/5, float(row['time_s']), basis) for j in range(5)]
+        for key in parts[0]:
+            near(row[key], sum(p[key] for p in parts)/5)
+        near(row['T_K'], 700.)
+        near(row['Mach'], 2., 1.e-6)
+        flows = [float(v) for k, v in row.items() if k.startswith('mdot_') and k != 'mdot_kg_s']
+        near(row['mdot_kg_s'], math.fsum(flows))
+
+
+def table(tmp, dim):
+    exe = f'odw{dim}d_gpu'
+    path = tmp/'profile.csv'
+    args = BACKGROUNDS[dim]+INLET
+    if dim == 3:
+        args += '--periodic_z 1 --surface_csv sections.csv --surface_every 1 '
+    coords = [(-1., 0.), (.001, 1.e-9), (.002, 2.e-9), (.003, 3.e-9), (1., 1.), (.0015, 2.e-9)]
+    flags = '--dry_run 1 '+''.join(f'--inflow_at {y},{t} ' for y, t in coords)
+    for basis in ('X', 'Y'):
+        data = TABLE.read_text().replace('X_', basis+'_')
+        path.write_text(data)
+        log = run(tmp, exe, args+flags)
+        probes = [dict(pair.split('=') for pair in line.split()) for line in log.splitlines()
+                  if line.startswith('inflow_at=')]
+        assert len(probes) == len(coords)
+        for row, (y, t) in zip(probes, coords):
+            assert 'phi' not in row
+            near(row['Tv_K'], 600.)
+            near(sum(float(v) for k, v in row.items() if k.startswith('Y_')), 1.)
+            for key, val in expected(y, t, basis).items():
+                near(row[key], val)
+        with_mix = int(re.search(r'est_mem_bytes=(\d+)', log)[1])
+        run(tmp, exe, args+'--init_only 1 --restart_save table')
+        if dim == 3:
+            entry, = [r for r in read(tmp/'sections.csv') if r['name'] == 'inlet']
+            surface([entry], basis)
+        # The interpolation basis and every normalized row affect restarts.
+        for changed in (data.replace(basis+'_', ('X' if basis == 'Y' else 'Y')+'_'),
+                        data.replace('7,1,2', '6,2,2')):
+            path.write_text(changed)
+            run(tmp, exe, args+flags+' --restart_load table', 'checkpoint inflow')
+        def swap(line):
+            elements = line.split(',')
+            return ','.join(elements[:-3]+elements[-3:][::-1])
+        path.write_text('\n'.join(swap(line) for line in data.splitlines()))
+        run(tmp, exe, args+'--restart_load table --init_only 1 --restart_save reordered')
+        assert (tmp/'table').read_bytes() == (tmp/'reordered').read_bytes()
+    # A scalar-only table inherits the common mixture with no extra allocation.
+    path.write_text('\n'.join(line.rsplit(',', 3)[0] for line in data.splitlines()))
+    plain = run(tmp, exe, args+flags)
+    assert with_mix-int(re.search(r'est_mem_bytes=(\d+)', plain)[1]) == 5*9*8
+    assert 'Y_H2=0 ' in plain
+    run(tmp, exe, args.replace('--inflow_mix X_N2=4,X_O2=1 ', '')+flags, 'header needs phi or species')
+    head = 'y_m,p_Pa,T_K,Mach,'
+    for text, err in [('phi,X_N2', 'CSV header'), ('X_O2,Y_H2', 'cannot mix'),
+                      ('X_N2,X_N2', 'duplicate species'), ('Y_AIR', 'unknown species'),
+                      ('X_H2,X_N2\n0,100000,600,2,0,0', 'sum of mole'),
+                      ('Y_O2\n0,100000,600,2,-1', 'negative mass'),
+                      ('X_N2\n0,100000,600,2,', 'CSV row'),
+                      ('Y_N2\n0,100000,600,2,1,4', 'CSV row')]:
+        path.write_text(head+text+'\n')
+        run(tmp, exe, args+flags, err)
+    path.write_text(TABLE.read_text())
+    run(tmp, exe, args+flags+' --inflow_phi_amp 0.1', 'cannot combine')
+    print(exe, 'X/Y inlet interpolation, holds, surface values, device bytes and fingerprints OK', flush=True)
 
 
 def check_inputs(tmp, exe, base):
@@ -84,9 +173,42 @@ def uniform(tmp, dim, reference):
     print(exe, 'fixed mixture, initial overrides, reactor rates and checkpoint inputs OK', flush=True)
 
 
+def advance(tmp, dim):
+    exe = f'odw{dim}d_gpu'
+    z = ',0.0001' if dim == 3 else ''
+    args = (BACKGROUNDS[dim]+INLET+'--point_csv inlet.csv --point_every 1 '
+            f'--point_probe first:0.00005,0.0015{z} --restart_save full ')
+    if dim == 3:
+        args += '--periodic_z 1 --surface_csv sections.csv --surface_every 1 '
+    path = tmp/'profile.csv'
+    for basis in ('X', 'Y'):
+        path.write_text(TABLE.read_text().replace('X_', basis+'_'))
+        run(tmp, exe, args)
+        initial, *points = read(tmp/'inlet.csv')
+        assert float(initial['Y_H2']) == 0 and len(points) == 3
+        assert all(float(p['Y_H2']) > 0 for p in points)
+        if dim == 3:
+            inlet = [r for r in read(tmp/'sections.csv') if r['name'] == 'inlet']
+            assert len(inlet) == 4
+            surface(inlet, basis)
+        full = (tmp/'full').read_bytes()
+        run(tmp, exe, args+'--max_steps 1 --restart_save partial')
+        run(tmp, exe, args+'--restart_load partial')
+        assert (tmp/'full').read_bytes() == full
+    print(exe, 'three inert steps with variable species, accepted boundaries and byte-exact replay OK', flush=True)
+
+
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--advance', action='store_true')
+    moving = parser.parse_args().advance
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work)
-        row = single(folder)
+        if not moving:
+            row = single(folder)
         for dimension in (2, 3):
-            uniform(folder, dimension, row)
+            if moving:
+                advance(folder, dimension)
+            else:
+                uniform(folder, dimension, row)
+                table(folder, dimension)
