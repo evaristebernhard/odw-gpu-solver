@@ -1,6 +1,6 @@
 # 二维与三维氢气/空气反应流求解器
 
-在本目录用 Bash 执行 `make -j2` 或 `make -j2 gpu`，默认只构建 `odw2d_gpu` 和 `odw3d_gpu`。使用 CUDA Toolkit 的 `nvcc` 和兼容的 C++17 主机编译器，无需 OpenFOAM。默认 `CUDA_ARCH=-arch=native`，可通过 `make CUDA_ARCH=-arch=sm_89` 指定架构，也可用 `NVCC=/path/to/nvcc` 指定编译器。示例文件默认选 GPU。保留显式 `make all` 用于同时构建 OpenMP 版本。各程序都支持 `--help` 和 `-h`。
+在本目录用 Bash 执行 `make -j2` 或 `make -j2 gpu`，默认只构建 `odw0d_gpu`、`odw2d_gpu` 和 `odw3d_gpu`。使用 CUDA Toolkit 的 `nvcc` 和兼容的 C++17 主机编译器，无需 OpenFOAM。默认 `CUDA_ARCH=-arch=native`，可通过 `make CUDA_ARCH=-arch=sm_89` 指定架构，也可用 `NVCC=/path/to/nvcc` 指定编译器。示例文件默认选 GPU。保留显式 `make all` 用于同时构建二维、三维的 CUDA 和 OpenMP 版本。各程序都支持 `--help` 和 `-h`。
 
 ## 来流倾角与二维斜坡
 
@@ -240,6 +240,32 @@ python3 tools/odw_case.py check examples/time_height.json
 [示例表](examples/time_height.csv) 的列为 `t_s,y_m,p_Pa,T_K,Mach,phi[,Tv_K]`。按时刻分组并递增排列，每组内高度严格递增。不同组可用不同数量和位置的测点。先对两组分别按高度插值，再按时间插值。超出范围时保持最近端点值。旧的单坐标表继续可用。
 
 `--inflow_at 高度,时间` 可重复使用，单位为米和秒。输出包含剖面覆盖、波形和边界层修正后的公共入口值，尚未应用三维分区边界条件。预检不会改变初场。例中第一个查询应得到 125000 Pa、900 K、Tv 650 K、Mach 3 和当量比 1.5。批次运行时，结果写入清单的 `inflow_samples`。自定义机理的组分仍由 `--inflow_Y` 或机理默认值确定。
+
+## GPU 零维批量反应器
+
+每个 CUDA 线程推进一个独立、均匀、绝热、定容的状态，复用流场程序的机理、热力学、V-T 和化学子步。没有网格、边界或输运。先看 [五组初态](examples/reactors_gpu.csv) 的预检和零步报告。
+
+```bash
+make odw0d_gpu
+./odw0d_gpu --conditions_csv examples/reactors_gpu.csv --mode neq --dry_run 1
+./odw0d_gpu --conditions_csv examples/reactors_gpu.csv --mode neq --init_only 1 --out initial.csv
+python3 tools/odw_report.py initial.csv -o initial.html --view reactors --field Tv_K
+```
+
+单个状态可以直接指定 `--T1`、`--p1`、`--Tv1`、`--phi`。批量模式用 `--conditions_csv` 替代这些参数。内置机理的表头为 `id,p_Pa,T_K,phi[,Tv_K]`。自定义机理去掉 `phi`，整批使用同一组 `--inflow_Y` 或机理自带组分。编号须唯一，用字母、数字、点、下划线或连字符，不以连字符开头。带 `Tv_K` 的输入要求双温和含振动模态的机理。缺省时振动温度跟随各行初温。
+
+需要对照纯弛豫时，可单独运行以下短例。去掉 `--vt_only 1` 后使用机理默认的反应开关。用 `--chem 0` 同时关闭反应和弛豫。
+
+```bash
+./odw0d_gpu --mode neq --vt_only 1 --conditions_csv examples/reactors_gpu.csv \
+  --dt 1e-8 --max_steps 11 --sample_every 1 --out relax.csv --perf_json relax.json
+python3 tools/odw_report.py relax.csv -o relax.html --view reactors --field T_minus_Tv_K \
+  --reactor-id relax --reactor-id reverse
+```
+
+* 默认 `--mode eq --T1 1500 --p1 101325 --dt 1e-9 --tend 2.5e-5`，温度单位 K，压力 Pa，时间 s。末步按终止时间截短。`--batch_steps 64` 限制单次内核调用的步数，无需为每一步传回完整状态。
+* 默认写入 `reactor_gpu.csv`，每 `--sample_every 10` 步记录各编号，包含首末态。加 `--summary_only 1` 只保存各自末态。每组保留初始条件、温度、压力、密度、总能和振动能密度、各组分质量分数、相对质量变化以及触及化学子步上限的次数。完整 CSV 在成功后才替换目标文件。自定义输出名需保留 `.csv` 扩展名才能直接传给报告工具。
+* `ignition_s` 用每个完整步的温度线性插值，记录第一次超过初温加 `--ignition_dT` 的时刻，默认温升 400 K。未达到或关闭反应时留空。双温体系的 V-T 交换也可引起温升。这个数只表示温升判据，不能单独证明化学点火。报告可重复使用 `--reactor-id` 筛选编号。
 
 ## 零维定容反应器
 

@@ -104,7 +104,7 @@ function dropdown(root,label,entries,value,change){
   root.append(el('span','',label),s);
 }
 function tabNames(){
-  return {zones:t('二维场','2D fields'),points:t('测点','Points'),surfaces:t('边界与截面','Surfaces'),
+  return {reactors:t('零维反应器','Reactors'),zones:t('二维场','2D fields'),points:t('测点','Points'),surfaces:t('边界与截面','Surfaces'),
     history:t('全域历史','History'),quality:t('网格质量','Mesh quality'),cases:t('批次对比','Batch')};
 }
 function status(j){
@@ -120,7 +120,7 @@ const unit=k=>units[k]||'';
 function renderHeader(){
   const j=job(),h=j.history?.[0];
   document.documentElement.lang=state.en?'en':'zh-CN';document.title=report.title+' · ODW';
-  text('brand',t('流场报告','Flow report'));text('lang',t('English','中文'));text('print',t('打印','Print'));
+  text('brand',j.reactors?t('反应器报告','Reactor report'):t('流场报告','Flow report'));text('lang',t('English','中文'));text('print',t('打印','Print'));
   text('title',report.title);text('solver',j.solver||'ODW');
   text('meta',[j.id,params(j),j.reason].filter(Boolean).join('   /   '));
   text('status',status(j));$('status').className='chip'+(['pending','failed','paused'].includes(j.status)?' warning':'');
@@ -130,12 +130,18 @@ function renderHeader(){
     [t('物理时间','Physical time'),fmt((j.final_time??h?.t??0)*1e6),'μs'],
     h&&last(h,'T_max_K')!=null?[t('背景网格最高温度','Max. background T'),fmt(last(h,'T_max_K')),'K']:[t('预估内存','Est. memory'),fmt(j.est_mem_mb),'MB']];
   if(j.final_time==null&&h?.t==null)cards[2][1]='—';
+  if(j.reactors){
+    cards[0]=[t('反应器数量','Reactors'),integer(j.reactors.length),''];
+    cards[3]=[t('末态最高温度','Max. final T'),fmt(range(j.reactors.map(g=>last(g,'T_K')))[1]),'K'];
+  }
   $('metrics').replaceChildren();
   for(const [label,v,symbol] of cards){
     const c=el('div','metric'),n=el('strong','',v);
     n.append(el('span','unit',' '+symbol));c.append(el('div','muted',label),n);$('metrics').append(c);
   }
-  text('footer',t('离线报告 · 图表来自已保存的采样。时间序列按区间保留首尾与极值，精确分析请使用原始输出。二维质量与能量按单位展向长度计。',
+  if(j.reactors)text('footer',t('离线报告 · 各反应器相互独立。曲线按采样区间保留极值，精确分析请使用原始 CSV。',
+    'Offline report · Independent reactors. Curves preserve interval extrema. Use the original CSV for analysis.'));
+  else text('footer',t('离线报告 · 图表来自已保存的采样。时间序列按区间保留首尾与极值，精确分析请使用原始输出。二维质量与能量按单位展向长度计。',
     'Offline report · Traces retain endpoints and interval extrema of recorded samples. Use raw outputs for analysis. 2D mass and energy are per unit span.'));
 }
 function selectCase(index){
@@ -418,7 +424,8 @@ function trend(root,items){
 function signalView(ui){
   const groups=job()[state.tab],domain=state.tab==='history';
   const keys=[...new Set(groups.flatMap(g=>Object.keys(g.values)))];
-  const metric=metricSelect(ui,keys,({history:'T_max_K',surfaces:'mdot_kg_s',points:'T_K'})[state.tab]);
+  const reactor=state.tab==='reactors';
+  const metric=metricSelect(ui,keys,({history:'T_max_K',surfaces:'mdot_kg_s',points:'T_K',reactors:'T_K'})[state.tab]);
   const data=groups.filter(g=>g.values[metric]).map((g,i)=>({
     name:domain?metric:(state.tab==='surfaces'?g.kind+' / ':'')+g.name,series:g.values[metric],g,
     v:last(g,metric),color:palette[i%palette.length]}));
@@ -448,14 +455,17 @@ function signalView(ui){
       return [button(k,()=>{state.metric.history=k;render()},k===metric),...bounds,last(groups[0],k),series.find(p=>p[2]===bounds[1])[0]];
     }));
   }else{
-    const fields=state.tab==='points'?['T_K','Tv_K','p_Pa','Mach','Y_H2']:['area_m2','mdot_kg_s','p_Pa','T_K','Mach'];
+    const fields=reactor?['T0_K','Tv0_K','p0_Pa','phi','T_K','Tv_K','Y_OH','ignition_s']:
+      state.tab==='points'?['T_K','Tv_K','p_Pa','Mach','Y_H2']:['area_m2','mdot_kg_s','p_Pa','T_K','Mach'];
     const more=fields.filter(k=>k!==metric&&keys.includes(k));
-    const cols=[t('位置','Location'),t('样本数','Samples'),...(many?[min,max]:[]),metric+' · '+end,...more];
+    const cols=[reactor?t('编号','ID'):t('位置','Location'),t('样本数','Samples'),...(many?[min,max]:[]),metric+' · '+end,...more];
     table(ui.view,cols,data.map(item=>{
       const row=[item.name,item.g.n];if(many)row.push(...range(item.series.map(p=>p[2])));
       return [...row,item.v,...more.map(k=>last(item.g,k))];
     }));
   }
+  if(reactor)ui.view.append(el('p','hint',t('delta_T_K 为相对初始温度的变化。ignition_s 是首次达到设定温升的插值时刻，振动弛豫也会影响温升。',
+    'delta_T_K is measured from initial T. ignition_s marks the interpolated first temperature-rise crossing. V-T exchange also affects this indicator.')));
   if(data.some(d=>d.series.length<d.g.n))ui.view.append(el('p','hint',t('图表保留了区间极值，或部分时刻没有该列数据。','Traces use interval extrema or have unavailable measurements.')));
   if(ui.view.querySelector('.tbl').scrollWidth>ui.view.querySelector('.tbl').clientWidth)
     ui.view.append(el('p','hint',t('左右滑动表格查看更多变量。','Scroll the table sideways for more fields.')));

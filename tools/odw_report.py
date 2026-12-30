@@ -71,15 +71,25 @@ class Envelope:
         return sorted({self.first, self.last, *(value for pair in self.bins for value in pair)})
 
 
-def traces(path, kind, limit):
+def traces(path, kind, limit, selected=None):
     required = ['step', 'time_s']
     if kind == 'points':
         required += ['name', 'grid', 'cell', 'x_m', 'y_m', 'z_m']
     elif kind == 'surfaces':
         required += ['name', 'kind', 'axis']
+    elif kind == 'reactors':
+        required += ['id', 'T_K', 'Tv_K', 'p_Pa', 'rho_kg_m3', 'rhoE_J_m3', 'rhoEv_J_m3',
+                     'T0_K', 'Tv0_K', 'p0_Pa', 'mass_rel_change', 'substep_cap_hits', 'ignition_s']
     groups = {}
     for row, where in read_csv(path, required):
-        name = row.get('name', 'domain')
+        if kind == 'reactors':
+            name = row.pop('id')
+            if selected and name not in selected:
+                continue
+            row['T_minus_Tv_K'] = number(row['T_K'], where) - number(row['Tv_K'], where)
+            row['delta_T_K'] = number(row['T_K'], where) - number(row['T0_K'], where)
+        else:
+            name = row.get('name', 'domain')
         tag = row.get('kind', kind)
         if not name or not tag or not row['step'].isdigit():
             raise ValueError(f'{where}: invalid name, kind or step')
@@ -96,16 +106,27 @@ def traces(path, kind, limit):
             group.update(grid=row['grid'], cell=int(row['cell']))
         if kind == 'surfaces':
             group['axis'] = row['axis']
+        if kind == 'reactors':
+            if not row['substep_cap_hits'].isdigit() or int(row['substep_cap_hits']) > step:
+                raise ValueError(f'{where}: invalid substep count')
+            if row['ignition_s'] and not 0 <= number(row['ignition_s'], where) <= t:
+                raise ValueError(f'{where}: invalid temperature-rise time')
         group.update(n=group['n']+1, step=step, t=t)
         for key, value in row.items():
             if key in LABELS:
                 continue
             if value == '' and kind == 'surfaces':
                 continue  # e.g. wall forces are unavailable on inlet planes
+            if value == '' and kind == 'reactors' and key == 'ignition_s':
+                continue
             v = number(value, where + ' ' + key)
             if key not in group['values']:
                 group['values'][key] = Envelope(limit)
             group['values'][key].append((step, t, v))
+    if selected:
+        missing = selected - {name for tag, name in groups}
+        if missing:
+            raise ValueError(f'{path}: unknown reactor ids {sorted(missing)}')
     if not groups:
         raise ValueError(f'{path}: missing data rows')
     for group in groups.values():
@@ -280,9 +301,21 @@ def batch_cases(folder, summary, previous):
     return list(entries.values())
 
 
-def collect(folder, title=None, points=512, cells=24000, previous=None):
+def collect(folder, title=None, points=512, cells=24000, previous=None, reactors=None):
     if points < 6 or cells < 0:
         raise ValueError('--max-points must be at least 6 and --max-cells must be non-negative')
+    if folder.is_file() and folder.suffix.lower() == '.csv':
+        groups = traces(folder, 'reactors', points, set(reactors or ()))
+        if len({(g['step'], g['t'], g['n']) for g in groups}) != 1:
+            raise ValueError(f'{folder}: reactor records do not share a common endpoint and sample count')
+        last = groups[0]
+        item = {'id': folder.stem, 'params': {}, 'status': 'ok', 'solver': 'odw0d_gpu',
+                'reactors': groups, 'n_cells': len(groups), 'final_step': last['step'], 'final_time': last['t']}
+        if not last['step']:
+            item['reason'] = 'init_only'
+        return {'title': title or folder.stem, 'cases': [item], 'points_limit': points}
+    if reactors:
+        raise ValueError('--reactor-id requires a GPU reactor CSV input')
     if not folder.is_dir():
         raise ValueError(f'{folder}: no such directory')
     summary = safe_file(folder, 'summary.csv')
@@ -342,10 +375,11 @@ def select_view(data, view, field):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('folder', type=Path, help='batch directory or one solver output directory')
+    parser.add_argument('folder', type=Path, help='batch directory, solver output directory or GPU reactor CSV')
+    parser.add_argument('--reactor-id', action='append', help='select an id from a GPU reactor CSV, repeatable')
     parser.add_argument('-o', '--output', type=Path, required=True, help='new .html or .json file')
     parser.add_argument('--title', help='display title (defaults to the input directory name)')
-    parser.add_argument('--view', choices=('zones', 'points', 'surfaces', 'history', 'quality', 'cases'),
+    parser.add_argument('--view', choices=('zones', 'points', 'surfaces', 'history', 'quality', 'cases', 'reactors'),
                         help='initial tab for the first case')
     parser.add_argument('--field', help='initial variable in --view, e.g. p_Pa for points')
     parser.add_argument('--max-points', type=int, default=512, help='sample limit per signal, including extrema')
@@ -357,7 +391,7 @@ def main(argv=None):
         if suffix not in ('.json', '.html'):
             raise ValueError('output must end in .html or .json')
         data = collect(args.folder.resolve(), args.title, args.max_points, args.max_cells,
-                       args.reused_root.resolve() if args.reused_root else None)
+                       args.reused_root.resolve() if args.reused_root else None, args.reactor_id)
         select_view(data, args.view, args.field)
         result = render(data, suffix == '.html')
         with args.output.open('x', encoding='utf-8', newline='\n') as stream:

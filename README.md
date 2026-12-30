@@ -27,7 +27,7 @@ Zero external CFD framework dependencies — builds directly with `nvcc` and `g+
 The default build and all example case files target CUDA. Use the NVIDIA CUDA Toolkit (`nvcc`) and a supported C++17 host compiler. OpenMP is only needed for the optional CPU solvers.
 
 ```bash
-# Build odw2d_gpu and odw3d_gpu
+# Build odw0d_gpu, odw2d_gpu and odw3d_gpu
 make -j2
 
 # Or specify CUDA architecture / compiler explicitly
@@ -55,7 +55,7 @@ The default build writes to the source directory. Use a separate `BUILD_DIR` for
 | `make check-gpu-inspect` | Separately build the offline reader and inspect CUDA zero-step checkpoints |
 | `make check-reference` | Optional 0D comparison using Cantera, NumPy, SciPy and PyYAML |
 
-Use `make -j2` to compile just the GPU flow solvers. Add `check-gpu-build` to check the setup without entering the flow time loop. Set `PYTHON` to select a Python interpreter. The fast targets leave the larger regression and benchmark suites to explicit invocations.
+Use `make -j2` to compile the GPU solvers. Add `check-gpu-build` to check the setup without entering the flow time loop. Set `PYTHON` to select a Python interpreter. The fast targets leave the larger regression and benchmark suites to explicit invocations.
 
 ## Plan and check cases without advancing the flow
 
@@ -247,6 +247,32 @@ python3 tools/odw_case.py check examples/time_height.json
 ```
 
 All four binaries read [time-height tables](examples/time_height.csv). Each time slice may have different height stations. The solver interpolates along y first and then in time. Repeat `--inflow_at y_m,time_s` to query the common inlet without advancing the flow. Batch manifests store the samples under `inflow_samples`. See [inlet conventions](INFLOW_OUTPUT.md#boundary-conditions) for units and precedence.
+
+## CUDA reactor ensembles
+
+`odw0d_gpu` assigns one CUDA thread per independent, homogeneous adiabatic constant-volume reactor. It shares the GPU flow solvers' mechanism, thermodynamic conversion, V-T relaxation and implicit chemical updates. Preview [five initial conditions](examples/reactors_gpu.csv) without advancing time.
+
+```bash
+make odw0d_gpu
+./odw0d_gpu --mode neq --conditions_csv examples/reactors_gpu.csv --dry_run 1
+./odw0d_gpu --mode neq --conditions_csv examples/reactors_gpu.csv --init_only 1 --out initial.csv
+python3 tools/odw_report.py initial.csv -o initial.html --view reactors --field Tv_K
+```
+
+For a single state use `--T1`, `--Tv1`, `--p1` and `--phi`. For batches use `--conditions_csv` instead. Its header is `id,p_Pa,T_K,phi[,Tv_K]`. Custom mechanisms omit `phi` and share the compiled composition or `--inflow_Y`. IDs must be unique ASCII letters, digits, dots, underscores or hyphens, without a leading hyphen. A Tv column needs NEQ and a mechanism with vibrational modes. Otherwise each reactor starts at Tv=T.
+
+The following optional example advances the V-T source only.
+
+```bash
+./odw0d_gpu --mode neq --vt_only 1 --conditions_csv examples/reactors_gpu.csv \
+  --dt 1e-8 --max_steps 11 --sample_every 1 --out relax.csv --perf_json relax.json
+python3 tools/odw_report.py relax.csv -o relax.html --view reactors --field T_minus_Tv_K \
+  --reactor-id relax --reactor-id reverse
+```
+
+* Defaults are `--mode eq --T1 1500 --p1 101325 --dt 1e-9 --tend 2.5e-5` in K, Pa and s. The last step clips to the requested end time. `--batch_steps 64` limits steps per kernel. Only sampled states need full readback.
+* The default `reactor_gpu.csv` records all IDs in input order at step zero, every `--sample_every 10` steps and at completion. `--summary_only 1` writes just the final states. Fields include initial conditions, thermodynamic quantities, energy densities, mass fractions, relative mass change and substep cap hits. Only a complete CSV replaces the destination.
+* `ignition_s` interpolates the first rise of `--ignition_dT` (default 400 K) above each initial temperature using every full step. It stays empty for nonreactive runs and unreached thresholds. V-T exchange can also raise T, so this indicator alone cannot establish ignition. Repeat `--reactor-id` to select particular traces in a large CSV.
 
 ## Homogeneous reactor
 

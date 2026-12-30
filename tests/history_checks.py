@@ -97,11 +97,11 @@ def capped(tmp, exe, dim):
     print(exe, 'step cap, clipped tail and disabled snapshots passed', flush=True)
 
 
-def hot_start(tmp, exe, dim):
+def hot_start(tmp, exe, dim, reactor='odw0d_cpu'):
     # There is no time for transport to change the initially uniform stationary
     # field. All four solvers must apply exactly one source update.
     common = '--mode eq --T1 2600 --tend 1e-8'
-    run(tmp, 'odw0d_cpu', common + ' --dt 1e-8 --out cell.csv')
+    run(tmp, reactor, common + ' --dt 1e-8 --out cell.csv')
     with (tmp / 'cell.csv').open() as f:
         expected = list(csv.DictReader(f))[-1]
     grid = '--dx 2e-4' if dim == 2 else '--nx 4 --ny 2 --nz 1'
@@ -141,5 +141,4 @@ if __name__ == '__main__':
                 uniform(Path(tmp), binary, dim)
                 transient(Path(tmp), binary, dim)
                 capped(Path(tmp), binary, dim)
-                if not args.gpu_only:
-                    hot_start(Path(tmp), binary, dim)
+                hot_start(Path(tmp), binary, dim, 'odw0d_gpu' if args.gpu_only else 'odw0d_cpu')

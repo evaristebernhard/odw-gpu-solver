@@ -20,6 +20,26 @@ class TestReport(unittest.TestCase):
         self.root = self.base / 'batch'
         self.root.mkdir()
 
+    def test_reactor_series_and_selection(self):
+        path = self.root / 'batch.csv'
+        heading = ('id,step,time_s,T_K,Tv_K,p_Pa,rho_kg_m3,rhoE_J_m3,rhoEv_J_m3,'
+                   'T0_K,Tv0_K,p0_Pa,mass_rel_change,substep_cap_hits,ignition_s\n')
+        content = ''.join(f'{key},{i},{i*1e-9},{T+i},500,101325,.2,1e5,5,{T},500,101325,0,0,\n'
+                          for i in (0, 1) for key, T in [('slow', 400), ('fast', 600)])
+        path.write_text(heading + content)
+        data = report.collect(path)
+        report.select_view(data, 'reactors', 'T_minus_Tv_K')
+        slow, fast = data['cases'][0]['reactors']
+        self.assertEqual(slow['values']['T_minus_Tv_K'][0][2], -100)
+        self.assertEqual(fast['values']['delta_T_K'][1][2], 1)
+        self.assertNotIn('ignition_s', fast['values'])
+        self.assertEqual(report.collect(path, reactors=['fast'])['cases'][0]['reactors'], [fast])
+        with self.assertRaisesRegex(ValueError, 'unknown reactor'):
+            report.collect(path, reactors=['unknown'])
+        path.write_text(heading + content.rsplit('fast', 1)[0])
+        with self.assertRaisesRegex(ValueError, 'common endpoint'):
+            report.collect(path)
+
     def test_quality_counts_ids_and_preview(self):
         block = dict(grid='bg', dimension=2, cells=2, interior_faces=1, boundary_faces=6,
                      total_measure=3, min_measure=1, max_measure=2, min_h_m=.5, min_h_cell=0,

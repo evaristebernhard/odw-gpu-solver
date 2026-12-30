@@ -49,6 +49,7 @@ class IsolatedBuild(unittest.TestCase):
         (self.dir / 'tools/odw_inspect.cpp').touch()
         for goal in ([], ['gpu']):
             build = self.make('-n', *goal)
+            self.assertIn('main_0d_gpu.cu', build)
             self.assertIn('main_gpu_v4.cu', build)
             self.assertIn('main_3d_unstruct_gpu.cu', build)
             self.assertNotIn('_cpu', build)

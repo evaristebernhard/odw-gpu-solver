@@ -19,11 +19,11 @@ B := $(if $(filter . ./,$(BUILD_DIR)),,$(patsubst %/,%,$(BUILD_DIR))/)
 export ODW_BIN_DIR := $(abspath $(BUILD_DIR))
 
 FLOW := odw2d_cpu odw2d_gpu odw3d_cpu odw3d_gpu
-PROGRAMS := $(FLOW) odw0d_cpu odw_inspect odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks
+PROGRAMS := $(FLOW) odw0d_gpu odw0d_cpu odw_inspect odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks
 .PHONY: all cpu gpu clean mech FORCE
 all: $(FLOW)
 cpu: odw2d_cpu
-gpu: odw2d_gpu odw3d_gpu
+gpu: odw0d_gpu odw2d_gpu odw3d_gpu
 
 ifneq ($(B),)
 .PHONY: $(PROGRAMS)
@@ -70,6 +70,9 @@ $(B)odw0d_cpu $(B)odw2d_cpu $(B)odw3d_cpu:
 
 $(B)odw_inspect: tools/odw_inspect.cpp checkpoint_format.hpp $(B).odw-cxx
 	$(CXX) $(CXXFLAGS) $< -o "$@"
+
+$(B)odw0d_gpu: main_0d_gpu.cu reactor_gpu_options.hpp $(COMMON) $(B).odw-nvcc
+	$(NVCC) $(MECH_FLAGS) $(NVCCFLAGS) $< -o "$@"
 
 $(B)odw2d_gpu: main_gpu_v4.cu cuda_sources.cuh $(ODW2D_HEADERS) curvilinear_tiled_fast.cuh overset_2d.cuh turb_tiled_fast.cuh $(B).odw-nvcc
 	$(NVCC) $(MECH_FLAGS) $(NVCCFLAGS) $< -o "$@"
@@ -156,6 +159,7 @@ check-quick check-quick-gpu:
 	    $(PYTHON) tests/fick_solver_checks.py --backend $$backend; \
 	    $(PYTHON) tests/transport_checks.py --backend $$backend
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/vt_gpu_checks.py --advance)
+	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/reactor_gpu_checks.py --advance)
 
 check: check-quick
 	$(PYTHON) tests/reactor_checks.py
@@ -163,6 +167,7 @@ check: check-quick
 	$(PYTHON) tests/history_checks.py
 
 check-gpu: check-quick-gpu
+	$(PYTHON) tests/reactor_gpu_checks.py --reactive
 	$(PYTHON) tests/restart_checks.py --gpu-only
 	$(PYTHON) tests/history_checks.py --gpu-only
 
@@ -173,6 +178,7 @@ check-gpu-inspect: gpu odw_inspect
 # No OpenMP solver, host reactor or host checker in this dependency tree.
 check-gpu-build: gpu eq_checks_gpu
 	$(BUILD_DIR)/eq_checks_gpu
+	$(PYTHON) tests/reactor_gpu_checks.py
 	$(PYTHON) tests/preflight_checks.py --backend gpu
 	$(PYTHON) tests/mesh_quality_checks.py --backend gpu
 	$(PYTHON) tests/control_checks.py --backend gpu

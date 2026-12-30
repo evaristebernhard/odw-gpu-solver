@@ -73,6 +73,13 @@ def main():
     parser.add_argument('--advance', action='store_true')
     opt = parser.parse_args()
     reference = {}
+    with tempfile.TemporaryDirectory() as temp:
+        tmp = Path(temp)
+        for T, Tv in ((2200, 500), (1100, 2600)) if opt.advance else ():
+            run(tmp, 'odw0d_gpu', f'--mode neq --vt_only 1 --T1 {T} --Tv1 {Tv} '
+                '--dt 1e-8 --tend 1e-8 --summary_only 1 --out reference.csv')
+            cell, = rows(tmp / 'reference.csv')
+            reference[T, Tv] = tuple(float(cell[key]) for key in ('T_K', 'Tv_K', 'p_Pa'))
     for dim in (2, 3):
         exe = f'odw{dim}d_gpu'
         with tempfile.TemporaryDirectory() as temp:
@@ -82,7 +89,7 @@ def main():
                 continue
             for pair in ((2200, 500), (1100, 2600)):
                 sample = uniform(tmp, dim, exe, *pair)
-                for value, expected in zip(sample, reference.setdefault(pair, sample)):
+                for value, expected in zip(sample, reference[pair]):
                     assert math.isclose(value, expected, rel_tol=1.e-9), (pair, sample, expected)
             if dim == 2:
                 uniform(tmp, dim, exe, 2200, 500, '--lts 1')
