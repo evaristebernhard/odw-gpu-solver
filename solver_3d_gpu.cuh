@@ -57,6 +57,7 @@ struct Step {
     double lewis, schmidt_t;
     float cmix, kmin;
     FaceInlets faces;
+    const InflowPoint* inlet_table;
     PatchView patches;
     __device__ bool active(int i) const { return !iblank || __ldg(iblank + i) == Active; }
     __device__ float at(int v, int i) const { return __ldg(q + v * stride + i); }
@@ -474,7 +475,7 @@ struct Runner {
         int faces = (std::max(a.nf, b.nf) + block - 1) / block;
 
         auto profile = s.inflow.view();
-        if (profile.count) profile.points = mem.copy(s.inflow.table);
+        if (profile.count) profile.points = a.inlet_table;
         if (mem.plan || s.run.init_only) return;
         checked(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
         auto refresh = [&](bool stage) {

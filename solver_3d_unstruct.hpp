@@ -851,6 +851,11 @@ inline int solve(const Options& o) {
     // Copy only common settings and read-only chemistry tables before allocating grids.
     Step fg = d;
     initialize_grid(mem, d, m, s, inlet, kw, tv);
+#ifdef __CUDACC__
+    // The accepted-state sampler and the RK graph use the same immutable
+    // inflow table, including when only the initial state is requested.
+    if (!s.inflow.table.empty()) d.inlet_table = mem.copy(s.inflow.table);
+#endif
     if (!layout.y.empty() || !layout.faces.empty()) {
         d.faces = {int(layout.y.size()), mem.copy(layout.slots),
                    layout.y.empty() ? nullptr : mem.copy(layout.y),
@@ -900,7 +905,7 @@ inline int solve(const Options& o) {
         if (o.ov.enabled) apply_boxes_3d(field, ov.fg, fg, true, check_only, kw, rho);
         field.report();
     }
-    SurfaceHistory surfaces(o, m, mem, cp.current.time);
+    SurfaceHistory surfaces(o, m, mem, cp.current.time, layout);
     reliability::PointLog points(s.run, 3);
     if (points.enabled()) {
         auto locate = [&](const Mesh3D& grid, const vector<int>& mask, bool foreground) {
@@ -927,7 +932,8 @@ inline int solve(const Options& o) {
             const double dy = mesh_displacement(s, time);
             points.sample(step, time, dy, Points3D{d.base.u, fg.base.u, d.tv, fg.tv, &mp, d.neq});
         }
-        if (endpoint || s.run.surface_due(step)) surfaces.sample(layout, mp, d, step, time);
+        if (!s.run.surface_csv.empty() && (endpoint || s.run.surface_due(step)))
+            surfaces.sample(layout, mp, d, step, time);
     };
     auto transfer = [&](restart::Frame& f, bool load, bool history = false) {
         transfer3d(f, cp.layout.count(), load, history, d, fg, m, ov, time, step);
@@ -1033,7 +1039,10 @@ inline int solve(const Options& o) {
             }
         }
     }
-    if (surfaces.enabled()) surfaces.report(show_patches);
+    if (surfaces.enabled()) {
+        surfaces.sample(layout, mp, d, step, time);
+        surfaces.report(show_patches);
+    }
     else if ((step == first || !s.write_fields()) && show_patches) {
         vector<State> state(m.ncells);
         vector<double> hints(m.ncells);

@@ -197,14 +197,11 @@ inline void transfer3d(restart::Frame& f, size_t count, bool load, bool history,
 inline void diagnostics3d(const Options& o, const Mesh3D& m, const MechParams& mp, Storage& mem,
                           const Step& d, int step, double time, bool final) {
     const auto& s = o.sim;
-    double a;
 #ifdef __CUDACC__
     if (s.run.conservation)
         inspect3d(d, step, time, "invalid volume state", true).print(final ? "final" : "initial");
-    if (!final || !s.run.surface_csv.empty() || (!o.forces && o.probes.empty())) return;
-    vector<State> u(m.ncells);
-    mem.download(u.data(), d.base.u, m.ncells);
 #else
+    double a;
     vector<State> u(m.ncells);
     mem.download(u.data(), d.base.u, m.ncells);
     reliability::Integrals sum;
@@ -216,7 +213,6 @@ inline void diagnostics3d(const Options& o, const Mesh3D& m, const MechParams& m
     }
     if (s.run.conservation) sum.print(final ? "final" : "initial");
     if (!final || !s.run.surface_csv.empty() || (!o.forces && o.probes.empty())) return;
-#endif
     vector<Primitive> cells(m.ncells);
     vector<double> hints(m.ncells);
     mem.download(hints.data(), d.tv, m.ncells);
@@ -226,6 +222,7 @@ inline void diagnostics3d(const Options& o, const Mesh3D& m, const MechParams& m
     double dy = mesh_displacement(s, time);
     for (const auto& probe : o.probes)
         probe.report(m, cells, mp, d.neq, dy);
+#endif
 }
 
 #ifndef __CUDACC__

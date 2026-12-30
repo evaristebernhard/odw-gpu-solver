@@ -129,6 +129,25 @@ orthogonal and sheared hexes, closed hex and tet conservation, timestep
 scaling, mixed cells, overset sampling and restart. The stored model
 fingerprint includes diffusion and the active Lewis and Schmidt numbers.
 
+## CUDA surface diagnostics
+
+`--surface_csv surfaces.csv --surface_every 10 --plane_probe mid:x=0.003`
+samples the initial, scheduled and final accepted states. Add `--forces 1`
+for pressure and viscous loads. The final patch, plane and force summaries
+use the same CUDA reductions, even when CSV output is disabled. Inlet
+diagnostics reconstruct the profile or prescribed state at the sample time.
+Patch velocities are relative to the mesh. Plane velocities refer to the
+laboratory frame.
+
+The device decodes the sampled cells, evaluates face contributions and
+merges area-weighted statistics in FP64. Only one result per patch or plane
+returns to the host. Small static surveys reuse the uploaded geometry.
+Larger surveys stream groups of up to 16,384 faces or cuts. On moving
+meshes, y-normal cuts are recomputed at their fixed laboratory position.
+Overset diagnostics count the background representation once, including
+interpolated receptors. The reported flow is a diagnostic of the accepted
+state and can differ from the stage fluxes used in the time integrator.
+
 ## Numerical checks
 
 Each face contributes one area-integrated flux with opposite CSR signs in

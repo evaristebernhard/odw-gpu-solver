@@ -9,9 +9,13 @@ struct SurfaceIntegral {
     double species[NS]{}, species_flow[NS]{};
     double mean_speed = 0, variance = 0;
 
-    void add(const Primitive& q, double weight, double flux, double speed, double sound) {
+    ODW_HD void add(const Primitive& q, double weight, double flux, double speed, double sound) {
         const double gamma = sound * sound * q.q[Rho] / q.q[P];
         const double ma = speed / sound;
+        // The first sample has exactly zero variance. Initializing by
+        // multiplying and then dividing by its weight can seed a false
+        // O(sqrt(epsilon)) loss of uniformity in parallel reductions.
+        if (!area) mean_speed = speed;
         area += weight;
         mass += flux * weight;
         p += q.q[P] * weight;

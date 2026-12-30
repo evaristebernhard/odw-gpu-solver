@@ -217,7 +217,7 @@ Both 3D solvers write a row per boundary patch and named plane at the initial or
 
 - `kind` distinguishes `plane` and `patch`. Each row has time, area, signed mass flow, area-averaged pressure, total pressure, Mach, translational temperature and species mass fractions. `mdot_<species>_kg_s` is the integral of local mass fraction times the signed bulk mass flux, excluding diffusion. Total pressure uses the local sound speed and a frozen local heat-capacity ratio.
 - Fixed laboratory planes use positive-axis flow and report speed uniformity `U_unif`. Patches use outward flow relative to the moving mesh. With `--wall_forces 1`, wall patches include pressure loads `Fx_N` through `Fz_N` and shear estimates `Fvx_N` through `Fvz_N`. Inapplicable fields are empty.
-- Overset diagnostics use the background representation including its interpolated cells. The GPU gathers only the required cells in bounded blocks. Areas are cached for stationary cuts. A fixed y-plane on a moving mesh must continue intersecting the domain. These instantaneous measurements use the accepted state and need not close a time-integrated conservation budget.
+- Overset diagnostics use the background representation including its interpolated cells. CUDA evaluates accepted states, prescribed patch conditions, area integrals and speed variance on the device. It transfers one aggregate per patch or plane back to the host. Geometry is batched in groups of up to 16,384 contributions and stays resident for one-batch stationary cuts. Terminal summaries use the same reductions. A fixed y-plane on a moving mesh must continue intersecting the domain. A time-integrated balance additionally needs the numerical stage fluxes.
 
 ## Run history and uniform initial conditions
 

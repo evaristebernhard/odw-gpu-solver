@@ -4,17 +4,11 @@
 #include "patch_stats_3d.hpp"
 #include "probes_3d.hpp"
 
-namespace odw3d {
 #ifdef __CUDACC__
-struct SurfaceState {
-    State u;
-    double tv;
-};
-__global__ void gather_surface(const State* u, const double* tv, const int* ids, int n, SurfaceState* dst) {
-    int i = int(blockIdx.x * blockDim.x + threadIdx.x);
-    if (i < n) dst[i] = {u[ids[i]], tv[ids[i]]};
-}
+#include "cuda_surfaces_3d.cuh"
 #endif
+
+namespace odw3d {
 
 // Use the accepted background representation, including interpolated receptor
 // cells. Never add the overlapping foreground area a second time.
@@ -22,8 +16,6 @@ class SurfaceHistory {
     const Options& o;
     const Mesh3D& m;
     vector<PlaneProbe::Cuts> cuts;
-    vector<int> ids, slot;
-    vector<Primitive> cells;
     vector<SurfaceIntegral> patches, planes;
     vector<WallLoad> loads;
     bool moving_cut = false;
@@ -31,10 +23,10 @@ class SurfaceHistory {
     int last = -1;
     std::ofstream out;
 #ifdef __CUDACC__
-    vector<SurfaceState> block;
-    int* indices = nullptr;
-    SurfaceState* gathered = nullptr;
-#endif
+    surface_cuda::Plan device;
+#else
+    vector<int> ids, slot;
+    vector<Primitive> cells;
 
     void select(double dy) {
         for (int i : ids) slot[i] = -1;
@@ -62,19 +54,9 @@ class SurfaceHistory {
             double a;
             cells[j] = decode(mp, u, {}, d.neq, tv, a);
         };
-#ifdef __CUDACC__
-        for (size_t begin = 0; begin < ids.size(); begin += block.size()) {
-            const int n = int(std::min(block.size(), ids.size() - begin));
-            checked(cudaMemcpy(indices, ids.data() + begin, n * sizeof(int), cudaMemcpyHostToDevice));
-            gather_surface<<<(n + 255) / 256, 256>>>(d.base.u, d.tv, indices, n, gathered);
-            checked(cudaGetLastError());
-            checked(cudaMemcpy(block.data(), gathered, n * sizeof(SurfaceState), cudaMemcpyDeviceToHost));
-            for (int k = 0; k < n; ++k) unpack(begin + k, block[k].u, block[k].tv);
-        }
-#else
         for (size_t j = 0; j < ids.size(); ++j) unpack(j, d.base.u[ids[j]], d.tv[ids[j]]);
-#endif
     }
+#endif
 
     static string field(const string& value) {
         string escaped = "\"";
@@ -112,9 +94,16 @@ class SurfaceHistory {
     }
 
 public:
-    bool enabled() const { return !o.sim.run.surface_csv.empty(); }
+    bool enabled() const {
+#ifdef __CUDACC__
+        if (o.forces || !o.probes.empty() || m.named || o.patch_stats || !o.patches.specs.empty() ||
+            o.sim.run.conservation) return true;
+#endif
+        return !o.sim.run.surface_csv.empty();
+    }
 
-    SurfaceHistory(const Options& opts, const Mesh3D& mesh, Storage& mem, double initial_time)
+    SurfaceHistory(const Options& opts, const Mesh3D& mesh, Storage& mem, double initial_time,
+                   [[maybe_unused]] const PatchLayout& layout)
         : o(opts), m(mesh) {
         if (!enabled()) return;
         const auto& s = o.sim;
@@ -125,22 +114,18 @@ public:
             moving_cut |= p.axis == 1 && (s.move_vy || s.move_amp);
         }
         cuts.resize(o.probes.size());
+#ifdef __CUDACC__
+        offset = mesh_displacement(s, initial_time);
+        for (size_t j = 0; j < cuts.size(); ++j) cuts[j] = o.probes[j].cuts(m, offset);
+        device.open(mem, o, m, layout, cuts, moving_cut);
+#else
         slot.resize(m.ncells, -1);
         select(mesh_displacement(s, initial_time));
         std::cout << "surface_cells=" << ids.size() << " planes=" << cuts.size() << std::endl;
-#ifdef __CUDACC__
-        // Bound the staging memory even on a very fine mesh or a moving cut.
-        const size_t capacity = std::min<size_t>(16384, moving_cut ? size_t(m.ncells) : ids.size());
-        if (capacity) {
-            indices = mem.allocate<int>(capacity);
-            gathered = mem.allocate<SurfaceState>(capacity);
-            if (!mem.plan) block.resize(capacity);
-        }
-#else
         mem.bytes += payload(slot, ids) + ids.size() * sizeof(Primitive);
         for (const auto& weights : cuts) mem.bytes += payload(weights);
 #endif
-        if (mem.plan) return;
+        if (mem.plan || s.run.surface_csv.empty()) return;
         out.open(s.run.surface_csv);
         if (!out) throw std::runtime_error("cannot open surface CSV " + s.run.surface_csv);
         out << std::setprecision(17)
@@ -155,6 +140,21 @@ public:
         if (!enabled() || step <= last) return;
         const auto& s = o.sim;
         const double dy = mesh_displacement(s, time);
+#ifdef __CUDACC__
+        if (moving_cut && dy != offset) {
+            for (size_t j = 0; j < o.probes.size(); ++j) {
+                if (o.probes[j].axis != 1) continue;
+                cuts[j] = o.probes[j].cuts(m, dy);
+                device.cut(j, 1, cuts[j]);
+            }
+            offset = dy;
+        }
+        device.sample(o, d, step, time, patches, planes, loads);
+        if (s.run.surface_csv.empty()) {
+            last = step;
+            return;
+        }
+#else
         if (moving_cut && dy != offset) select(dy);
         gather(mp, d, step, time);
         auto cell = [&](int i) -> const Primitive& { return cells.at(slot.at(i)); };
@@ -163,6 +163,7 @@ public:
         planes.clear();
         for (size_t j = 0; j < cuts.size(); ++j)
             planes.push_back(o.probes[j].integrate(cuts[j], mp, s.is_neq, cell));
+#endif
         for (size_t j = 0; j < patches.size(); ++j)
             if (patches[j].area)
                 row(step, time, m.patch_names[j], patches[j], nullptr, o.forces ? &loads[j] : nullptr);
