@@ -49,6 +49,10 @@ td.num,th.num{text-align:right;font-family:var(--mono)}
 }
 tbody tr:hover{background:#f4f9fb}td button{border:0;padding:4px 7px;min-height:24px;font-family:var(--mono);color:var(--teal)}
 .bars{display:grid;gap:11px;margin:20px 0 24px}
+.breakdown{margin-top:22px;border-top:1px solid var(--line);padding-top:18px}
+.breakdown .controls{gap:9px}.breakdown .controls select{max-width:min(65vw,260px)}
+.breakdown .bars{margin-bottom:13px}.breakdown .hint{margin-top:6px}
+.breakdown .bar-row{grid-template-columns:58px 1fr 118px}
 .bar-row{display:grid;grid-template-columns:minmax(85px,17%) 1fr minmax(95px,17%);gap:12px;align-items:center;font:14px var(--mono)}
 .track{position:relative;background:#eef3f5;height:20px;border-radius:3px}.bar{position:absolute;height:100%;border-radius:3px}.baseline{position:absolute;top:-3px;bottom:-3px;width:1px;background:#7a93a8}
 .bar-row>span:last-child{text-align:right}.bar-row>span{overflow-wrap:anywhere}
@@ -424,6 +428,39 @@ function trend(root,items){
   };
   state.redraw=draw;draw();
 }
+const heatColor=v=>v>0?'#bd5933':'#1979a4';
+function heatBreakdown(ui,data,reactor){
+  const groups=data.map(d=>d.g).filter(g=>Object.keys(g.values).some(k=>/^heat_release_\d+_W_m3$/.test(k)));
+  if(!groups.length)return;
+  const panel=el('section','breakdown'),tools=el('div','tools'),controls=el('div','controls');
+  const result=el('div');result.setAttribute('aria-live','polite');
+  tools.append(el('strong','',t('末次采样 · 逐反应贡献','Last sample · Heat release by reaction')),controls);
+  panel.append(tools,result);ui.view.append(panel);
+  let selected=Math.max(0,groups.findIndex(g=>g.name===state.heatGroup)),all=false;
+  function draw(){
+    const g=groups[selected],rows=[];
+    for(const k of Object.keys(g.values)){
+      const m=/^heat_release_(\d+)_W_m3$/.exec(k);
+      if(!m)continue;
+      const v=last(g,k);
+      rows.push({name:'R'+m[1],v,color:heatColor(v)});
+    }
+    rows.sort((a,b)=>Math.abs(b.v)-Math.abs(a.v));
+    result.replaceChildren();
+    result.append(el('p','muted',t('净放热率 ','Net heat release ')+fmt(last(g,'heat_release_W_m3'),7)+' W/m³'));
+    if(!rows.some(d=>d.v)){
+      result.append(el('p','hint',t('该样本各反应贡献均为零。','All reaction contributions are zero for this sample.')));
+      return;
+    }
+    bars(result,all?rows:rows.slice(0,5));
+    if(rows.length>5)result.append(button(all?t('只看前 5 项','Show top 5'):t('显示全部反应','Show all reactions'),()=>{all=!all;draw()}));
+    result.append(el('p','hint',t('按贡献绝对值排序。橙色表示放热，蓝色表示吸热。反应编号从 1 开始。','Sorted by magnitude. Orange releases heat, blue absorbs it. Reaction IDs start at 1.')));
+  }
+  dropdown(controls,reactor?t('反应器','Reactor'):t('测点','Point'),groups.map((g,i)=>[i,g.name]),selected,v=>{
+    selected=Number(v);state.heatGroup=groups[selected].name;draw();
+  });
+  draw();
+}
 function signalView(ui){
   const groups=job()[state.tab],domain=state.tab==='history';
   const keys=[...new Set(groups.flatMap(g=>Object.keys(g.values)))];
@@ -431,6 +468,12 @@ function signalView(ui){
   const heated=state.tab==='surfaces'&&keys.includes('wall_heat_W');
   const metric=metricSelect(ui,keys,({history:'T_max_K',surfaces:heated?'wall_heat_W':'mdot_kg_s',points:'T_K',reactors:'T_K'})[state.tab]);
   const wall=heated&&metric.startsWith('wall_');
+  const kinetic=reactor||state.tab==='points';
+  const heat=kinetic&&/^heat_release_(?:\d+_)?W_m3$/.test(metric);
+  if(kinetic&&metric!=='heat_release_W_m3'&&keys.includes('heat_release_W_m3'))
+    ui.controls.append(button(t('查看放热率','Heat release'),()=>{
+      state.metric[state.tab]='heat_release_W_m3';state.muted.clear();render();
+    }));
   const data=groups.filter(g=>g.values[metric]).map((g,i)=>({
     name:domain?metric:(state.tab==='surfaces'?g.kind+' / ':'')+g.name,series:g.values[metric],g,
     v:last(g,metric),color:palette[i%palette.length]}));
@@ -452,7 +495,7 @@ function signalView(ui){
       const dot=el('span','dot');dot.style.background=item.color;b.prepend(dot);key.append(b);
     }
     const graph=el('div','plot');ui.view.append(graph);trend(graph,shown);
-  }else if(!domain)bars(ui.view,data);
+  }else if(!domain)bars(ui.view,heat?data.map(d=>({...d,color:heatColor(d.v)})):data);
   const min=t('最小值','Minimum'),max=t('最大值','Maximum'),end=t('末值','Last');
   if(domain){
     table(ui.view,[t('全域变量','Domain metric'),min,max,end,t('峰值步','Peak step')],keys.map(k=>{
@@ -478,12 +521,16 @@ function signalView(ui){
   if((reactor||state.tab==='points')&&rateMetric)ui.view.append(el('p','hint',t(
     '瞬时净速率单位为 kmol/(m³·s)。omega 表示组分生成率，负值表示该组分被消耗。rop 按机理中从 1 开始的反应序号排列，正值表示正向反应占优。',
     'Instantaneous net rates in kmol/(m³·s). Negative omega means net consumption. Reaction progress (rop) uses one-based mechanism order. Positive values indicate net forward reaction.')));
-  if(state.tab==='points'&&rateMetric)ui.view.append(el('p','hint',t(
+  if(heat)ui.view.append(el('p','hint',t(
+    '化学放热率单位为 W/m³，正值放热，负值吸热。采用局部温度与振动温度下的组分焓，不含 V-T 弛豫、壁面换热或输运。',
+    'Chemical heat release in W/m³. Positive values release heat and negative values absorb it. Local species enthalpies use T and Tv. V-T exchange, wall heat transfer and transport are excluded.')));
+  if(state.tab==='points'&&(rateMetric||heat))ui.view.append(el('p','hint',t(
     '测点使用本地单元状态，显示乘以 PaSR 混合因子之前的机理速率。内置机理在低于 450 K 时返回零。',
     'Point samples use local kinetics before PaSR mixing. The built-in mechanism returns zero below 450 K.')));
   if(data.some(d=>d.series.length<d.g.n))ui.view.append(el('p','hint',t('图表保留了区间极值，或部分时刻没有该列数据。','Traces use interval extrema or have unavailable measurements.')));
   if(ui.view.querySelector('.tbl').scrollWidth>ui.view.querySelector('.tbl').clientWidth)
     ui.view.append(el('p','hint',t('左右滑动表格查看更多变量。','Scroll the table sideways for more fields.')));
+  if(kinetic&&metric==='heat_release_W_m3')heatBreakdown(ui,data,reactor);
 }
 $('lang').onclick=()=>{state.en=!state.en;render()};
 $('print').onclick=()=>window.print();

@@ -62,10 +62,10 @@ struct Points2D {
         return (index.foreground ? fg_tv : bg_tv)[i];
     }
 #ifdef __CUDACC__
-    __device__ void rates(reliability::PointIndex index, double* out) const {
+    __device__ void rates(reliability::PointIndex index, double T, double Tv, double* out) const {
         double state[NVAR];
         const double hint = load(index, state);
-        evaluate_rates(*mp, state, neq, hint, out);
+        evaluate_rates(*mp, state, neq, hint, T, Tv, out);
     }
 #endif
     ODW_HD reliability::PointValues operator()(reliability::PointIndex index) const {

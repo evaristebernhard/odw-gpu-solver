@@ -73,7 +73,8 @@ __global__ void production(const State* states, int n, bool neq, double* rates) 
     if (i >= n) return;
     double u[NVAR];
     for (int k = 0; k < NVAR; ++k) u[k] = states[i].u[k];
-    evaluate_rates(mechanism, u, neq, states[i].hint, rates + size_t(i)*rate_count);
+    evaluate_rates(mechanism, u, neq, states[i].hint, states[i].T, states[i].Tv,
+                   rates + size_t(i)*rate_count);
 }
 
 __global__ void advance(State* states, int n, Model model, const double* table, int first,
@@ -280,7 +281,7 @@ int main(int argc, char** argv) try {
 #endif
                      "  --dt S --tend S --max_steps N --batch_steps N --ignition_dT K\n"
                      "  alternative CSV header: id,p_Pa,T_K[,Tv_K],Y_<species>... in mechanism order\n"
-                     "  --rates 1  add species production and net reaction rates in kmol/(m^3 s)\n"
+                     "  --rates 1  add net rates in kmol/(m^3 s) and heat release by reaction in W/m^3\n"
                      "  --out FILE --sample_every N --summary_only 0|1 --perf_json FILE\n"
                      "  --dry_run 1 checks settings, --init_only 1 writes step zero\n";
         return 0;

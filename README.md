@@ -215,7 +215,7 @@ Species follow mechanism order as `rhoY[i]`. SST stores k and ω in 2D and ρk a
 
 Add `--point_rates 1` to a CUDA flow run to append local species production and reaction progress rates. The columns and units match `odw0d_gpu --rates 1`. Use the [3D overset example](examples/probe_rates_gpu.json) with `init` or combine `--restart_load` and `--init_only 1` to probe a compatible checkpoint without advancing it.
 
-Samples use the conserved state at the recorded time and include the two-temperature correction. They precede PaSR mixing and exclude transport and substep limiting. The built-in mechanism returns zero below 450 K. The option requires active chemistry with at least one reaction and excludes V-T-only mode. Its device buffer uses eight bytes per species and per reaction per probe, allocated only when requested.
+Samples use the conserved state at the recorded time and include the two-temperature correction. They precede PaSR mixing and exclude transport and substep limiting. The built-in mechanism returns zero below 450 K. The option requires active chemistry with at least one reaction and excludes V-T-only mode. The buffer uses `8 × (NS + 2 NR + 1)` bytes per probe, or 384 bytes for the built-in mechanism, allocated only when requested.
 
 ```bash
 ./odw2d_gpu --dx 1e-4 --init_only 1 --point_csv points.csv \
@@ -346,6 +346,14 @@ The [four synthetic mixtures](examples/rates_gpu.csv) include radicals so that b
 Use `--rates 1` with enabled chemistry to record instantaneous net species production `omega_<species>_kmol_m3_s` and net reaction progress `rop_<index>_kmol_m3_s` in kmol/(m³ s). The one-based reaction index follows mechanism order. Positive progress indicates net forward reaction. These are the source rates before the implicit update. The built-in mechanism returns zero chemistry below the solver's 450 K cutoff.
 
 `--export_yaml` alone exports the built-in EQ rates, NASA7 data and mode metadata. Two-temperature corrections and V-T dynamics are outside that export. With Cantera and NumPy installed, `make check-rates-gpu` compares static EQ rates without integrating any reactor. The comparison uses the sum of forward and reverse rates to scale errors near cancellation.
+
+### Heat release by reaction
+
+Both `--rates 1` and `--point_rates 1` append `heat_release_W_m3` and `heat_release_<index>_W_m3`. Positive values release heat and negative values absorb it. In the offline report, select **Heat release** to rank the final contributions by magnitude for any reactor or probe.
+
+Each contribution is `-ΔH × rop`. The GPU sums species molar enthalpies weighted by net stoichiometric coefficients to obtain ΔH. It uses the same caloric model as the energy flux, with `h = W × [(cv_tr + R) T + hf0 + ev(Tv)]` and `Tv = T` in EQ. This model anchors enthalpies to NASA7 at 298.15 K. The static check uses Cantera rates and independently reconstructs the model enthalpies. For split temperatures it checks only enthalpies and the sum of contributions.
+
+The diagnostic excludes V-T relaxation, wall heat transfer and transport. Total energy already contains formation energy, so the solver never adds this term to the update. A constant-volume temperature derivative also depends on the mixture caloric model.
 
 ## Legacy homogeneous reactor comparison
 

@@ -11,11 +11,11 @@ struct Points3D {
     const MechParams* mp;
     bool neq;
 #ifdef __CUDACC__
-    __device__ void rates(reliability::PointIndex index, double* out) const {
+    __device__ void rates(reliability::PointIndex index, double T, double Tv, double* out) const {
         double packed[NVAR];
         pack_chem((index.foreground ? fg : bg)[index.cell].u, packed);
         const double hint = (index.foreground ? fg_tv : bg_tv)[index.cell];
-        odw2d::evaluate_rates(gpu::mech, packed, neq, hint, out);
+        odw2d::evaluate_rates(gpu::mech, packed, neq, hint, T, Tv, out);
     }
 #endif
     ODW_HD reliability::PointValues operator()(reliability::PointIndex index) const {

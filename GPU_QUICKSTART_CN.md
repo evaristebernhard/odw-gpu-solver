@@ -76,6 +76,8 @@ python3 tools/odw_report.py "$out/probes" -o "$out/probes.html" --view points --
 
 `core` 位于前景网格，`outer` 和 `cold` 位于背景网格。`points.csv` 按测点记录组分和反应净速率。内置机理在低于 450 K 时关闭反应，所以 300 K 的 `cold` 行速率为零。二维使用相同的 `point_rates` 选项。
 
+在 `rates.html` 或 `probes.html` 点击“查看放热率”。`heat_release_W_m3` 是总化学放热率，单位 W/m³。选择反应器或测点可查看末次采样时各反应的贡献。橙色表示放热，蓝色表示吸热。反应序号与导出机理中的顺序一致，从 1 开始。
+
 ## 3. 按需选择检查范围
 
 | 命令 | 做什么 |

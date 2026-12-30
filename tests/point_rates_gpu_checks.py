@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from rate_gpu_checks import omega, progress
+from rate_gpu_checks import heat, omega, progress
 from reactor_gpu_checks import BIN, HEADER, read
 from restart_checks import run
 
@@ -14,7 +14,7 @@ def compare(probe, cell):
     assert len(keys) == 28 and [k for k in probe if k.startswith(('omega_', 'rop_'))] == keys
     for key in ('T_K', 'Tv_K', 'p_Pa'):
         assert math.isclose(float(probe[key]), float(cell[key]), rel_tol=2.e-6), (key, probe, cell)
-    for fn in (omega, progress):
+    for fn in (omega, progress, heat):
         measured, expected = fn(probe), fn(cell)
         # Stoichiometric cancellation in a net rate can amplify roundoff.
         scale = max(map(abs, expected))
@@ -40,11 +40,11 @@ def setup(tmp, dim):
     for enabled in (0, 1):
         log = run(tmp, exe, opt+pts+f'--point_rates {enabled} --dry_run 1')
         sizes.append(int(re.search(r'est_mem_bytes=(\d+)', log)[1]))
-    assert sizes[1]-sizes[0] == 2*28*8, sizes
+    assert sizes[1]-sizes[0] == 2*(9+19+1+19)*8, sizes
     assert not (tmp/'points.csv').exists()
     run(tmp, exe, opt+pts+'--init_only 1')
     plain = read(tmp/'points.csv')
-    assert not any(k.startswith(('omega_', 'rop_')) for k in plain[0])
+    assert not any(k.startswith(('omega_', 'rop_', 'heat_release_')) for k in plain[0])
     run(tmp, exe, opt+pts+'--init_only 1 --point_rates 1')
     data = read(tmp/'points.csv')
     assert [(q['name'], q['grid']) for q in data] == [('core', 'fg'), ('outer', 'bg')]

@@ -59,9 +59,10 @@ __global__ void gather_points(const PointIndex* cells, size_t n, View view, Poin
 // Keep the ordinary sample kernel identical with diagnostics on and off.
 // Inlining kinetics into it can change rounding in the primitive decode.
 template <class View>
-__global__ void gather_point_rates(const PointIndex* cells, size_t n, View view, double* rates) {
+__global__ void gather_point_rates(const PointIndex* cells, size_t n, View view,
+                                   const PointValues* values, double* rates) {
     size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i < n) view.rates(cells[i], rates + i * odw2d::rate_count);
+    if (i < n) view.rates(cells[i], values[i].T, values[i].Tv, rates + i * odw2d::rate_count);
 }
 #endif
 
@@ -166,7 +167,7 @@ class PointLog {
         gather_points<<<(n + 63) / 64, 64>>>(device_cells, n, view, device_values);
         check(cudaGetLastError());
         if (with_rates) {
-            gather_point_rates<<<(n + 63) / 64, 64>>>(device_cells, n, view, device_rates);
+            gather_point_rates<<<(n + 63) / 64, 64>>>(device_cells, n, view, device_values, device_rates);
             check(cudaGetLastError());
         }
         check(cudaMemcpy(values.data(), device_values, n * sizeof(PointValues), cudaMemcpyDeviceToHost));
