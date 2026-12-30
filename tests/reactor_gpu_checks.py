@@ -72,7 +72,67 @@ def preflight(tmp):
     print(BIN, 'zero-step batch, SI state, malformed inputs and protected outputs passed', flush=True)
 
 
+def named(tmp):
+    source, path = tmp/'conditions.csv', tmp/'states.csv'
+    data = (ROOT/'examples/moles_gpu.csv').read_text()
+    source.write_text('\ufeff'+data, encoding='utf-8')
+    base = ('--conditions_csv conditions.csv --mode neq --rates 1 --rate_pairs 1 '
+            '--out states.csv --init_only 1 ')
+    args = base+'--species_columns named '
+    run(tmp, BIN, base, 'mechanism order')
+    run(tmp, BIN, args)
+    expected = path.read_bytes()
+    actual = read(path)
+    names = ['H2', 'H', 'O2', 'O', 'OH', 'H2O', 'HO2', 'H2O2', 'N2']
+    assert len(actual) == 4
+    for n, q in enumerate(actual):
+        assert 'phi' not in q
+        mass = {'H2': n*2.01588, 'N2': 3.76*28.0134, 'O2': 31.9988}
+        total = sum(mass.values())
+        rho = float(q['p0_Pa'])*total/((4.76+n)*8314.462618*float(q['T0_K']))
+        assert math.isclose(float(q['rho_kg_m3']), rho, rel_tol=1.e-12)
+        for s in names:
+            for prefix in ('Y_', 'Y0_'):
+                assert math.isclose(float(q[prefix+s]), mass.get(s, 0.)/total, rel_tol=1.e-13)
+    # A dense X file in mechanism order must give identical normalized
+    # fractions and rates to the sparse shuffled input.
+    rows = list(csv.DictReader(data.splitlines()))
+    head = ['id', 'p_Pa', 'T_K', 'Tv_K']+['X_'+s for s in names]
+    source.write_text(','.join(head)+'\n'+''.join(','.join(row.get(k, '0') for k in head)+'\n' for row in rows))
+    run(tmp, BIN, base)
+    assert path.read_bytes() == expected
+    # Also exercise named mass inputs and the normalized mass output.
+    source.write_text('id,p_Pa,T_K,Y_O2,Y_H2,Y_N2\nmass,101325,900,2,1,7\n')
+    run(tmp, BIN, args)
+    row, = read(path)
+    for s, y in zip(('O2', 'H2', 'N2', 'H'), (.2, .1, .7, 0.)):
+        assert math.isclose(float(row['Y0_'+s]), y) and math.isclose(float(row['Y_'+s]), y)
+    saved = path.read_bytes()
+    for line, error in [('X_O2,X_H2,Y_N2', 'cannot mix'), ('X_H2,X_N2,X_H2', 'duplicate species'),
+                        ('X_N2,X_Foo', 'unknown species'), ('X_O2,phi', 'expected X_'),
+                        ('phi', 'needs X_ or Y_ columns'), ('X_H2\nq,100000,900,-1', 'negative mole'),
+                        ('X_O2\nq,101325,900,0', 'sum of mole'),
+                        ('X_H2,X_O2\nq,101325,900,1e308,1e308', 'sum of mole')]:
+        source.write_text('id,p_Pa,T_K,'+line+'\n')
+        run(tmp, BIN, args, error)
+    run(tmp, BIN, '--species_columns named --dry_run 1', 'requires --conditions_csv')
+    run(tmp, BIN, '--species_columns invalid --dry_run 1', 'expects ordered or named')
+    assert path.read_bytes() == saved
+    print(BIN, 'named X/Y files, molecular weights, exact column permutation and invalid headers OK', flush=True)
+
+
 def batch(tmp):
+    # A single V-T update with no step-zero output still reports the
+    # original X-derived mass fractions from CUDA initialization.
+    (tmp/'conditions.csv').write_bytes((ROOT/'examples/moles_gpu.csv').read_bytes())
+    run(tmp, BIN, BATCH+'--species_columns named --max_steps 1 --summary_only 1')
+    short = read(tmp/'states.csv')
+    assert len(short) == 4
+    for i, row in enumerate(short):
+        assert row['step'] == '1'
+        mass = i*2.01588/(i*2.01588+31.9988+3.76*28.0134)
+        assert math.isclose(float(row['Y0_H2']), mass, rel_tol=1.e-13)
+        assert math.isclose(float(row['Y_H2']), mass, rel_tol=1.e-13)
     # Partial blocks, several CTA boundaries, clipped last step, and both
     # directions of relaxation. Compare exact bytes across launch granularities.
     conditions = tmp / 'conditions.csv'
@@ -149,3 +209,4 @@ if __name__ == '__main__':
             batch(root)
         else:
             preflight(root)
+            named(root)

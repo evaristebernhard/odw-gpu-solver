@@ -11,6 +11,7 @@
 #include <vector>
 #ifdef __CUDACC__
 #include <cuda_runtime.h>
+#include "cuda_mixture.cuh"
 #endif
 
 namespace odw2d {
@@ -52,37 +53,17 @@ struct InitialBox {
 #ifdef __CUDACC__
     // Sparse named entries in the command line, dense mechanism order in
     // the normalized input and restart fingerprint. Unlisted species are zero.
-    char basis = 0;
-    std::array<double, NS> composition{};
+    MixtureSpec mix;
     bool has_velocity = false, has_w = false;
     std::array<double, 3> velocity{};
     RadialRegion radial;
 
-    void component(const std::string& key, double value) {
-        if (basis && basis != key.front())
-            throw std::invalid_argument("--init_box cannot mix X_ and Y_ entries");
-        basis = key.front();
-        const auto name = key.substr(2);
-        for (int s = 0; s < NS; ++s) {
-            if (name != SPECIES_NAMES[s]) continue;
-            if (value < 0.) throw std::invalid_argument("--init_box negative fraction " + key);
-            composition[s] = value;
-            return;
-        }
-        throw std::invalid_argument("--init_box unknown species " + name);
-    }
     void mixture(const MechParams& mp, InflowValues q, bool neq, double angle, double* state) const {
-        double y[NS], total = 0.;
-        for (int s = 0; s < NS; ++s) {
-            y[s] = composition[s] * (basis == 'X' ? mp.sp[s].W : 1.);
-            total += y[s];
-        }
+        auto y = mix.ratios;
+        if (mix.basis == 'X') mole_to_mass(mp, y.data());
         double gas = 0.;
-        for (int s = 0; s < NS; ++s) {
-            if (basis == 'X') y[s] /= total;
-            gas += y[s]*mp.sp[s].R;
-        }
-        mixture_inflow_conserved(mp, q, neq, angle, y, gas, state);
+        for (int s = 0; s < NS; ++s) gas += y[s]*mp.sp[s].R;
+        mixture_inflow_conserved(mp, q, neq, angle, y.data(), gas, state);
     }
 #endif
 
@@ -140,7 +121,7 @@ struct InitialBox {
                 double v = number(value);
                 if (key == "p" && v > 0) p = v;
 #ifdef __CUDACC__
-                else if (key.rfind("Y_", 0) == 0 || key.rfind("X_", 0) == 0) component(key, v);
+                else if (MixtureSpec::key(key)) mix.component(key, v, "--init_box");
                 else if (key == "u" || key == "v" || key == "w") {
                     velocity[key == "u" ? 0 : key == "v" ? 1 : 2] = v;
                     has_velocity = true;
@@ -163,13 +144,9 @@ struct InitialBox {
         if (radial.axes || seen.count("r") || seen.count("rmin")) radial.validate();
         if (has_velocity && (Mach >= 0. || has_theta))
             throw std::invalid_argument("--init_box cannot combine u,v,w with Mach or theta");
-        if (basis) {
+        if (mix.basis) {
             if (phi >= 0.) throw std::invalid_argument("--init_box cannot combine phi and explicit composition");
-            double sum = 0.;
-            for (double value : composition) sum += value;
-            if (!(sum > 0.) || !std::isfinite(sum))
-                throw std::invalid_argument("--init_box fractions require a positive finite sum");
-            for (double& value : composition) value /= sum;
+            mix.normalize("--init_box");
         }
 #endif
     }
@@ -203,7 +180,7 @@ class InitialField {
                 q.Mach = 0.;
                 angle = 0.;
             }
-            if (box && box->basis) box->mixture(mp, q, neq, angle, s.u);
+            if (box && box->mix.basis) box->mixture(mp, q, neq, angle, s.u);
             else
 #endif
                 inflow_conserved(mp, q, neq, angle, s.u);

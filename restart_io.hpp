@@ -55,9 +55,9 @@ struct Inputs {
             for (const auto& b : c.initial_boxes) {
                 inflow.fields(b.lo, b.hi, b.p, b.T, b.Tv, b.Mach, b.phi, b.has_theta, b.theta);
 #ifdef __CUDACC__
-                if (b.basis) {
+                if (b.mix.basis) {
                     inflow.name("initial_composition");
-                    inflow.fields(b.basis, b.composition);
+                    inflow.fields(b.mix.basis, b.mix.ratios);
                 }
                 if (b.has_velocity) {
                     inflow.name("initial_velocity");

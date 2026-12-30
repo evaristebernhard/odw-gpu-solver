@@ -72,7 +72,7 @@ $(B)odw0d_cpu $(B)odw2d_cpu $(B)odw3d_cpu:
 $(B)odw_inspect: tools/odw_inspect.cpp checkpoint_format.hpp $(B).odw-cxx
 	$(CXX) $(CXXFLAGS) $< -o "$@"
 
-$(B)odw0d_gpu $(B)odw2d_gpu $(B)odw3d_gpu: cuda_rates.cuh cuda_device.cuh cuda_chem_control.cuh cuda_chem_preview.cuh
+$(B)odw0d_gpu $(B)odw2d_gpu $(B)odw3d_gpu: cuda_rates.cuh cuda_device.cuh cuda_chem_control.cuh cuda_chem_preview.cuh cuda_mixture.cuh
 $(B)odw2d_gpu $(B)odw3d_gpu: cuda_run_resources.cuh cuda_heat.cuh cuda_initial.cuh cuda_snapshot.cuh
 
 $(B)odw0d_gpu: main_0d_gpu.cu reactor_gpu_options.hpp export_h2.hpp $(COMMON) $(B).odw-nvcc
@@ -91,10 +91,10 @@ $(B)odw3d_checks: tests/odw3d_checks.cpp $(ODW3D_HEADERS) $(B).odw-cxx
 $(B)eq_checks_cpu: tests/eq_checks.cu $(COMMON) flux_hllc_fast.cuh diffusion_fick.cuh $(B).odw-cxx
 	$(CXX) $(CXXFLAGS) -Wno-unknown-pragmas -x c++ $< -o "$@"
 
-$(B)eq_checks_gpu: tests/eq_checks.cu $(COMMON) flux_hllc_fast.cuh diffusion_fick.cuh $(B).odw-nvcc
+$(B)eq_checks_gpu: tests/eq_checks.cu $(COMMON) flux_hllc_fast.cuh diffusion_fick.cuh cuda_mixture.cuh $(B).odw-nvcc
 	$(NVCC) $(NVCCFLAGS) $< -o "$@"
 
-$(B)cuda_worklist: tests/cuda_worklist.cu $(COMMON) cuda_sources.cuh $(B).odw-nvcc
+$(B)cuda_worklist: tests/cuda_worklist.cu $(COMMON) cuda_sources.cuh cuda_mixture.cuh $(B).odw-nvcc
 	$(NVCC) $(NVCCFLAGS) $< -o "$@"
 
 # Optional test-only builds. Keep the release binaries and compiler flags untouched.

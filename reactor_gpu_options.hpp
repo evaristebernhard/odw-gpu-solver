@@ -12,7 +12,8 @@ struct Settings {
     std::string output = "reactor_gpu.csv", conditions;
     std::vector<std::string> ids;
     std::vector<InflowValues> inputs;
-    std::vector<double> fractions; // packed row-major only for per-row mass fractions
+    std::vector<double> fractions; // packed row-major, converted from X to Y once on CUDA
+    bool named_columns = false, mole_input = false;
     double dt = 1.e-9, rise = 400.;
     int sample = 10, batch = 64, end_step = 0;
     bool summary = false, separate_tv = false, rates = false, rate_pairs = false;
@@ -31,6 +32,11 @@ struct Settings {
             const std::string value = argv[i];
             auto count = [&] { return reliability::Options::interval(key, value); };
             if (key == "--conditions_csv") conditions = value;
+            else if (key == "--species_columns") {
+                if (value != "ordered" && value != "named")
+                    throw std::invalid_argument("--species_columns expects ordered or named");
+                named_columns = value == "named";
+            }
             else if (key == "--out") output = value;
             else if (key == "--sample_every") sample = count();
             else if (key == "--batch_steps") batch = count();
@@ -64,6 +70,7 @@ struct Settings {
             gas.run.inputs.push_back(conditions);
             read_conditions();
         } else {
+            if (named_columns) throw std::invalid_argument("--species_columns named requires --conditions_csv");
             gas.validate_inflow();
             ids.emplace_back("single");
             inputs.push_back(base_inflow(gas));
@@ -95,10 +102,13 @@ struct Settings {
         std::ifstream in(conditions);
         std::string line;
         if (!std::getline(in, line)) throw std::invalid_argument("cannot read conditions CSV " + conditions);
+        if (line.compare(0, 3, "\xef\xbb\xbf") == 0) line.erase(0, 3);
         const auto header = fields(line);
         std::vector<std::string> expected{"id", "p_Pa", "T_K"};
-        const bool composition = header.size() > 3 &&
-            (header[3].rfind("Y_", 0) == 0 || (header[3] == "Tv_K" && header.size() > 4));
+        const size_t column = header.size() > 3 && header[3] == "Tv_K" ? 4 : 3;
+        const bool composition = header.size() > column && MixtureSpec::key(header[column]);
+        if (named_columns && !composition)
+            throw std::invalid_argument("--species_columns named needs X_ or Y_ columns");
         if (ODW_USE_REDUCED_H2_SOLVER && !composition) expected.emplace_back("phi");
         const size_t tv_column = expected.size();
         if (header.size() > tv_column && header[tv_column] == "Tv_K") {
@@ -106,16 +116,17 @@ struct Settings {
             expected.emplace_back("Tv_K");
         }
         const size_t first_species = expected.size();
+        MixtureColumns species;
         if (composition) {
 #ifdef ODW_CUSTOM_MECH
             if (!gas.inflow.mass_fractions.empty())
-                throw std::invalid_argument("per-row Y columns replace --inflow_Y");
+                throw std::invalid_argument("per-row species columns replace --inflow_Y");
 #endif
-            for (const std::string name : SPECIES_NAMES) expected.emplace_back("Y_" + name);
-            if (header != expected)
-                throw std::invalid_argument("expected id,p_Pa,T_K[,Tv_K] followed by all Y columns in mechanism order");
-        }
-        if (header != expected)
+            if (!std::equal(expected.begin(), expected.end(), header.begin()))
+                throw std::invalid_argument("expected id,p_Pa,T_K[,Tv_K] before species columns");
+            species.parse(header, first_species, !named_columns, "conditions CSV");
+            mole_input = species.basis == 'X';
+        } else if (header != expected)
             throw std::invalid_argument(ODW_USE_REDUCED_H2_SOLVER ?
                 "expected id,p_Pa,T_K,phi[,Tv_K]" : "expected id,p_Pa,T_K[,Tv_K]");
         std::unordered_set<std::string> seen;
@@ -133,18 +144,7 @@ struct Settings {
                 auto read = [&](size_t k) { return SimConfig::finite_number(header[k], row[k]); };
                 InflowValues q{read(1), read(2), 0., ODW_USE_REDUCED_H2_SOLVER && !composition ? read(3) : 1.};
                 if (separate_tv) q.Tv = read(tv_column);
-                if (composition) {
-                    double total = 0.;
-                    for (size_t k = first_species; k < row.size(); ++k) {
-                        const double y = read(k);
-                        if (y < 0.) throw std::invalid_argument("negative mass fraction " + header[k]);
-                        fractions.push_back(y);
-                        total += y;
-                    }
-                    if (!(total > 0.) || !std::isfinite(total))
-                        throw std::invalid_argument("invalid sum of mass fractions");
-                    for (size_t k = fractions.size()-NS; k < fractions.size(); ++k) fractions[k] /= total;
-                }
+                if (composition) species.append(fractions, header, first_species, read);
                 if (!(q.p > 0 && q.T >= 100 && q.T <= 30000 && q.phi >= 0) ||
                     (separate_tv && !(q.Tv >= 100 && q.Tv <= 30000)))
                     throw std::invalid_argument("invalid pressure, temperature or equivalence ratio");

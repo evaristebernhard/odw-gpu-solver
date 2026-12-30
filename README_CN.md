@@ -335,6 +335,7 @@ python3 tools/odw_report.py rates.csv -o rates.html --view reactors --field omeg
 ```
 
 - [零步示例](examples/rates_gpu.csv)包含 4 组人为指定的混合气，便于同时检查正逆反应。每行以 `id,p_Pa,T_K` 开始，双温可紧接 `Tv_K`，随后按机理顺序列出全部 `Y_组分名`。此格式替代当量比列或自定义机理的 `--inflow_Y`。质量分数必须非负、总和为有限正数，读取后按行归一化。`Y0_*` 保留初始配比。
+- 也可把组分列全部改为 `X_组分名` 输入摩尔比。默认 `--species_columns ordered` 要求写全并按机理顺序排列。指定 `--species_columns named` 后可只写非零组分，列顺序任意，未写的组分取零。两种格式都不能混用质量比和摩尔比。CUDA 将摩尔比换算为质量分数，`Y0_*` 仍输出初始质量分数。用 `./odw0d_gpu --mode neq --conditions_csv examples/moles_gpu.csv --species_columns named --init_only 1 --out moles.csv` 可预览[三列摩尔比示例](examples/moles_gpu.csv)。
 - `--rates 1` 在选中的输出时刻调用 GPU 化学源项计算。`omega_组分名_kmol_m3_s` 是组分净生成率，负号表示消耗。`rop_序号_kmol_m3_s` 是正向减逆向的反应进度速率，按机理中的反应顺序从 1 编号。两者单位均为 kmol/(m³·s)，未经过隐式时间积分。内置机理按求解器规则在 T < 450 K 时关闭化学源项。
 - `heat_release_W_m3` 是总化学放热率，`heat_release_序号_W_m3` 是各条反应的贡献，单位 W/m³，正值放热，负值吸热。零维与二维、三维测点使用相同定义。选择报告中的“查看放热率”，可以按绝对值排列某个反应器或测点在末次采样时的反应贡献。
 - 逐反应贡献为负的反应焓乘以净进度速率。反应焓按净计量数求和，组分摩尔焓为 `W × [(cv_tr + R) T + hf0 + ev(Tv)]`。单温时取 `Tv = T`。焓采用与能量通量一致的热力学模型，在 298.15 K 与 NASA7 对齐。它只用于诊断，不会再次加入包含生成能的总能量。该量不包含 V-T 弛豫、壁面换热或输运，也不能直接当作定容温升率。

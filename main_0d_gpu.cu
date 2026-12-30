@@ -57,14 +57,15 @@ __device__ bool decode(State& a, bool neq) {
            isfinite(a.T) && isfinite(a.Tv) && isfinite(a.ev) && a.ev >= 0;
 }
 
-__global__ void initialize(const InflowValues* inputs, const double* fractions, State* states, int n, bool neq,
-                           double rise, Failure* failure) {
+__global__ void initialize(const InflowValues* inputs, double* fractions, State* states, int n, bool neq,
+                           bool mole_input, double rise, Failure* failure) {
     const int i = blockIdx.x*blockDim.x + threadIdx.x;
     if (i >= n) return;
     const auto q = inputs[i];
     State a{};
     if (fractions) {
-        const double* y = fractions + size_t(i)*NS;
+        double* y = fractions + size_t(i)*NS;
+        if (mole_input) mole_to_mass(mechanism, y);
         double R = 0.;
         for (int s = 0; s < NS; ++s) R += y[s]*mechanism.sp[s].R;
         mixture_inflow_conserved(mechanism, q, neq, 0., y, R, a.u);
@@ -160,7 +161,7 @@ struct Output {
     }
 };
 
-int solve(const Settings& opt) {
+int solve(Settings opt) {
     const auto& cfg = opt.gas;
     cfg.run.gpu.activate();
     const auto mp = cfg.mechanism();
@@ -213,8 +214,14 @@ int solve(const Settings& opt) {
                                   bad.error == 5 ? model.budget.failure() : "invalid reactor state";
         throw reliability::divergence(i, step, model.clock_at(step), (cause + " id=" + opt.ids.at(i)).c_str());
     };
-    initialize<<<blocks, threads>>>(inputs.ptr, fractions.ptr, states.ptr, n, model.neq, opt.rise, failure.ptr);
+    initialize<<<blocks, threads>>>(inputs.ptr, fractions.ptr, states.ptr, n, model.neq, opt.mole_input,
+                                    opt.rise, failure.ptr);
     verify();
+    // Y0 columns retain the exact normalized initial mass fractions, even
+    // in summary-only runs where no initial state is copied back.
+    if (opt.mole_input)
+        cuda_check(cudaMemcpy(opt.fractions.data(), fractions.ptr, opt.fractions.size()*sizeof(double),
+                              cudaMemcpyDeviceToHost));
     reliability::chem_preview::scan(perf.chem_preview, "reactor", 0, cfg.run.chem_preview_dt, n,
         Preview{states.ptr, model.neq}, [&](int i) {
             return reliability::chem_preview::Location{0., 0., 0., opt.ids.at(i)};
@@ -309,7 +316,8 @@ int main(int argc, char** argv) try {
                      "  --export_yaml FILE  write built-in EQ mechanism and exit (use alone)\n"
 #endif
                      "  --dt S --tend S --max_steps N --batch_steps N --ignition_dT K\n"
-                     "  alternative CSV header: id,p_Pa,T_K[,Tv_K],Y_<species>... in mechanism order\n"
+                     "  alternative CSV header: id,p_Pa,T_K[,Tv_K] then all Y_ or X_ species in mechanism order\n"
+                     "  --species_columns named  allow any order and set unlisted species to zero\n"
                      "  --rates 1  add net rates in kmol/(m^3 s) and heat release by reaction in W/m^3\n"
                      "  --rate_pairs 1  also record forward and reverse progress (requires --rates 1)\n"
                      "  --out FILE --sample_every N --summary_only 0|1 --perf_json FILE\n"

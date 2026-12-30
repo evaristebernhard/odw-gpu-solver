@@ -361,6 +361,13 @@ python3 tools/odw_report.py rates.csv -o rates.html --view reactors --field omeg
 
 The [four synthetic mixtures](examples/rates_gpu.csv) include radicals so that both forward and reverse rates can be inspected. Follow `id,p_Pa,T_K` and optional NEQ `Tv_K` with all `Y_<species>` columns in mechanism order. The composition columns replace `phi` or the custom mechanism's fixed `--inflow_Y`. Each row must be nonnegative with a finite positive sum. The reactor normalizes each row and preserves the initial mixture in `Y0_*`.
 
+For mole ratios use `X_<species>` throughout. The default `--species_columns ordered` checks that every species is present in mechanism order. With `--species_columns named`, a subset in any order is accepted. Omitted species are zero. Column names are case-sensitive. CUDA converts mole fractions to mass fractions at initialization, so `Y0_*` always reports mass fractions. Try the [three-column mixture file](examples/moles_gpu.csv).
+
+```bash
+./odw0d_gpu --mode neq --conditions_csv examples/moles_gpu.csv \
+  --species_columns named --init_only 1 --out moles.csv
+```
+
 Use `--rates 1` with enabled chemistry to record instantaneous net species production `omega_<species>_kmol_m3_s` and net reaction progress `rop_<index>_kmol_m3_s` in kmol/(m³ s). The one-based reaction index follows mechanism order. Positive progress indicates net forward reaction. These are the source rates before the implicit update. The built-in mechanism returns zero chemistry below the solver's 450 K cutoff.
 
 ### Forward and reverse progress

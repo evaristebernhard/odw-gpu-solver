@@ -57,7 +57,14 @@ def check(tmp):
         np.testing.assert_allclose(fwd, gas.forward_rates_of_progress, rtol=5.e-5)
         np.testing.assert_allclose(rev, gas.reverse_rates_of_progress, rtol=5.e-5)
         assert np.all(abs(rates('rop')-(fwd-rev)) <= 2.e-14*(fwd+rev))
-    print(BIN, 'generated reversible, third-body, irreversible and Troe rate pairs passed', flush=True)
+    (tmp/'samples.csv').write_text('id,p_Pa,T_K,X_O2,X_N2,X_H2\nblend,101325,1200,1,3.76,2\n')
+    run(tmp, dest/BIN, args+' --species_columns named')
+    blend, = read(tmp/'rates.csv')
+    gas.TPX = 1200., 101325., {'H2': 2., 'O2': 1., 'N2': 3.76}
+    np.testing.assert_allclose([float(blend['Y0_'+s]) for s in gas.species_names], gas.Y, rtol=2.e-8)
+    np.testing.assert_allclose(float(blend['rho_kg_m3']), gas.density, rtol=2.e-8)
+    run(tmp, dest/BIN, args+' --species_columns named --inflow_Y 1,0,0,0,0,0,0,0,0', 'replace --inflow_Y')
+    print(BIN, 'generated reaction pairs and named mole conversion passed', flush=True)
 
 
 if __name__ == '__main__':
