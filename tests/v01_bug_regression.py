@@ -70,7 +70,10 @@ def check_wall(tmp, binary, grid):
             stem, _, _ = run(tmp, binary, args, f"wall{wall}")
             mesh, fields = read_vtk(str(stem) + "_neq_snap1.vtk", 2)
             assert np.all(fields["mu_t"] == 0)
-            nx = mesh.GetDimensions()[0] - int("--grid" in geometry)
+            # The vtkStructuredGrid Python wrapper requires an output array.
+            dims = [0, 0, 0]
+            mesh.GetDimensions(dims)
+            nx = dims[0] - int("--grid" in geometry)
             profiles.append(fields["u"][:nx])
         assert np.mean(profiles[0] - profiles[1]) > 0.01
 
