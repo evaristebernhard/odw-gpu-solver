@@ -182,6 +182,10 @@ make check-inspect
 
 ## 指定坐标的测点时间序列
 
+在二维或三维 GPU 程序上加 `--point_rates 1`，可把选中单元的瞬时组分净生成率和各反应净进度速率写入同一份测点 CSV。字段顺序、单位与零维 `--rates 1` 一致。可对[重叠网格示例](examples/probe_rates_gpu.json)执行 `init`，也可在兼容的检查点上用 `--restart_load ... --init_only 1` 补采新测点。
+
+速率由采样时的守恒量和振动温度计算，保留双温修正，不乘 PaSR 混合因子，不包括输运和子步限制。内置机理的化学核在低于 450 K 时返回零。需打开化学反应，不能同时使用 `--vt_only 1`。关闭此选项时不分配速率缓冲区。开启后每个测点新增 `8 × (组分数 + 反应数)` 字节设备内存。
+
 ```bash
 ./odw2d_gpu --dx 1e-4 --init_only 1 --point_csv points.csv \
     --point_probe left:0.00105,0.00155 --point_probe right:0.00505,0.00155 \

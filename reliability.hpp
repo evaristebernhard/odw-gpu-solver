@@ -36,7 +36,7 @@ struct Options {
     std::vector<std::string> inputs, point_specs;
     bool dry = false, init_only = false, conservation = false;
 #ifdef __CUDACC__
-    bool history_species = false;
+    bool history_species = false, point_rates = false;
 #endif
     int restart_every = 0, history_every = 0, point_every = 0, surface_every = 0;
     double point_max_dist = 0, wall_limit_s = 0;
@@ -113,6 +113,8 @@ struct Options {
 #ifdef __CUDACC__
         if (history_species && history.empty())
             throw std::invalid_argument("--history_species requires --history_csv");
+        if (point_rates && point_specs.empty())
+            throw std::invalid_argument("--point_rates requires --point_probe");
 #endif
         if (surface_every && surface_csv.empty())
             throw std::invalid_argument("--surface_every requires --surface_csv");
@@ -168,9 +170,9 @@ struct Options {
         else if (key == "--history_every")
             history_every = interval(key, value);
 #ifdef __CUDACC__
-        else if (key == "--history_species") {
+        else if (key == "--history_species" || key == "--point_rates") {
             if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
-            history_species = value == "1";
+            (key == "--history_species" ? history_species : point_rates) = value == "1";
         }
 #endif
         else if (key == "--point_probe")

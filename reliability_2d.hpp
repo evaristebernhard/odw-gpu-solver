@@ -55,14 +55,24 @@ struct Points2D {
     const double *bg, *fg, *bg_tv, *fg_tv;
     size_t nb, nf;
     bool neq;
-    ODW_HD reliability::PointValues operator()(reliability::PointIndex index) const {
+    ODW_HD double load(reliability::PointIndex index, double* state) const {
         const size_t i = index.cell, n = index.foreground ? nf : nb;
         const auto* u = index.foreground ? fg : bg;
-        double state[NVAR], a;
         for (int k = 0; k < NVAR; ++k) state[k] = u[k * n + i];
+        return (index.foreground ? fg_tv : bg_tv)[i];
+    }
+#ifdef __CUDACC__
+    __device__ void rates(reliability::PointIndex index, double* out) const {
+        double state[NVAR];
+        const double hint = load(index, state);
+        evaluate_rates(*mp, state, neq, hint, out);
+    }
+#endif
+    ODW_HD reliability::PointValues operator()(reliability::PointIndex index) const {
+        double state[NVAR], a;
         reliability::PointValues q{};
         q.T = 1000.;
-        q.Tv = (index.foreground ? fg_tv : bg_tv)[i];
+        q.Tv = load(index, state);
         conserved_to_primitive(*mp, state, neq, q.rho, q.Y, q.u, q.v, q.p, q.T, q.Tv, a);
         q.mach = sqrt(q.u * q.u + q.v * q.v) / a;
         return q;

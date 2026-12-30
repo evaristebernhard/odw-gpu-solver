@@ -111,6 +111,7 @@ inline int print_help(const char* program, bool three_d) {
                  "  --history_csv 文件 --history_every N   运行历史，默认每 100 步采样\n"
 #ifdef __CUDACC__
                  "  --history_species 0|1   GPU 追加组分质量、质量分数极值和单元号\n"
+                 "  --point_rates 0|1       GPU 测点追加机理净速率（不含 PaSR），需开启反应\n"
 #endif
                  "  --dry_run 0|1 --perf_json 文件\n"
                  "  --mesh_quality 0|1 [--max_nonorth_deg 角度] [--max_cell_ratio 比值] [--min_cell_h 米]\n"
@@ -161,6 +162,10 @@ struct SimConfig {
         if (vt_only && !chem) throw std::invalid_argument("--vt_only needs --chem 1");
         if (vt_only && !mp.n_total_modes)
             throw std::invalid_argument("mechanism has no vibrational modes for --vt_only");
+#ifdef __CUDACC__
+        if (run.point_rates && (!reactions() || NR == 0))
+            throw std::invalid_argument("--point_rates requires enabled reactions and a reacting mechanism");
+#endif
         if (independent_tv() && !is_neq)
             throw std::invalid_argument("independent Tv requires --mode neq");
         if (independent_tv() && !mp.n_total_modes)

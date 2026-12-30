@@ -66,6 +66,7 @@ class IsolatedBuild(unittest.TestCase):
             gpu = 'gpu' in target
             self.assertIn('mesh_quality_checks.py', plan)
             self.assertEqual('main_gpu_v4.cu' in plan, gpu)
+            self.assertEqual('tests/point_rates_gpu_checks.py' in plan, gpu)
             self.assertEqual('tests/motion_checks.py' in plan, 'build' not in target)
             self.assertEqual('tests/reactor_checks.py' in plan, target == 'check')
             if gpu:

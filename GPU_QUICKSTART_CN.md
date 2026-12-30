@@ -64,6 +64,15 @@ python3 tools/odw_report.py "$out/wall" -o "$out/wall.html" --view surfaces --fi
 
 [双壁示例](examples/wall_gpu.json)的气体初温为 800 K。底壁 400 K、顶壁 1000 K。底壁的 `wall_heat_W` 应为正，顶壁为负。该量只计导热。默认壁面绝热。二维对应的[底壁示例](examples/wedge_wall_gpu.json)按 1 m 展宽统计。
 
+### 三维重叠网格测点速率
+
+```bash
+python3 tools/odw_case.py init examples/probe_rates_gpu.json --bin-dir "$bin" --out-dir "$out/probes"
+python3 tools/odw_report.py "$out/probes" -o "$out/probes.html" --view points --field omega_H2_kmol_m3_s
+```
+
+`core` 位于前景网格，`outer` 和 `cold` 位于背景网格。`points.csv` 按测点记录组分和反应净速率。内置机理在低于 450 K 时关闭反应，所以 300 K 的 `cold` 行速率为零。二维使用相同的 `point_rates` 选项。
+
 ## 3. 按需选择检查范围
 
 | 命令 | 做什么 |

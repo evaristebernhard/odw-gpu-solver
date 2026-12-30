@@ -1,7 +1,7 @@
 // Independent, homogeneous constant-volume reactors. Each CUDA thread owns
 // its state across a bounded set of steps, without inter-cell transport.
 #include <cuda_runtime.h>
-#include "chem_step_v4.cuh"
+#include "cuda_rates.cuh"
 #include "reactor_gpu_options.hpp"
 #include "export_h2.hpp"
 #include <unistd.h>
@@ -71,10 +71,9 @@ __global__ void initialize(const InflowValues* inputs, const double* fractions, 
 __global__ void production(const State* states, int n, bool neq, double* rates) {
     const int i = blockIdx.x*blockDim.x + threadIdx.x;
     if (i >= n) return;
-    double u[NVAR], hint = states[i].hint;
+    double u[NVAR];
     for (int k = 0; k < NVAR; ++k) u[k] = states[i].u[k];
-    advance_chem_single_substep<true, true>(mechanism, u, 1., neq, false, hint,
-                                            0.f, 0.f, rates + size_t(i)*(NS+NR));
+    evaluate_rates(mechanism, u, neq, states[i].hint, rates + size_t(i)*rate_count);
 }
 
 __global__ void advance(State* states, int n, Model model, const double* table, int first,
@@ -154,9 +153,9 @@ int solve(const Settings& opt) {
     if (model.vt) vt.build(mp);
     const int n = int(opt.ids.size());
     const int limit = cfg.max_steps ? std::min(cfg.max_steps, model.end_step) : model.end_step;
-    const size_t rate_count = opt.rates ? size_t(n)*(NS+NR) : 0;
+    const size_t rate_values = opt.rates ? size_t(n)*rate_count : 0;
     const size_t bytes = opt.inputs.size()*(sizeof(InflowValues) + sizeof(State)) +
-                         (opt.fractions.size() + rate_count)*sizeof(double) +
+                         (opt.fractions.size() + rate_values)*sizeof(double) +
                          sizeof(Failure) + vt.bytes() + sizeof(mp) + sizeof(vt.meta);
     reliability::Performance perf("odw0d_gpu", n, bytes);
     std::cout << "reactors=" << n << " target_steps=" << limit << " species=" << NS
@@ -168,7 +167,7 @@ int solve(const Settings& opt) {
     }
 
     Buffer<InflowValues> inputs(n);
-    Buffer<double> fractions(opt.fractions.size()), rates(rate_count);
+    Buffer<double> fractions(opt.fractions.size()), rates(rate_values);
     fractions.upload(opt.fractions.data(), opt.fractions.size());
     Buffer<State> states(n);
     Buffer<Failure> failure(1);
@@ -205,19 +204,15 @@ int solve(const Settings& opt) {
     if (!opt.fractions.empty())
         for (const std::string name : SPECIES_NAMES) file << ',' << reliability::csv_header("Y0_" + name);
     file << ",mass_rel_change,substep_cap_hits,ignition_s";
-    if (opt.rates) {
-        for (const std::string name : SPECIES_NAMES)
-            file << ',' << reliability::csv_header("omega_" + name + "_kmol_m3_s");
-        for (int r = 0; r < NR; ++r) file << ",rop_" << r+1 << "_kmol_m3_s";
-    }
+    if (opt.rates) rate_header(file);
     file << '\n';
     std::vector<State> host(n);
-    std::vector<double> measured(rate_count);
+    std::vector<double> measured(rate_values);
     auto write = [&](int step) {
         if (opt.rates) {
             production<<<blocks, threads>>>(states.ptr, n, model.neq, rates.ptr);
             cuda_check(cudaGetLastError());
-            cuda_check(cudaMemcpy(measured.data(), rates.ptr, rate_count*sizeof(double), cudaMemcpyDeviceToHost));
+            cuda_check(cudaMemcpy(measured.data(), rates.ptr, rate_values*sizeof(double), cudaMemcpyDeviceToHost));
         }
         cuda_check(cudaMemcpy(host.data(), states.ptr, n*sizeof(State), cudaMemcpyDeviceToHost));
         for (int i = 0; i < n; ++i) {
@@ -233,8 +228,8 @@ int solve(const Settings& opt) {
             file << ',' << (a.rho-a.rho0)/a.rho0 << ',' << a.cap_hits << ',';
             if (a.ignition >= 0) file << a.ignition;
             if (opt.rates) {
-                for (int k = 0; k < NS+NR; ++k) {
-                    double rate = measured[size_t(i)*(NS+NR)+k];
+                for (int k = 0; k < rate_count; ++k) {
+                    double rate = measured[size_t(i)*rate_count+k];
                     if (!std::isfinite(rate))
                         throw std::runtime_error("non-finite rate id=" + opt.ids[i] +
                                                  " step=" + std::to_string(step));

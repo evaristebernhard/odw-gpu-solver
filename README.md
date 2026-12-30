@@ -199,6 +199,10 @@ Species follow mechanism order as `rhoY[i]`. SST stores k and ω in 2D and ρk a
 
 ## Time histories at named points
 
+Add `--point_rates 1` to a CUDA flow run to append local species production and reaction progress rates. The columns and units match `odw0d_gpu --rates 1`. Use the [3D overset example](examples/probe_rates_gpu.json) with `init` or combine `--restart_load` and `--init_only 1` to probe a compatible checkpoint without advancing it.
+
+Samples use the conserved state at the recorded time and include the two-temperature correction. They precede PaSR mixing and exclude transport and substep limiting. The built-in mechanism returns zero below 450 K. The option requires active chemistry with at least one reaction and excludes V-T-only mode. Its device buffer uses eight bytes per species and per reaction per probe, allocated only when requested.
+
 ```bash
 ./odw2d_gpu --dx 1e-4 --init_only 1 --point_csv points.csv \
     --point_probe left:0.00105,0.00155 --point_probe right:0.00505,0.00155 \

@@ -1,5 +1,8 @@
 #pragma once
 #include "reliability.hpp"
+#ifdef __CUDACC__
+#include "cuda_rates.cuh"
+#endif
 #include <array>
 #include <limits>
 #include <set>
@@ -52,6 +55,14 @@ __global__ void gather_points(const PointIndex* cells, size_t n, View view, Poin
     size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i < n) values[i] = view(cells[i]);
 }
+
+// Keep the ordinary sample kernel identical with diagnostics on and off.
+// Inlining kinetics into it can change rounding in the primitive decode.
+template <class View>
+__global__ void gather_point_rates(const PointIndex* cells, size_t n, View view, double* rates) {
+    size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < n) view.rates(cells[i], rates + i * odw2d::rate_count);
+}
 #endif
 
 class PointLog {
@@ -62,6 +73,9 @@ class PointLog {
 #ifdef __CUDACC__
     PointIndex* device_cells = nullptr;
     PointValues* device_values = nullptr;
+    double* device_rates = nullptr;
+    bool with_rates;
+    std::vector<double> rates;
     static void check(cudaError_t e) {
         if (e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e));
     }
@@ -69,6 +83,9 @@ class PointLog {
 
   public:
     explicit PointLog(const Options& opts, int dim) {
+#ifdef __CUDACC__
+        with_rates = opts.point_rates;
+#endif
         std::set<std::string> names;
         for (const auto& spec : opts.point_specs) {
             locations.emplace_back(spec, dim);
@@ -80,6 +97,7 @@ class PointLog {
     PointLog& operator=(const PointLog&) = delete;
 #ifdef __CUDACC__
     ~PointLog() {
+        if (device_rates) cudaFree(device_rates);
         if (device_values) cudaFree(device_values);
         if (device_cells) cudaFree(device_cells);
     }
@@ -87,7 +105,8 @@ class PointLog {
     bool enabled() const { return !locations.empty(); }
     size_t bytes() const {
 #ifdef __CUDACC__
-        return locations.size() * (sizeof(PointIndex) + sizeof(PointValues));
+        return locations.size() * (sizeof(PointIndex) + sizeof(PointValues) +
+                                   (with_rates ? odw2d::rate_count * sizeof(double) : 0));
 #else
         return locations.size() * (sizeof(PointLocation) + sizeof(PointValues));
 #endif
@@ -125,12 +144,19 @@ class PointLog {
         for (const auto& p : locations) cells.push_back(p.index);
         check(cudaMalloc(&device_cells, cells.size() * sizeof(PointIndex)));
         check(cudaMalloc(&device_values, cells.size() * sizeof(PointValues)));
+        if (with_rates) {
+            rates.resize(cells.size() * odw2d::rate_count);
+            check(cudaMalloc(&device_rates, rates.size() * sizeof(double)));
+        }
         check(cudaMemcpy(device_cells, cells.data(), cells.size() * sizeof(PointIndex), cudaMemcpyHostToDevice));
 #endif
         out.open(opts.point_csv);
         if (!out) throw std::runtime_error("cannot open point CSV " + opts.point_csv);
         out << "step,time_s,name,grid,cell,x_m,y_m,z_m,distance_m,rho_kg_m3,p_Pa,T_K,Tv_K,u_m_s,v_m_s,w_m_s,Mach";
         for (const std::string name : odw2d::SPECIES_NAMES) out << ',' << csv_header("Y_" + name);
+#ifdef __CUDACC__
+        if (with_rates) odw2d::rate_header(out);
+#endif
         out << '\n' << std::setprecision(17);
     }
     template<class View> void sample(int step, double t, double dy, View view) {
@@ -139,7 +165,20 @@ class PointLog {
         const size_t n = locations.size();
         gather_points<<<(n + 63) / 64, 64>>>(device_cells, n, view, device_values);
         check(cudaGetLastError());
+        if (with_rates) {
+            gather_point_rates<<<(n + 63) / 64, 64>>>(device_cells, n, view, device_rates);
+            check(cudaGetLastError());
+        }
         check(cudaMemcpy(values.data(), device_values, n * sizeof(PointValues), cudaMemcpyDeviceToHost));
+        if (with_rates) {
+            check(cudaMemcpy(rates.data(), device_rates, rates.size() * sizeof(double), cudaMemcpyDeviceToHost));
+            for (size_t j = 0; j < rates.size(); ++j) {
+                if (!std::isfinite(rates[j])) {
+                    const auto& bad = locations[j / odw2d::rate_count];
+                    throw divergence(bad.index.cell, step, t, ("non-finite point rate " + bad.name).c_str());
+                }
+            }
+        }
 #else
         for (size_t j = 0; j < locations.size(); ++j)
             values[j] = view(locations[j].index);
@@ -156,6 +195,10 @@ class PointLog {
                 << ',' << p.distance << ',' << q.rho << ',' << q.p << ',' << q.T << ',' << q.Tv
                 << ',' << q.u << ',' << q.v << ',' << q.w << ',' << q.mach;
             for (double a : q.Y) out << ',' << a;
+#ifdef __CUDACC__
+            if (with_rates)
+                for (int k = 0; k < odw2d::rate_count; ++k) out << ',' << rates[j * odw2d::rate_count + k];
+#endif
             out << '\n';
         }
         out.flush();
