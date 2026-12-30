@@ -850,11 +850,13 @@ inline int solve(const Options& o) {
     d.inlet = decode(mp, inlet, kw, d.neq, tv, a);
     // Copy only common settings and read-only chemistry tables before allocating grids.
     Step fg = d;
-    initialize_grid(mem, d, m, s, inlet, kw, tv);
 #ifdef __CUDACC__
+    initialize_grid(mem, d, m, s, inlet, kw, tv, layout.wall_temperature, ov.bg_iblank);
     // The accepted-state sampler and the RK graph use the same immutable
     // inflow table, including when only the initial state is requested.
     if (!s.inflow.table.empty()) d.inlet_table = mem.copy(s.inflow.table);
+#else
+    initialize_grid(mem, d, m, s, inlet, kw, tv);
 #endif
     if (!layout.y.empty() || !layout.faces.empty()) {
         d.faces = {int(layout.y.size()), mem.copy(layout.slots),

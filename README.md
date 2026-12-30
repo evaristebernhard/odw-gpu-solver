@@ -357,7 +357,8 @@ Both 3D backends read Gmsh 4.1 ASCII meshes in metres. Export first-order volume
 
 - For a prescribed kg/s inlet, substitute `--bc 'inlet:massflow_inlet:mdot=6e-5,tt=300'`. Both inlet types default to the inward normal. Use Pa and K. SST uses 1% inlet turbulence intensity.
 - Prescribed inlets or pressure outlets start at rest unless you set `--Ma1`. Set initial static pressure with `--p1` (default 101325 Pa). Supersonic inlets extrapolate Mach and supersonic outlets ignore back pressure.
-- `noslip_wall` is adiabatic. Use `slip_wall` or `symmetry` for zero normal velocity without shear. Named patches print final area, outward mass flow (negative at inlets), mean static and total pressures and mean Mach. Use `--patch_stats 1` for built-in meshes.
+- `noslip_wall` defaults to adiabatic. On 3D CUDA, `--bc wall:noslip_wall:tw=400` sets an isothermal wall at 400 K. The final summary and `--surface_csv` give wall temperature, conductive power and mean heat flux, positive from gas to wall. See the [two-wall example](examples/wall_gpu.json) and [thermal model](ODW3D.md#cuda-isothermal-walls).
+- Use `slip_wall` or `symmetry` for zero relative normal velocity without shear. Named patches print final area, outward mass flow (negative at inlets), mean static and total pressures and mean Mach. Use `--patch_stats 1` for built-in meshes.
 
 Run `python3 tests/v02_industrial_flow_checks.py` for an isolated air build and generated duct test. Run `make all` to return to H₂/air.
 

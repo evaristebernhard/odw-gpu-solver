@@ -8,6 +8,9 @@ struct SurfaceIntegral {
     double area = 0, mass = 0, p = 0, pt = 0, mach = 0, temperature = 0;
     double species[NS]{}, species_flow[NS]{};
     double mean_speed = 0, variance = 0;
+#ifdef __CUDACC__
+    double wall_heat = 0;
+#endif
 
     ODW_HD void add(const Primitive& q, double weight, double flux, double speed, double sound) {
         const double gamma = sound * sound * q.q[Rho] / q.q[P];

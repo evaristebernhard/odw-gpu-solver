@@ -72,6 +72,12 @@ inline restart::Layout layout3d(const Options& o, const Mesh3D& m, const Overset
                 inputs.boundary.name("tv");
                 inputs.boundary.fields(bc.tv);
             }
+#ifdef __CUDACC__
+            if (bc.tw > 0) {
+                inputs.boundary.name("cuda_isothermal_wall_v1");
+                inputs.boundary.fields(bc.tw);
+            }
+#endif
         }
         for (auto grid : {&m, &ov.fg}) {
             hash.array(grid->points);

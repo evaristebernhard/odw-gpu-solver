@@ -146,6 +146,10 @@ __global__ void __launch_bounds__(256) gradients_3d_kernel(const Control* ctl, b
                 b = v == U ? ghost.x : (v == V ? ghost.y : ghost.z);
             else if (bc == NoSlip && v == K)
                 b = -a[k];
+            else if (bc == NoSlip && v == Temp && d.isothermal) {
+                const float tw = __ldg(g.right + f).w;
+                if (tw > 0.f) b = 2.f * tw - a[k]; // face is halfway to the ghost
+            }
             raw[k] = raw[k] + ds * (b - a[k]);
             lo[k] = fminf(lo[k], b);
             hi[k] = fmaxf(hi[k], b);
@@ -173,6 +177,12 @@ __global__ void __launch_bounds__(256) gradients_3d_kernel(const Control* ctl, b
 
 __device__ inline float sq(float x) {
     return x * x;
+}
+// Positive outward Fourier heat flux. Only molecular conduction acts at
+// the wall. NEQ Cp is the translational/rotational value at frozen Tv.
+template <class Real>
+__device__ inline Real wall_heat_flux(Real mu, Real cp, Real gas_T, Real wall_T, Real inv_dn) {
+    return mu * cp / Real(0.72) * (gas_T - wall_T) * inv_dn;
 }
 // 按层流或 SST 模型计算单元输运系数及湍流源项。
 __device__ inline Coeff coefficients(const Step& d, int i) {
@@ -237,12 +247,24 @@ __global__ void properties_3d_kernel(const Control* ctl, bool stage) {
             F3 v = velocity(d, i) - F3{0, ctl->speed[0], 0};
             float diff = 4.f * (t.mu + t.mut) / (d.at(Rho, i) * __ldg(g.lengths + i).y);
             float c = d.at(Sound, i) + diff;
-            double spectral = 0;
+            double spectral = 0, wall_geometry = 0;
             for (int j = __ldg(g.off + i); j < __ldg(g.off + i + 1); ++j) {
-                float4 f = __ldg(g.normal + __ldg(g.idx + j));
+                int face = __ldg(g.idx + j);
+                float4 f = __ldg(g.normal + face);
                 spectral += double(f.w) * (fabsf(dot(v, xyz(f))) + c);
+                if (d.isothermal) {
+                    float4 r = __ldg(g.right + face);
+                    if (r.w > 0.f) wall_geometry += double(f.w) * r.x;
+                }
             }
             double rate = 0.5 * spectral / __ldg(g.volume + i);
+            if (wall_geometry > 0.) {
+                // Sum lambda*A/dn divided by rho*cv*V for all hot or
+                // cold faces of this cell, including corners.
+                double sound = d.at(Sound, i);
+                rate += double(t.mu) / .72 * (sound*sound / d.at(P, i))
+                        * wall_geometry / __ldg(g.volume + i);
+            }
             if (d.sst)
                 rate += C_mu * d.at(Omega, i);
             dt = isfinite(rate) && rate > 0 ? 1. / rate : 0.;
@@ -364,7 +386,7 @@ __device__ inline float hllc_fp32(const Side& l, const Side& r, F3 n, float wn, 
 // 先计算 k、ω 的对流通量，再用修正后的面梯度求黏性通量。
 template <bool Profile>
 __device__ inline void viscous_fp32(const Step& d, int f, int i, int j, int bc, F3 dx, F3 n, float vy,
-                                    float mass, Flux& out) {
+                                    float mass, float4 right, Flux& out) {
     int other = j >= 0 ? j : i;
     float ak = d.at(K, i), aw = d.at(Omega, i);
     float bk = bc == Inflow ? float(face_state<Profile>(d, f).q[K]) : d.at(K, other);
@@ -411,6 +433,8 @@ __device__ inline void viscous_fp32(const Step& d, int f, int i, int j, int bc, 
     out.f[IDX3_RHOV] -= stress.y;
     out.f[IDX3_RHOW] -= stress.z;
     out.f[IDX3_RHOE] -= dot(bc == Inflow ? b : (a + b) * 0.5f, stress) + heat;
+    if (wall && right.w > 0.f)
+        out.f[IDX3_RHOE] += wall_heat_flux(l.mu, d.at(Cp, i), d.at(Temp, i), right.w, right.x);
     if (d.sst) {
         out.f[NVAR3D] -= (wall ? l.mu : 0.5f * (l.dk + r.dk)) * dot(corrected(K, bk - ak), n);
         out.f[NVAR3D + 1] -= (wall ? l.mu : 0.5f * (l.dw + r.dw)) * dot(corrected(Omega, bw - aw), n);
@@ -429,7 +453,8 @@ __global__ void __launch_bounds__(256) face_flux_3d_kernel(const Control* ctl, b
     if (!d.active(i) && (j < 0 || !d.active(j)))
         return;
     float4 normal = __ldg(g.normal + f);
-    F3 n = xyz(normal), x = xyz(__ldg(g.left + f)), y = xyz(__ldg(g.right + f));
+    float4 right = __ldg(g.right + f);
+    F3 n = xyz(normal), x = xyz(__ldg(g.left + f)), y = j >= 0 ? xyz(right) : F3{};
     float vy = ctl->speed[stage], wn = vy * n.y;
     Side l = reconstruct_fp32(d, i, x, ctl->limited()), r;
     // 内面从右邻重构，入口取给定值，出口复制内侧状态，壁面反射法向速度。
@@ -464,7 +489,7 @@ __global__ void __launch_bounds__(256) face_flux_3d_kernel(const Control* ctl, b
         out.f[IDX3_RHOW] = pw * n.z;
         out.f[IDX3_RHOE] = pw * wn;
     }
-    viscous_fp32<Profile>(d, f, i, j, bc, x - y, n, vy, mass, out);
+    viscous_fp32<Profile>(d, f, i, j, bc, x - y, n, vy, mass, right, out);
 #pragma unroll
     for (int k = 0; k < FLUX_SIZE; k += 4) {
         float area = normal.w;

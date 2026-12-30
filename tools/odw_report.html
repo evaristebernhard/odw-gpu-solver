@@ -425,7 +425,9 @@ function signalView(ui){
   const groups=job()[state.tab],domain=state.tab==='history';
   const keys=[...new Set(groups.flatMap(g=>Object.keys(g.values)))];
   const reactor=state.tab==='reactors';
-  const metric=metricSelect(ui,keys,({history:'T_max_K',surfaces:'mdot_kg_s',points:'T_K',reactors:'T_K'})[state.tab]);
+  const heated=state.tab==='surfaces'&&keys.includes('wall_heat_W');
+  const metric=metricSelect(ui,keys,({history:'T_max_K',surfaces:heated?'wall_heat_W':'mdot_kg_s',points:'T_K',reactors:'T_K'})[state.tab]);
+  const wall=heated&&metric.startsWith('wall_');
   const data=groups.filter(g=>g.values[metric]).map((g,i)=>({
     name:domain?metric:(state.tab==='surfaces'?g.kind+' / ':'')+g.name,series:g.values[metric],g,
     v:last(g,metric),color:palette[i%palette.length]}));
@@ -455,7 +457,8 @@ function signalView(ui){
       return [button(k,()=>{state.metric.history=k;render()},k===metric),...bounds,last(groups[0],k),series.find(p=>p[2]===bounds[1])[0]];
     }));
   }else{
-    const fields=reactor?['T0_K','Tv0_K','p0_Pa','phi','T_K','Tv_K','Y_OH','ignition_s']:
+    const fields=wall?['T_K','wall_T_K','wall_heat_W','wall_q_W_m2','area_m2']:
+      reactor?['T0_K','Tv0_K','p0_Pa','phi','T_K','Tv_K','Y_OH','ignition_s']:
       state.tab==='points'?['T_K','Tv_K','p_Pa','Mach','Y_H2']:['area_m2','mdot_kg_s','p_Pa','T_K','Mach'];
     const more=fields.filter(k=>k!==metric&&keys.includes(k));
     const cols=[reactor?t('编号','ID'):t('位置','Location'),t('样本数','Samples'),...(many?[min,max]:[]),metric+' · '+end,...more];
@@ -464,6 +467,8 @@ function signalView(ui){
       return [...row,item.v,...more.map(k=>last(item.g,k))];
     }));
   }
+  if(wall)ui.view.append(el('p','hint',t('热流为正表示气体向壁面放热，为负表示壁面加热气体。T_K 为邻壁气体温度，wall_T_K 为给定壁温。功率仅含导热。隔热面和截面不参与统计。',
+    'Positive heat flow means the gas heats the wall. T_K is adjacent gas temperature and wall_T_K is the prescribed wall temperature. Power includes conduction only. Adiabatic faces and planes are excluded.')));
   if(reactor)ui.view.append(el('p','hint',t('delta_T_K 为相对初始温度的变化。ignition_s 是首次达到设定温升的插值时刻，振动弛豫也会影响温升。',
     'delta_T_K is measured from initial T. ignition_s marks the interpolated first temperature-rise crossing. V-T exchange also affects this indicator.')));
   if(data.some(d=>d.series.length<d.g.n))ui.view.append(el('p','hint',t('图表保留了区间极值，或部分时刻没有该列数据。','Traces use interval extrema or have unavailable measurements.')));

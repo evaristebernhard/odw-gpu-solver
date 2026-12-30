@@ -354,7 +354,8 @@ make MECH=mechanisms/air_1sp.yaml
 
 - 指定质量流量时将入口改为 `--bc 'inlet:massflow_inlet:mdot=6e-5,tt=300'`。两种入口方向均默认为面内法向。流量、压力和温度分别用 kg/s、Pa 和 K。SST 入口湍流强度取 1%。
 - 使用上述入口或压力出口时初场默认静止，可用 `--Ma1` 指定初始马赫数，用 `--p1` 指定初始静压（默认 101325 Pa）。超声速入口外推马赫数，超声速出口忽略背压。
-- `noslip_wall` 为绝热无滑移壁，`slip_wall` 和 `symmetry` 为法向速度为零的无剪切边界。命名边界在末步输出面积、向外质量流量（流入为负）、平均静压、平均总压和平均马赫数。内置网格可用 `--patch_stats 1` 开启统计。
+- `noslip_wall` 默认绝热。三维 GPU 可用 `--bc wall:noslip_wall:tw=400` 指定 400 K 恒温壁。末步和 `--surface_csv` 记录壁温、导热功率和平均热流密度，正值表示气体向壁面放热。`T_K` 仍为邻壁气温。见[双壁示例](examples/wall_gpu.json)和[导热模型](ODW3D.md#cuda-isothermal-walls)。
+- `slip_wall` 和 `symmetry` 为法向相对速度为零的无剪切边界。命名边界在末步输出面积、向外质量流量（流入为负）、平均静压、平均总压和平均马赫数。内置网格可用 `--patch_stats 1` 开启统计。
 
 运行 `python3 tests/v02_industrial_flow_checks.py` 可在临时目录构建空气机理并生成管道算例。运行 `make all` 恢复氢气/空气机理。
 

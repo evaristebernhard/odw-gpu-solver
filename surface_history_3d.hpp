@@ -24,6 +24,7 @@ class SurfaceHistory {
     std::ofstream out;
 #ifdef __CUDACC__
     surface_cuda::Plan device;
+    vector<double> wall_temperature;
 #else
     vector<int> ids, slot;
     vector<Primitive> cells;
@@ -90,6 +91,16 @@ class SurfaceHistory {
         } else out << ",,,,,,";
         for (double mass_fraction : v.species) number(mass_fraction / v.area);
         for (double flow : v.species_flow) number(flow);
+#ifdef __CUDACC__
+        if (!wall_temperature.empty()) {
+            auto bc = o.patches.specs.find(name);
+            if (!plane && bc != o.patches.specs.end() && bc->second.tw) {
+                number(bc->second.tw);
+                number(v.wall_heat);
+                number(v.wall_heat / v.area);
+            } else out << ",,,";
+        }
+#endif
         out << '\n';
     }
 
@@ -118,6 +129,7 @@ public:
         offset = mesh_displacement(s, initial_time);
         for (size_t j = 0; j < cuts.size(); ++j) cuts[j] = o.probes[j].cuts(m, offset);
         device.open(mem, o, m, layout, cuts, moving_cut);
+        wall_temperature = layout.wall_temperature;
 #else
         slot.resize(m.ncells, -1);
         select(mesh_displacement(s, initial_time));
@@ -133,6 +145,9 @@ public:
                "U_unif,Fx_N,Fy_N,Fz_N,Fvx_N,Fvy_N,Fvz_N";
         for (auto name : odw2d::SPECIES_NAMES) out << ',' << field(string("Y_") + name);
         for (auto name : odw2d::SPECIES_NAMES) out << ',' << field(string("mdot_") + name + "_kg_s");
+#ifdef __CUDACC__
+        if (!wall_temperature.empty()) out << ",wall_T_K,wall_heat_W,wall_q_W_m2";
+#endif
         out << '\n';
     }
 
@@ -176,6 +191,16 @@ public:
 
     void report(bool show_patches) const {
         if (show_patches) report_patches(m, o.sim, patches);
+#ifdef __CUDACC__
+        for (size_t i = 0; i < wall_temperature.size(); ++i) {
+            if (!wall_temperature[i]) continue;
+            const auto& v = patches[i];
+            if (!(v.area > 0.) || !std::isfinite(v.wall_heat / v.area))
+                throw std::runtime_error("invalid thermal wall sample: " + m.patch_names[i]);
+            std::cout << "wall_heat patch=" << m.patch_names[i] << " wall_T_K=" << wall_temperature[i]
+                      << " wall_heat_W=" << v.wall_heat << " wall_q_W_m2=" << v.wall_heat / v.area << '\n';
+        }
+#endif
         if (o.forces) report_wall_loads(m, loads);
         for (size_t j = 0; j < planes.size(); ++j) o.probes[j].report(planes[j]);
     }

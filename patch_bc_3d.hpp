@@ -32,6 +32,9 @@ struct PatchBC {
     int type = Internal;
     double pressure = 0, tt = 0, mdot = 0, tv = 0;
     Vec dir{};
+#ifdef __CUDACC__
+    double tw = 0; // zero is the adiabatic default
+#endif
 };
 
 struct PatchOptions {
@@ -99,8 +102,15 @@ struct PatchOptions {
         } else if (type == "pressure_outlet") {
             bc.type = PressureOutlet;
             bc.pressure = positive("p");
-        } else if (type == "noslip_wall") bc.type = NoSlip;
-        else if (type == "slip_wall") bc.type = Slip;
+        } else if (type == "noslip_wall") {
+            bc.type = NoSlip;
+#ifdef __CUDACC__
+            if (args.count("tw")) {
+                bc.tw = positive("tw");
+                check(bc.tw >= 100 && bc.tw <= 30000);
+            }
+#endif
+        } else if (type == "slip_wall") bc.type = Slip;
         else if (type == "symmetry") bc.type = Symmetry;
         else check(false);
         check(args.empty() && specs.emplace(fields[0], bc).second);
@@ -142,9 +152,20 @@ struct PatchLayout {
     vector<double> y;
     vector<PatchRange> ranges;
     vector<PatchFace> faces;
+#ifdef __CUDACC__
+    vector<double> wall_temperature;
+#endif
 
     PatchLayout(const Mesh3D& m, const PatchOptions& options, bool profile) {
         if (!profile && options.specs.empty()) return;
+#ifdef __CUDACC__
+        for (size_t id = 0; id < m.patch_names.size(); ++id) {
+            auto it = options.specs.find(m.patch_names[id]);
+            if (it == options.specs.end() || !it->second.tw) continue;
+            if (wall_temperature.empty()) wall_temperature.resize(m.patch_names.size());
+            wall_temperature[id] = it->second.tw;
+        }
+#endif
         slots.assign(m.nfaces, -1);
         vector<vector<int>> by_patch(m.patch_names.size());
         for (int f = 0; f < m.nfaces; ++f) {

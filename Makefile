@@ -168,6 +168,7 @@ check-quick check-quick-gpu:
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/fick_3d_gpu_checks.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/volume_gpu_checks.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/surface_gpu_reduction.py --advance)
+	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/wall_gpu_checks.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/reactor_gpu_checks.py --advance)
 
 check: check-quick
@@ -207,6 +208,7 @@ check-gpu-build: gpu eq_checks_gpu cuda_worklist
 	$(PYTHON) tests/fick_3d_gpu_checks.py
 	$(PYTHON) tests/volume_gpu_checks.py
 	$(PYTHON) tests/surface_gpu_reduction.py
+	$(PYTHON) tests/wall_gpu_checks.py
 	$(PYTHON) tools/odw_case.py check examples/h2_sweep.json --backend gpu --bin-dir "$(BUILD_DIR)"
 
 check-reference: odw0d_cpu

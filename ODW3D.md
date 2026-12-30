@@ -27,6 +27,7 @@ to inspect the starting field or a saved checkpoint without advancing time.
 | `--msh file.msh` | Gmsh 2.2 ASCII with first-order tet, hex, prism and pyramid elements. Named triangle and quad physical groups can specify boundaries. |
 | `--polymesh dir` | Serial ASCII OpenFOAM points, faces, owner, neighbour and boundary lists. Use an assembled mesh with uncoupled patches. |
 | `--noslip 0` or `1` | Adiabatic slip (default) or no-slip wall. Explicitly named slip and no-slip patches override this choice. |
+| `--bc wall:noslip_wall:tw=400` | 3D CUDA isothermal no-slip patch. Use a fixed temperature in kelvin or omit `tw` for an adiabatic wall. |
 | `--mode neq` or `eq` | Two-temperature (default) or equilibrium vibrational thermodynamics. |
 | `--order 1` or `2` | Piecewise constant or limited Green–Gauss reconstruction (default). |
 | `--turb 0` or `2` | Laminar viscosity (default) or k–ω SST. |
@@ -128,6 +129,38 @@ inside the air half. `make check-quick-gpu` checks one-step fluxes on
 orthogonal and sheared hexes, closed hex and tet conservation, timestep
 scaling, mixed cells, overset sampling and restart. The stored model
 fingerprint includes diffusion and the active Lewis and Schmidt numbers.
+
+## CUDA isothermal walls
+
+```sh
+python3 tools/odw_case.py init examples/wall_gpu.json --out-dir runs/walls
+python3 tools/odw_report.py runs/walls -o walls.html --view surfaces --field wall_heat_W
+```
+
+The [two-wall example](examples/wall_gpu.json) sets 400 K at the bottom
+and 1000 K at the top of a closed box. `init` evaluates the initial rates
+without advancing the flow. `run` in a separate directory takes five
+chemistry-free steps. The patch syntax also works in `--bc_file`.
+Use `tw` in [100, 30000] K on `noslip_wall` patches. Restart checks the
+prescribed temperature. A heated or cooled face requires a positive normal
+centroid distance and an active owner cell outside the receptor region.
+
+The outward conductive flux is μ cp (Tcell − Tw) / (0.72 dn), where dn is
+the normal distance from the owner centroid to the wall. The model uses
+molecular conductivity even with SST. EQ cp includes vibrational modes.
+NEQ uses frozen cp with zero direct wall flux of vibrational energy.
+Walls are impermeable and noncatalytic. The flux enters both Heun stages
+and the thermal rate Σ(μ cp A / (0.72 dn)) / (ρ cv V) enters the CFL
+estimate. The stencil uses the existing exterior geometry record.
+This is a local, one-sided approximation. It does not model conjugate heat
+transfer, wall chemistry, radiation or an unresolved thermal boundary layer.
+
+When any patch specifies `tw`, the terminal summary and `--surface_csv`
+include `wall_T_K`, total conductive power `wall_heat_W` and area-mean
+`wall_q_W_m2`. Positive values mean the gas loses heat. The original
+`T_K` remains the gas-side temperature. Other patches and planes leave the
+new columns empty. The power excludes mechanical work. Diagnostics use
+accepted states, so integrating sparse samples can miss transients.
 
 ## CUDA surface diagnostics
 

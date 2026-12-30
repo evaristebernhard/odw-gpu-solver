@@ -29,6 +29,9 @@ struct Coeff {
 struct Geometry {
     const int* __restrict__ owner, * __restrict__ neighbour, * __restrict__ bc;
     const int* __restrict__ off, * __restrict__ idx, * __restrict__ sign;
+    // Internal right = (centre-to-face offset, negative gradient weight).
+    // No neighbour exists at a wall. Its otherwise unused right record
+    // holds (1/dn, 0, 0, Tw) for an isothermal face, zeros for adiabatic.
     const float4* __restrict__ normal, * __restrict__ left, * __restrict__ right;
     const double* volume;
     const float2* lengths;
@@ -52,7 +55,7 @@ struct Step {
     gpu::Coeff* tr;
     int *hot, *stiff;
     const int* iblank;
-    bool neq, sst;
+    bool neq, sst, isothermal;
     const float4* fick;
     double lewis, schmidt_t;
     float cmix, kmin;
@@ -66,9 +69,12 @@ struct Step {
 
 // 原始变量按分量排列，单元方向的跨度补齐到 32 的倍数。
 inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimConfig& s,
-                            const State& inlet, Pair kw, double tv) {
+                            const State& inlet, Pair kw, double tv,
+                            const vector<double>& wall_temperature = {},
+                            const vector<int>& mask = {}) {
     int n = d.n = m.ncells, nf = d.nf = m.nfaces;
     d.stride = (n + 31) & ~31;
+    d.isothermal = !wall_temperature.empty();
     if (s.use_diffusion && NS > 1) {
         // Cache the tangential centre displacement and area / normal
         // distance. Rigid grid translation preserves both quantities.
@@ -88,11 +94,36 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
         }
         d.fick = mem.plan ? mem.allocate<float4>(nf) : mem.copy(geometry);
     }
+    vector<float4> right(mem.plan ? 0 : nf);
+    if (d.isothermal) {
+        vector<double> area(m.patch_names.size());
+        for (int f = 0; f < nf; ++f) {
+            if (m.bc_type[f] != NoSlip) continue;
+            const int patch = m.patch[f], cell = m.owner[f];
+            const double tw = wall_temperature[patch];
+            if (!tw) continue;
+            if (!mask.empty() && mask[cell] != Active)
+                throw std::invalid_argument("overset receptor touches isothermal wall " + m.patch_names[patch]);
+            Vec dx{m.xf[f]-m.xc[cell], m.yf[f]-m.yc[cell], m.zf[f]-m.zc[cell]};
+            double dn = dot(dx, m.normal(f));
+            if (!(dn > 0. && std::isnormal(float(1./dn)) && std::isnormal(float(m.Sf[f]))))
+                throw std::invalid_argument("invalid thermal wall geometry at face " + std::to_string(f));
+            if (!mem.plan) right[f] = {float(1./dn), 0.f, 0.f, float(tw)};
+            area[patch] += m.Sf[f];
+        }
+        for (size_t p = 0; p < area.size(); ++p) {
+            if (!wall_temperature[p]) continue;
+            if (!(area[p] > 0.))
+                throw std::invalid_argument("empty isothermal wall " + m.patch_names[p]);
+            std::cout << "isothermal_wall=" << m.patch_names[p] << " wall_T_K=" << wall_temperature[p]
+                      << " area_m2=" << area[p] << std::endl;
+        }
+    }
     if (mem.plan) {
         mem.allocate<float4>(size_t(3) * nf);
         mem.allocate<float2>(n);
     } else {
-        vector<float4> normal(nf), left(nf), right(nf);
+        vector<float4> normal(nf), left(nf);
         vector<float2> lengths(n);
         for (int i = 0; i < n; ++i)
             lengths[i] = {float(m.y_wall[i]), float(m.h_min[i])};
@@ -112,7 +143,8 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
                 r >= 0 ? dl / den : ((m.bc_type[i] == Inflow || m.bc_type[i] == PressureOutlet) ? 1. : 0.5);
             double wr = r >= 0 ? dr / den : 0.;
             left[i] = {float(x.x), float(x.y), float(x.z), float(wl * m.Sf[i] / m.V[l])};
-            right[i] = {float(y.x), float(y.y), float(y.z), r >= 0 ? float(-wr * m.Sf[i] / m.V[r]) : 0.f};
+            if (r >= 0)
+                right[i] = {float(y.x), float(y.y), float(y.z), float(-wr * m.Sf[i] / m.V[r])};
         }
         d.g.normal = mem.copy(normal);
         d.g.left = mem.copy(left);

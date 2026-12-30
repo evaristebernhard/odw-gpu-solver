@@ -6,7 +6,7 @@ constexpr int tile = 128, batch_limit = 16384, threads = 128;
 
 struct Site {
     Vec normal;
-    double area, distance;
+    double area, distance, tw;
     int cell, bc, slot; // Negative bc encodes a plane normal to axis -1-bc.
 };
 
@@ -40,6 +40,7 @@ struct Result {
         a.pt += v.pt;
         a.mach += v.mach;
         a.temperature += v.temperature;
+        a.wall_heat += v.wall_heat;
         for (int s = 0; s < NS; ++s) {
             a.species[s] += v.species[s];
             a.species_flow[s] += v.species_flow[s];
@@ -62,6 +63,7 @@ struct Result {
             v.pt = next(values.pt);
             v.mach = next(values.mach);
             v.temperature = next(values.temperature);
+            v.wall_heat = next(values.wall_heat);
             v.mean_speed = next(values.mean_speed);
             v.variance = next(values.variance);
             for (int s = 0; s < NS; ++s) {
@@ -153,7 +155,11 @@ struct Context {
             }
             q.velocity(f.bc == NoSlip ? motion : q.velocity()-n*dot(rel, n));
         } else flux = q.q[Rho] * dot(q.velocity()-motion, n);
-        result.values.add(q, f.area, flux, norm(q.velocity()-motion), gas(mp, q, d.neq).a);
+        const auto props = gas(mp, q, d.neq);
+        if (f.tw > 0.)
+            result.values.wall_heat += f.area * gpu::wall_heat_flux(
+                sutherland(q.q[Temp]), props.cp, q.q[Temp], f.tw, 1./f.distance);
+        result.values.add(q, f.area, flux, norm(q.velocity()-motion), props.a);
     }
 };
 
@@ -242,7 +248,7 @@ class Plan {
     void cut(size_t j, int axis, const PlaneProbe::Cuts& points) {
         auto& entries = groups[patch_count+j];
         entries.clear();
-        for (const auto& p : points) entries.push_back({{}, p.second, 0., p.first, -1-axis, -1});
+        for (const auto& p : points) entries.push_back({{}, p.second, 0., 0., p.first, -1-axis, -1});
         cached = false;
     }
 
@@ -256,8 +262,11 @@ class Plan {
             Vec n = m.normal(f);
             Vec r{m.xf[f]-m.xc[cell], m.yf[f]-m.yc[cell], m.zf[f]-m.zc[cell]};
             int slot = layout.slots.empty() ? -1 : layout.slots[f];
-            groups[m.patch[f]].push_back({n, m.Sf[f], std::max(1.e-12, fabs(dot(r, n))),
-                                          cell, m.bc_type[f], slot});
+            const auto patch = m.patch[f];
+            const double tw = layout.wall_temperature.empty() ? 0. : layout.wall_temperature[patch];
+            double dn = dot(r, n);
+            groups[patch].push_back({n, m.Sf[f], tw ? dn : std::max(1.e-12, fabs(dn)), tw,
+                                     cell, m.bc_type[f], slot});
         }
         for (size_t j = 0; j < cuts.size(); ++j) cut(j, o.probes[j].axis, cuts[j]);
         size_t n = 0;
