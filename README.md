@@ -74,6 +74,20 @@ The CSV contains the starting state, multiples of `--history_every` (default 100
 
 `rho_rel_l2` and `p_rel_l2` are volume-weighted relative L² changes from the preceding sample, zero for the first row. They depend on sample spacing and do not measure the discrete equation residual. Local time stepping uses pseudo-time. CUDA keeps two previous values per cell and reduces statistics on device. Without `--history_csv` these buffers and reductions are disabled.
 
+## Homogeneous reactor
+
+Build `make odw0d_cpu` separately to exercise the flow solver's local source terms in an adiabatic, constant-volume cell.
+
+```bash
+./odw0d_cpu --mode eq --T1 1500 --p1 101325 --phi 1 --dt 1e-9 --tend 25e-6 --out eq.csv
+./odw0d_cpu --mode neq --T1 1800 --Tv1 700 --vt_only 1 --out relaxation.csv
+./odw0d_cpu --export_yaml h2_builtin.yaml
+```
+
+The CSV records both temperatures, pressure, density, energy densities and every mass fraction. `ignition_s` interpolates the first crossing of the initial temperature plus `--ignition_dT` (400 K by default), independently of `--sample_every`. It prints `none` if the threshold is never reached. `substep_cap_hits` counts steps reaching the 16th chemistry substep.
+
+Only the built-in single-temperature mechanism can be exported. The optional `python3 tests/cantera_checks.py` comparison uses [Cantera production rates](https://cantera.org/stable/python/kinetics.html#cantera.Kinetics.net_production_rates) and [SciPy BDF](https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.solve_ivp.html) with the solver's translational, rotational and vibrational energy law. It checks integration of the same rate data, leaving the mechanism parameters and two-temperature corrections unvalidated against experiments. These libraries are optional for the solver.
+
 ## Custom gas mechanisms
 
 Choose either input format. Cantera `.yaml` and `.yml` require PyYAML. CHEMKIN uses the Python standard library. Omit `--therm` for an inline thermo section.

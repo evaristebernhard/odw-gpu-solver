@@ -24,11 +24,15 @@ odw2d_gpu: main_gpu_v4.cu mech_data.cuh thermo_vt.cuh chem_step_v4.cuh flux_hllc
 
 cpu: odw2d_cpu
 
+odw0d_cpu: main_0d.cpp export_h2.hpp mech_data.cuh thermo_vt.cuh chem_step_v4.cuh pasr_tci.cuh \
+           odw2d_common.hpp inflow_profile.cuh reliability.hpp $(MECH_HEADER) .odw-mech
+	$(CXX) $(MECH_FLAGS) $(CXXFLAGS) -Wno-unknown-pragmas $< -o $@
+
 odw2d_cpu: main_cpu_v4.cpp mech_data.cuh thermo_vt.cuh chem_step_v4.cuh flux_hllc_fast.cuh diffusion_fick.cuh curvilinear_grid.cuh k_omega_sst_gpu.cuh turbulence_pysr_gpu.cuh pasr_tci.cuh odw2d_common.hpp
 	$(CXX) $(MECH_FLAGS) $(CXXFLAGS) -Wno-unknown-pragmas main_cpu_v4.cpp -o odw2d_cpu
 
 clean:
-	rm -f odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu odw3d_checks *.o .odw-mech .odw-generated.cuh
+	rm -f odw0d_cpu odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu odw3d_checks *.o .odw-mech .odw-generated.cuh
 
 .PHONY: all
 all: odw2d_gpu odw2d_cpu odw3d_gpu odw3d_cpu

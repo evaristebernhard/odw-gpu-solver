@@ -56,6 +56,21 @@ done
 - `rho_rel_l2` 和 `p_rel_l2` 分别表示密度和压力相邻两次采样的体积加权相对变化。计算式为 `sqrt(Σ V (q−q_old)² / Σ V q_old²)`，首行取 0。数值取决于采样间隔，不能当作离散方程残差。
 - CUDA 在显卡上完成分块统计，每个背景单元保留上次的密度和压力。未启用 `--history_csv` 时不分配这些数组。
 
+## 零维定容反应器
+
+`make odw0d_cpu` 可单独构建绝热定容反应器。它直接调用流场求解器的化学与振动弛豫函数，便于在建网前检查机理、组分和时间步。默认 `make all` 仍只构建四个流场程序。
+
+```bash
+make odw0d_cpu
+./odw0d_cpu --mode eq --T1 1500 --p1 101325 --phi 1 --dt 1e-9 --tend 25e-6 --out eq.csv
+./odw0d_cpu --mode neq --T1 1800 --Tv1 700 --vt_only 1 --out relaxation.csv
+./odw0d_cpu --export_yaml h2_builtin.yaml
+```
+
+CSV 输出时间、T、Tv、静压、密度、总能量密度、振动能量密度和各组分质量分数。`--sample_every` 只改变输出频率。`ignition_s` 是首次达到初温加 `--ignition_dT`（默认 400 K）的线性插值时刻，未达到显示 `none`。`substep_cap_hits` 统计用到第 16 个化学子步的外层步数，可配合步长加密检查。
+
+仅内置机理可导出单温 Cantera YAML。`python3 tests/cantera_checks.py` 使用 Cantera、SciPy、NumPy、PyYAML 独立积分两组单温点火算例。此项对照共享机理参数，采用求解器的平动、转动与谐振子能量关系，不验证双温速率模型或实验精度。求解器运行无需这些库。
+
 ## 自定义气相反应机理
 
 任选一种输入格式。Cantera 的 `.yaml` 和 `.yml` 文件需要 PyYAML。CHEMKIN 仅依赖 Python 标准库，若已内嵌热力学数据，可省略 `--therm`。
