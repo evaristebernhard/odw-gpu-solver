@@ -15,7 +15,9 @@ The initial interior stays at the uniform Wu Case 1 state. Profiles apply
 to the left and top of the 2D background and to all physical inflow faces
 in 3D. Heights use face centers in the grid frame, so a rigid ALE translation
 carries the profile with the mesh. Plot3D heights use the edge midpoints.
-Use global time stepping for physical transients.
+Use global time stepping for physical transients. Optional `--dt_max S` caps
+the CFL step in seconds, including 2D local steps and 3D foreground substeps.
+The actual accepted step may be shorter due to stability, retries or a time limit.
 
 | Options | Default | Effect |
 | --- | --- | --- |
@@ -57,7 +59,9 @@ Uniform runs use the original constant inlet state.
 
 ## Snapshot formats
 
-Use `--out_fmt vtk` (default), `tecplot`, or `both`. The 2D probe CSV is
+Use `--out_fmt vtk` (default), `tecplot`, `both`, or `none`. The last option
+disables field files, including the final snapshot. It keeps the step schedule,
+history, checkpoints and requested patch statistics. The 2D probe CSV is
 independent of this setting. VTK keeps the existing filenames. Tecplot uses
 the background filename stem with extension `.dat`. Overset snapshots use
 two VTK files and one Tecplot file with zones `Background` and

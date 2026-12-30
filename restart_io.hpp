@@ -65,6 +65,10 @@ struct Inputs {
         inflow.fields(mp.inflow_y);
 #endif
         model.fields(c.chem, c.cfl, c.move_vy, c.move_amp, c.move_freq);
+        if (c.dt_max < std::numeric_limits<double>::max()) {
+            model.name("dt_max");
+            model.fields(c.dt_max);
+        }
     }
 };
 

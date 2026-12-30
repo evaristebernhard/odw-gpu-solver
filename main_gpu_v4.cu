@@ -517,7 +517,7 @@ void chem_tier2_stiff_kernel(
 __global__ __launch_bounds__(256)
 void cfl_and_smokefoil_kernel(
     std::size_t n, bool is_neq, bool use_diff, double le_override,
-    double cfl, double dx_uniform, double wy_mesh,
+    double cfl, double dt_max, double dx_uniform, double wy_mesh,
     const double* __restrict__ d_hmin_opt,
     const double* __restrict__ U,
     double* __restrict__ Tv_hint,
@@ -575,7 +575,7 @@ void cfl_and_smokefoil_kernel(
             if (d_spd > spd) spd = d_spd;
         }
         my_dt = static_cast<float>(cfl) * h / fmaxf(spd, 1.0f);
-        if (d_dt_cell) d_dt_cell[idx] = static_cast<double>(my_dt);
+        if (d_dt_cell) d_dt_cell[idx] = fmin(static_cast<double>(my_dt), dt_max);
         my_T = T; my_dT = T - Tv;
     }
     s_dt[tid] = my_dt; s_T[tid] = my_T; s_dT[tid] = my_dT;
@@ -589,7 +589,7 @@ void cfl_and_smokefoil_kernel(
         __syncthreads();
     }
     if (tid == 0) {
-        block_min_dt[blockIdx.x] = static_cast<double>(s_dt[0]);
+        block_min_dt[blockIdx.x] = fmin(static_cast<double>(s_dt[0]), dt_max);
         block_max_T[blockIdx.x]  = static_cast<double>(s_T[0]);
         block_max_dT[blockIdx.x] = static_cast<double>(s_dT[0]);
     }
@@ -954,7 +954,7 @@ int main(int argc, char** argv) try {
     if (history && !step) transfer(cp.previous, false, history);
     auto update_cfl = [&](double wy) {
         cfl_and_smokefoil_kernel<<<cfl_blocks, 256, 0, stream>>>(
-            n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dx, wy,
+            n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dt_max, cfg.dx, wy,
             use_curv ? curv_dev.d_hmin : nullptr,
             d_U, d_Tv, d_pmax, d_dt_cell, d_bdt, d_bT, d_bdT);
         update_dt_device_kernel<<<1, 256, 0, stream>>>(cfl_blocks, d_bdt, d_bT, d_bdT, d_dt, d_stats3);
@@ -1153,15 +1153,8 @@ int main(int argc, char** argv) try {
         validate();
     };
 
-    // Preserve the legacy initial half-step (zero for cold H2/air).
-    // Custom mixtures can react immediately. Match the CPU's one source update per step.
-    if (!step && ODW_USE_REDUCED_H2_SOLVER) {
-        update_cfl(eval_mesh_vy(cfg, 0.));
-        clip_step();
-        enqueue_source(0.5, n, cfg.use_lts, d_dt, d_dt_cell,
-                       cfg.use_overset ? ov.d_bg_iblank : nullptr,
-                       d_active_idx, d_stiff_idx, d_stiff_trem, d_U, d_Tv);
-    }
+    // Each accepted step already includes one full source update. A startup
+    // half-step would advance a hot mixture before the physical clock starts.
     CK(cudaStreamSynchronize(stream));
 
     // 捕获偶数步，使流场和湍流数组交换后回到原来的指针顺序。
@@ -1286,6 +1279,8 @@ int main(int argc, char** argv) try {
                     fg_sst.d_k, fg_sst.d_omega, sst.d_k, sst.d_omega);
                 CK(cudaStreamSynchronize(stream));
             }
+            if (cfg.snap_interval > 0) next_snap = (std::floor(h_time / cfg.snap_interval) + 1) * cfg.snap_interval;
+            if (!cfg.write_fields()) continue;
             const auto prefix = cfg.out_prefix + (cfg.is_neq ? "_neq" : "_eq");
             const auto suffix = "_snap" + std::to_string(++snap_id);
             output::Tecplot dat(cfg.tecplot, prefix + suffix, h_time);
@@ -1331,7 +1326,6 @@ int main(int argc, char** argv) try {
             }
             dat.close();
             if (cfg.tecplot) std::cout << "  -> Wrote " << prefix + suffix << ".dat\n";
-            if (cfg.snap_interval > 0) next_snap = (std::floor(h_time / cfg.snap_interval) + 1) * cfg.snap_interval;
         }
     }
 

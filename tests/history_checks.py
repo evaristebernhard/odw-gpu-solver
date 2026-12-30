@@ -78,6 +78,25 @@ def transient(tmp, exe, dim):
     print(exe, 'sampling, conservation, replay and bitwise invariance passed', flush=True)
 
 
+def capped(tmp, exe, dim):
+    args = (BACKGROUNDS[dim] + ' --chem 0 --tend 1.05e-8 --dt_max 1e-9 --snap 0'
+            ' --out silent --out_fmt none --history_csv capped.csv --history_every 1'
+            ' --restart_save capped --check_conservation 1')
+    if dim == 2:
+        args += ' --lts 1'
+    log = run(tmp, exe, args)
+    data = rows(tmp, 'capped.csv', list(range(12)))
+    for i, row in enumerate(data):
+        assert math.isclose(row['time_s'], min(i * 1e-9, 1.05e-8), rel_tol=1e-13), row
+    assert not list(tmp.glob('silent*.vtk')) and not list(tmp.glob('silent*.dat'))
+    assert 'conservation=final' in log
+    if dim == 3:
+        assert 'boundary_mass_imbalance_pct=' in log
+    run(tmp, exe, args + ' --dt_max 0', '--dt_max')
+    run(tmp, exe, args + ' --restart_load capped --dt_max 2e-9 --dry_run 1', 'time stepping')
+    print(exe, 'step cap, clipped tail and disabled snapshots passed', flush=True)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--gpu', action='store_true')
@@ -88,3 +107,4 @@ if __name__ == '__main__':
                 binary = f'odw{dim}d_{backend}'
                 uniform(Path(tmp), binary, dim)
                 transient(Path(tmp), binary, dim)
+                capped(Path(tmp), binary, dim)

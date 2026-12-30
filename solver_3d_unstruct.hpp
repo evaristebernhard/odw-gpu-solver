@@ -655,7 +655,7 @@ inline double advance_grid(Storage& mem, Step& d, const Mesh3D& m, const Options
     d.second = o.order == 2;
     d.mesh = {0., eval_mesh_vy(s, time), 0.};
     prepare(d, n);
-    d.dt = std::min(s.cfl * stable_dt(mem, d, n, d.scratch), stop - time);
+    d.dt = std::min({s.cfl * stable_dt(mem, d, n, d.scratch), stop - time, s.dt_max});
     // Retry the entire conservative update with a smaller global step.
     // The base state remains immutable until both stages succeed.
     // 输运状态无效时退回一阶重构并减半步长，从未改动的步初解重新计算。
@@ -866,6 +866,7 @@ inline int solve(const Options& o) {
         }
     const auto wall_start = Clock::now();
     long long ov_substeps = 0;
+    const bool show_patches = m.named || o.patch_stats || !o.patches.specs.empty() || s.run.conservation;
     // 终止时间和步数上限先到即停，单步不越过下一快照时刻。
     while (time < s.t_end && (!s.max_steps || step < s.max_steps)) {
         auto begin = Clock::now();
@@ -895,21 +896,21 @@ inline int solve(const Options& o) {
         if (final_step || s.run.sample_due(step)) sample();
         if (!final_step && cp.due(s.run, step)) checkpoint();
         // 背景与前景共用同一快照时间，VTK 分开写，Tecplot 追加区域。
-        if (time >= next_snap || time >= s.t_end || step == s.max_steps) {
+        if (time >= next_snap || final_step) {
+            next_snap += s.snap_interval;
+            if (!s.write_fields()) continue;
             string suffix = o.ov.enabled ? "_snap" + std::to_string(++snap) : "_" + std::to_string(step);
             output::Tecplot dat(s.tecplot, s.out_prefix + suffix, time);
-            bool summary = (time >= s.t_end || step == s.max_steps) &&
-                           (m.named || o.patch_stats || !o.patches.specs.empty());
+            bool summary = final_step && show_patches;
             snapshot(m, mp, s, mem, d, time, step, s.out_prefix + suffix, dat,
                      o.ov.enabled ? &ov.bg_iblank : nullptr, false, summary ? &layout : nullptr);
             if (o.ov.enabled)
                 snapshot(ov.fg, mp, s, mem, fg, time, step, s.out_prefix + "_fg" + suffix, dat,
                          &ov.fg_iblank, true);
             dat.close();
-            next_snap += s.snap_interval;
         }
     }
-    if (step == first && (m.named || o.patch_stats || !o.patches.specs.empty())) {
+    if ((step == first || !s.write_fields()) && show_patches) {
         vector<State> state(m.ncells);
         vector<double> hints(m.ncells);
         mem.download(state.data(), d.base.u, m.ncells);

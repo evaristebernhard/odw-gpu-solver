@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -70,6 +71,7 @@ inline int print_help(const char* program, bool three_d) {
                  "  --noslip 0|1          0 滑移壁，1 无滑移壁\n"
                  "  --pasr 0|1 --pasr_cmix C   湍流下启用 PaSR，混合系数默认 0.1\n"
                  "  --cfl C --tend T      CFL 数和终止时间\n"
+                 "  --dt_max S            时间步上限（秒），默认由 CFL 决定\n"
                  "  --max_steps N         0 按时间停止，正数时步数和时间先到即停\n"
               << "  --move_vy V --move_amp A --move_freq F   ALE 速度 vy = V + A sin(2πFt)\n"
                  "\n重叠网格（Overset）\n"
@@ -94,7 +96,7 @@ inline int print_help(const char* program, bool three_d) {
                  "  --history_csv 文件 --history_every N   运行历史，默认每 100 步采样\n"
                  "  --dry_run 0|1 --perf_json 文件\n"
                  "  --out 前缀 --snap S   文件名前缀和快照间隔\n"
-                 "  --out_fmt vtk|tecplot|both   VTK（默认）、Tecplot 或两者都写\n"
+                 "  --out_fmt vtk|tecplot|both|none   全场输出格式，none 仅停用全场文件\n"
                  "  --full_out 0|1        0 基本场，1 完整场（默认）\n";
     return 0;
 }
@@ -116,6 +118,7 @@ struct SimConfig {
 #endif
     }
     bool vtk = true, tecplot = false, full_out = true;
+    bool write_fields() const { return vtk || tecplot; }
 
     static double finite_number(const std::string& key, const std::string& value) {
         std::size_t used;
@@ -137,10 +140,11 @@ struct SimConfig {
             if (value != "eq" && value != "neq")
                 throw std::invalid_argument("--mode expects eq or neq, got " + value);
             is_neq = value == "neq";
-        } else if (key == "--tend" || key == "--cfl") {
+        } else if (key == "--tend" || key == "--cfl" || key == "--dt_max") {
             const double x = finite_number(key, value);
             if (x <= 0) throw std::invalid_argument(key + " must be positive");
-            (key == "--tend" ? t_end : cfl) = x;
+            if (key == "--dt_max") dt_max = x;
+            else (key == "--tend" ? t_end : cfl) = x;
         } else if (key == "--Ma1") {
             Ma1 = finite_number(key, value);
             if (Ma1 < 0) throw std::invalid_argument("--Ma1 must be nonnegative");
@@ -158,7 +162,8 @@ struct SimConfig {
         } else if (key == "--out_fmt") {
             vtk = value == "vtk" || value == "both";
             tecplot = value == "tecplot" || value == "both";
-            if (!vtk && !tecplot) throw std::invalid_argument("--out_fmt expects vtk, tecplot or both");
+            if (!write_fields() && value != "none")
+                throw std::invalid_argument("--out_fmt expects vtk, tecplot, both or none");
         } else if (key == "--full_out") {
             if (value != "0" && value != "1") throw std::invalid_argument("--full_out expects 0 or 1");
             full_out = value == "1";
@@ -190,6 +195,7 @@ struct SimConfig {
     double Ly = 0.003;      // 3 mm
     double dx = 4e-6;       // 4 um default (use 64e-6 for quick test, 2e-6 for fine)
     double cfl = 0.45;
+    double dt_max = std::numeric_limits<double>::max();
     double t_end = 121e-6;  // 121 us
     double snap_interval = 40e-6; // dump snapshots (e.g. 40, 80, 120, 121 us)
     bool is_neq = true;

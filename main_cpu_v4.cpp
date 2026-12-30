@@ -692,7 +692,7 @@ static double cfl_step(const Mesh& m, const SimConfig& cfg, const MechParams& mp
         double speed=std::abs(q.u)+std::abs(q.v-wy)+2*q.a;
         if (cfg.use_diffusion && !m.curved())
             speed=std::max(speed,4*max_species_diffusivity(q.rho,q.T,cfg.lewis_num)/h);
-        const double d=cfg.cfl*h/std::max(speed,1.);
+        const double d=std::min(cfg.cfl*h/std::max(speed,1.), cfg.dt_max);
         if (cfg.use_lts) local[p]=d;
         dt=std::min(dt,d);
     }
@@ -1269,7 +1269,7 @@ int main(int argc, char** argv) try {
             }
         }
         // 先输出背景，再输出旋转后的前景。
-        if (output) {
+        if (output && cfg.write_fields()) {
             const auto suffix = "_snap" + std::to_string(++snap);
             output::Tecplot dat(cfg.tecplot, prefix + suffix, t);
             auto diagnostics = [&](size_t i) -> output::Turbulence {
@@ -1290,8 +1290,8 @@ int main(int argc, char** argv) try {
             }
             dat.close();
             if (cfg.tecplot) std::cout << "  -> Wrote " << prefix + suffix << ".dat\n";
-            if (cfg.snap_interval>0) next_snap=(std::floor(t/cfg.snap_interval)+1)*cfg.snap_interval;
         }
+        if (output && cfg.snap_interval>0) next_snap=(std::floor(t/cfg.snap_interval)+1)*cfg.snap_interval;
         if (!done && cp.due(cfg.run, step)) checkpoint();
     }
     const double seconds = std::chrono::duration<double>(reliability::Clock::now() - start).count();

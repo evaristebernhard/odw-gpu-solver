@@ -142,7 +142,7 @@ struct Progress {
 struct Control {
     Progress p;
     Step grid[2];
-    double cfl, vy, amplitude, frequency, dt, end, target;
+    double cfl, dt_max, vy, amplitude, frequency, dt, end, target;
     float speed[2];
     int attempt, bad_rk, bad_chem, hot, stiff;
     bool second, overset, fg;
@@ -229,7 +229,7 @@ __global__ void select_dt_kernel(Control* c) {
         return;
     double stop = c->fg ? c->target : c->p.stop;
     double t = c->p.time;
-    c->dt = c->attempt ? c->dt * 0.5 : fmin(c->cfl * dt, stop - t);
+    c->dt = c->attempt ? c->dt * 0.5 : fmin(c->dt_max, fmin(c->cfl * dt, stop - t));
     c->end = c->dt >= stop - t ? stop : t + c->dt;
     c->speed[1] = c->motion(c->end);
     c->hot = c->stiff = 0;
@@ -422,6 +422,7 @@ struct Runner {
         init.grid[0] = a;
         init.grid[1] = b;
         init.cfl = s.cfl;
+        init.dt_max = s.dt_max;
         init.vy = s.move_vy;
         init.amplitude = s.move_amp;
         init.frequency = 6.28318530717958647692 * s.move_freq;
