@@ -36,6 +36,32 @@ struct MixtureSpec {
         ratios[s] = value;
     }
 
+    void parse(const std::string& text, const std::string& source) {
+        if (basis) throw std::invalid_argument("duplicate " + source);
+        std::array<bool, NS> seen{};
+        for (size_t start = 0;;) {
+            const size_t end = text.find(',', start);
+            const auto pair = text.substr(start, end-start);
+            const size_t equal = pair.find('=');
+            if (equal == std::string::npos) throw std::invalid_argument(source + " expects X_name=value or Y_name=value");
+            const auto key = pair.substr(0, equal);
+            const int s = index(key, basis, source);
+            if (seen[s]) throw std::invalid_argument(source + " duplicate species " + key);
+            seen[s] = true;
+            const auto number = pair.substr(equal+1);
+            size_t used = 0;
+            double value = 0.;
+            try { value = std::stod(number, &used); }
+            catch (const std::exception&) { throw std::invalid_argument(source + " invalid fraction " + key); }
+            if (used != number.size() || !std::isfinite(value) || value < 0.)
+                throw std::invalid_argument(source + " invalid fraction " + key);
+            ratios[s] = value;
+            if (end == std::string::npos) break;
+            start = end+1;
+        }
+        normalize(source);
+    }
+
     void normalize(const std::string& source) {
         double sum = 0.;
         for (double value : ratios) sum += value;

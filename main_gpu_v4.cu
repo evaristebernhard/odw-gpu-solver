@@ -681,7 +681,7 @@ int main(int argc, char** argv) try {
     if (harmonic_moving && sync_batch > 20) sync_batch = 20;
 
     MechParams mp = cfg.mechanism();
-    preview_inflow(cfg);
+    preview_inflow(cfg, mp);
     WuVtTableHost vt;
     if (cfg.chem) vt.build(mp);
     double U_in[NVAR];

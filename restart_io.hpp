@@ -73,6 +73,11 @@ struct Inputs {
         }
 #ifdef ODW_CUSTOM_MECH
         inflow.fields(mp.inflow_y);
+#elif defined(__CUDACC__)
+        if (mp.fixed_composition) {
+            inflow.name("fixed_mixture");
+            inflow.fields(mp.inflow_y);
+        }
 #endif
         model.fields(c.chem, c.cfl, c.move_vy, c.move_amp, c.move_freq);
 #ifdef __CUDACC__

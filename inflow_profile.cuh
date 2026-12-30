@@ -5,6 +5,9 @@
 // 二维直接使用输出的守恒量，三维再补入展向分量。
 #pragma once
 #include "thermo_vt.cuh"
+#ifdef __CUDACC__
+#include "cuda_mixture.cuh"
+#endif
 #include <fstream>
 #include <limits>
 #include <sstream>
@@ -117,6 +120,19 @@ struct InflowProfile {
 // 主机端持有表数据，view() 返回供各面共用的只读视图。
 struct InflowOptions {
     InflowProfile profile;
+#ifdef __CUDACC__
+    MixtureSpec mix;
+    bool specified_phi = false;
+
+    void validate_mixture() const {
+        if (!mix.basis) return;
+        if (specified_phi || !table.empty())
+            throw std::invalid_argument("--inflow_mix cannot combine with phi or a phi profile");
+#ifdef ODW_CUSTOM_MECH
+        if (!mass_fractions.empty()) throw std::invalid_argument("--inflow_mix replaces --inflow_Y");
+#endif
+    }
+#endif
 #ifdef ODW_CUSTOM_MECH
     std::vector<double> mass_fractions;
 
@@ -221,6 +237,11 @@ struct InflowOptions {
     // 先处理文件和波形名称，再把剩余参数解析为有限数值。
     void parse(const std::string& key, const std::string& value) {
         auto& p = profile;
+#ifdef __CUDACC__
+        if (key == "--inflow_mix") return mix.parse(value, key);
+        if (key == "--inflow_phi_y0" || key == "--inflow_phi_y1" || key == "--inflow_phi_amp")
+            specified_phi = true;
+#endif
 #ifdef ODW_CUSTOM_MECH
         if (key == "--inflow_Y") return parse_mass_fractions(value);
 #endif
@@ -366,13 +387,22 @@ ODW_HD void mixture_inflow_conserved(const MechParams& mp, InflowValues q, bool 
     U_in[IDX_RHOEV] = rho * ev1;
 }
 
+ODW_HD void inflow_from_mass(const MechParams& mp, InflowValues q, bool neq, double theta_deg,
+                            const double* y, double U_in[NVAR]) {
+    double gas = 0.;
+    for (int s = 0; s < NS; ++s) gas += y[s]*mp.sp[s].R;
+    mixture_inflow_conserved(mp, q, neq, theta_deg, y, gas, U_in);
+}
+
 ODW_HD void inflow_conserved(const MechParams& mp, InflowValues q, bool neq, double theta_deg,
-                             double U_in[NVAR]) {
+                             double U_in[NVAR], [[maybe_unused]] bool override_phi = false) {
 #ifdef ODW_CUSTOM_MECH
-    const double* Y = mp.inflow_y;
-    double R_mix = 0.;
-    for (int s = 0; s < NS; ++s) R_mix += Y[s] * mp.sp[s].R;
+    inflow_from_mass(mp, q, neq, theta_deg, mp.inflow_y, U_in);
 #else
+#ifdef __CUDACC__
+    if (mp.fixed_composition && !override_phi)
+        return inflow_from_mass(mp, q, neq, theta_deg, mp.inflow_y, U_in);
+#endif
     // H2/air: 2 phi H2 + 1 O2 + 3.76 N2
     double X[NS] = {2.0 * q.phi, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.76};
     double sum_x = 0.0;
@@ -389,8 +419,8 @@ ODW_HD void inflow_conserved(const MechParams& mp, InflowValues q, bool neq, dou
         Y[s] = X[s] * mp.sp[s].W / W_mix;
 
     double R_mix = RU / W_mix;
-#endif
     mixture_inflow_conserved(mp, q, neq, theta_deg, Y, R_mix, U_in);
+#endif
 }
 
 } // namespace odw2d

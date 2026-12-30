@@ -96,10 +96,13 @@ struct ReactionData {
 struct MechParams {
     SpeciesData sp[NS];
     ReactionData rx[NR > 0 ? NR : 1];
-    // Precomputed V-T pair parameters: tau_{s,m,r} * p_atm = exp(C + D * T^(-1/3))
-#ifdef ODW_CUSTOM_MECH
+#if defined(ODW_CUSTOM_MECH) || defined(__CUDACC__)
     double inflow_y[NS];
 #endif
+#if defined(__CUDACC__) && !defined(ODW_CUSTOM_MECH)
+    bool fixed_composition;
+#endif
+    // Precomputed V-T pair parameters: tau_{s,m,r} * p_atm = exp(C + D * T^(-1/3))
     // Flat index: mode_id * NS + collider
     int n_total_modes;
     int mode_sp[MAX_VT_MODES];

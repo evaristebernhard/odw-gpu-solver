@@ -11,7 +11,6 @@
 #include <vector>
 #ifdef __CUDACC__
 #include <cuda_runtime.h>
-#include "cuda_mixture.cuh"
 #endif
 
 namespace odw2d {
@@ -61,9 +60,7 @@ struct InitialBox {
     void mixture(const MechParams& mp, InflowValues q, bool neq, double angle, double* state) const {
         auto y = mix.ratios;
         if (mix.basis == 'X') mole_to_mass(mp, y.data());
-        double gas = 0.;
-        for (int s = 0; s < NS; ++s) gas += y[s]*mp.sp[s].R;
-        mixture_inflow_conserved(mp, q, neq, angle, y.data(), gas, state);
+        inflow_from_mass(mp, q, neq, angle, y.data(), state);
     }
 #endif
 
@@ -183,7 +180,7 @@ class InitialField {
             if (box && box->mix.basis) box->mixture(mp, q, neq, angle, s.u);
             else
 #endif
-                inflow_conserved(mp, q, neq, angle, s.u);
+                inflow_conserved(mp, q, neq, angle, s.u, box && box->phi >= 0.);
             s.tv = q.Tv > 0 ? q.Tv : q.T;
             s.p = q.p;
             for (int k = 0; k < NS; ++k) s.rho += s.u[k];

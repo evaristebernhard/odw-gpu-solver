@@ -9,6 +9,18 @@ The 2D and 3D solvers share the same profile options. Run `make -j2 gpu` to rebu
     --out_fmt both --out /tmp/stratified
 ```
 
+## Named CUDA mixtures
+
+All three CUDA executables accept one `--inflow_mix`. For example,
+`--inflow_mix 'X_H2=2,X_O2=1,X_N2=3.76,X_H2O=0.1'` includes water in
+the base mixture. A mass-ratio example is `--inflow_mix 'Y_N2=77,Y_O2=23'`.
+Use exact species names from the active mechanism and finite nonnegative
+ratios with a positive finite sum. Omitted species have zero abundance.
+Keep one basis throughout. This replaces the global `--phi`, phi profiles
+and `--inflow_Y`. Use `--inflow_at 0.001,0 --dry_run 1` on a flow grid
+to see the resulting mass fractions. Changing the inlet composition
+invalidates existing checkpoints.
+
 ## Initial regions
 
 By default the interior starts at the uniform base state. Repeat `--init_box`

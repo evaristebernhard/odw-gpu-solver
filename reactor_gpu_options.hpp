@@ -51,7 +51,8 @@ struct Settings {
             } else {
                 const bool state = key == "--T1" || key == "--Tv1" || key == "--p1" || key == "--phi";
                 const bool shared = state || key == "--mode" || key == "--tend" || key == "--chem" ||
-                                    key == "--vt_only" || key == "--inflow_Y" || key == "--perf_json" ||
+                                    key == "--vt_only" || key == "--inflow_Y" || key == "--inflow_mix" ||
+                                    key == "--perf_json" ||
                                     key == "--dry_run" || key == "--init_only" || key == "--device" ||
                                     key == "--chem_max_substeps" || key == "--chem_strict" ||
                                     key == "--chem_preview_dt";
@@ -107,9 +108,12 @@ struct Settings {
         std::vector<std::string> expected{"id", "p_Pa", "T_K"};
         const size_t column = header.size() > 3 && header[3] == "Tv_K" ? 4 : 3;
         const bool composition = header.size() > column && MixtureSpec::key(header[column]);
+        const bool use_phi = ODW_USE_REDUCED_H2_SOLVER && !composition && !gas.inflow.mix.basis;
+        if (gas.inflow.mix.basis && (composition || (header.size() > 3 && header[3] == "phi")))
+            throw std::invalid_argument("--inflow_mix replaces CSV phi and species columns");
         if (named_columns && !composition)
             throw std::invalid_argument("--species_columns named needs X_ or Y_ columns");
-        if (ODW_USE_REDUCED_H2_SOLVER && !composition) expected.emplace_back("phi");
+        if (use_phi) expected.emplace_back("phi");
         const size_t tv_column = expected.size();
         if (header.size() > tv_column && header[tv_column] == "Tv_K") {
             separate_tv = true;
@@ -127,7 +131,7 @@ struct Settings {
             species.parse(header, first_species, !named_columns, "conditions CSV");
             mole_input = species.basis == 'X';
         } else if (header != expected)
-            throw std::invalid_argument(ODW_USE_REDUCED_H2_SOLVER ?
+            throw std::invalid_argument(use_phi ?
                 "expected id,p_Pa,T_K,phi[,Tv_K]" : "expected id,p_Pa,T_K[,Tv_K]");
         std::unordered_set<std::string> seen;
         size_t number = 1;
@@ -142,7 +146,7 @@ struct Settings {
                         != std::string::npos || id.front() == '-' || !seen.insert(id).second)
                     throw std::invalid_argument("invalid or duplicate id " + id);
                 auto read = [&](size_t k) { return SimConfig::finite_number(header[k], row[k]); };
-                InflowValues q{read(1), read(2), 0., ODW_USE_REDUCED_H2_SOLVER && !composition ? read(3) : 1.};
+                InflowValues q{read(1), read(2), 0., use_phi ? read(3) : 1.};
                 if (separate_tv) q.Tv = read(tv_column);
                 if (composition) species.append(fractions, header, first_species, read);
                 if (!(q.p > 0 && q.T >= 100 && q.T <= 30000 && q.phi >= 0) ||

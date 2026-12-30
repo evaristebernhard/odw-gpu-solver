@@ -231,6 +231,7 @@ check-gpu-build: gpu eq_checks_gpu cuda_worklist
 	$(PYTHON) tests/control_checks.py --backend gpu
 	$(PYTHON) tests/initial_checks.py --backend gpu
 	$(PYTHON) tests/initial_mixture_gpu_checks.py
+	$(PYTHON) tests/inlet_mixture_gpu_checks.py
 	$(PYTHON) tests/snapshot_gpu_checks.py
 	$(PYTHON) tests/point_checks.py --backend gpu
 	$(PYTHON) tests/transport_checks.py --init-only --backend gpu

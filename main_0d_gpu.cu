@@ -66,9 +66,7 @@ __global__ void initialize(const InflowValues* inputs, double* fractions, State*
     if (fractions) {
         double* y = fractions + size_t(i)*NS;
         if (mole_input) mole_to_mass(mechanism, y);
-        double R = 0.;
-        for (int s = 0; s < NS; ++s) R += y[s]*mechanism.sp[s].R;
-        mixture_inflow_conserved(mechanism, q, neq, 0., y, R, a.u);
+        inflow_from_mass(mechanism, q, neq, 0., y, a.u);
     } else inflow_conserved(mechanism, q, neq, 0., a.u);
     a.T = q.T;
     a.hint = q.Tv > 0 ? q.Tv : q.T;
@@ -231,9 +229,10 @@ int solve(Settings opt) {
     file << std::setprecision(17) << "id,step,time_s,T_K,Tv_K,p_Pa,rho_kg_m3,rhoE_J_m3,rhoEv_J_m3";
     for (const std::string name : SPECIES_NAMES) file << ',' << reliability::csv_header("Y_" + name);
     file << ",T0_K,Tv0_K,p0_Pa";
-    const bool phi = ODW_USE_REDUCED_H2_SOLVER && opt.fractions.empty();
+    const bool explicit_y = !opt.fractions.empty() || cfg.inflow.mix.basis;
+    const bool phi = ODW_USE_REDUCED_H2_SOLVER && !explicit_y;
     if (phi) file << ",phi";
-    if (!opt.fractions.empty())
+    if (explicit_y)
         for (const std::string name : SPECIES_NAMES) file << ',' << reliability::csv_header("Y0_" + name);
     file << ",mass_rel_change,substep_cap_hits,ignition_s";
     if (opt.rates) rate_header(file, width);
@@ -255,8 +254,10 @@ int solve(Settings opt) {
             for (int s = 0; s < NS; ++s) file << ',' << a.u[s]/a.rho;
             file << ',' << q.T << ',' << (q.Tv > 0 ? q.Tv : q.T) << ',' << q.p;
             if (phi) file << ',' << q.phi;
-            if (!opt.fractions.empty())
-                for (int s = 0; s < NS; ++s) file << ',' << opt.fractions[size_t(i)*NS+s];
+            if (explicit_y) {
+                const auto* initial = opt.fractions.empty() ? mp.inflow_y : opt.fractions.data()+size_t(i)*NS;
+                for (int s = 0; s < NS; ++s) file << ',' << initial[s];
+            }
             file << ',' << (a.rho-a.rho0)/a.rho0 << ',' << a.cap_hits << ',';
             if (a.ignition >= 0) file << a.ignition;
             if (opt.rates) {
@@ -316,6 +317,7 @@ int main(int argc, char** argv) try {
                      "  --export_yaml FILE  write built-in EQ mechanism and exit (use alone)\n"
 #endif
                      "  --dt S --tend S --max_steps N --batch_steps N --ignition_dT K\n"
+                     "  --inflow_mix X_H2=2,X_O2=1,X_N2=3.76  fixed X_ or Y_ ratios for all rows\n"
                      "  alternative CSV header: id,p_Pa,T_K[,Tv_K] then all Y_ or X_ species in mechanism order\n"
                      "  --species_columns named  allow any order and set unlisted species to zero\n"
                      "  --rates 1  add net rates in kmol/(m^3 s) and heat release by reaction in W/m^3\n"

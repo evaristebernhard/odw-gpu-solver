@@ -156,6 +156,8 @@ Set signed Cartesian velocities in m/s with `--init_box 'x=0:0.002,u=120,v=-30'`
 
 CUDA regions also support [disks and annuli](examples/radial_gpu.json), cylinders, balls and spherical shells. Use `--init_box 'cx=0.003,cy=0.0015,r=0.0008,T=900'` for a disk in 2D or a z-aligned cylinder in 3D. Add `cz` for a ball, `rmin` for a hollow interior, or axis intervals for clipping. See the [selection rules](INFLOW_OUTPUT.md#initial-regions).
 
+For a common base composition use `--inflow_mix 'X_H2=2,X_O2=1,X_N2=3.76,X_H2O=0.1'` or `--inflow_mix 'Y_N2=77,Y_O2=23'`. This works with built-in and generated CUDA mechanisms. The 2D and 3D solvers use the mixture in the base field and inlet. Initial regions can still override their own composition. A 0D batch can share one mixture by supplying only `id,p_Pa,T_K[,Tv_K]` in the CSV. See [inflow conventions](INFLOW_OUTPUT.md#named-cuda-mixtures).
+
 ## Offline reports
 
 GPU snapshots recover the requested fields on the device. 2D VTK-only output

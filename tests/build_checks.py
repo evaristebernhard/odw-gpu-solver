@@ -84,6 +84,7 @@ class IsolatedBuild(unittest.TestCase):
             self.assertEqual('tests/chem_preview_gpu_checks.py' in plan, gpu)
             self.assertEqual('tests/heat_gpu_checks.py' in plan, gpu)
             self.assertEqual('tests/initial_mixture_gpu_checks.py' in plan, gpu)
+            self.assertEqual('tests/inlet_mixture_gpu_checks.py' in plan, gpu)
             self.assertEqual('tests/snapshot_gpu_checks.py' in plan, gpu)
             self.assertEqual('tests/periodic_3d_gpu_checks.py' in plan, gpu)
             self.assertEqual('tests/periodic_3d_gpu_checks.py --advance' in plan, gpu and 'build' not in target)

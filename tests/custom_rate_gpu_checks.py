@@ -64,6 +64,11 @@ def check(tmp):
     np.testing.assert_allclose([float(blend['Y0_'+s]) for s in gas.species_names], gas.Y, rtol=2.e-8)
     np.testing.assert_allclose(float(blend['rho_kg_m3']), gas.density, rtol=2.e-8)
     run(tmp, dest/BIN, args+' --species_columns named --inflow_Y 1,0,0,0,0,0,0,0,0', 'replace --inflow_Y')
+    fixed = '--inflow_mix X_N2=3.76,X_H2=2,X_O2=1 --T1 1200 --init_only 1 --out fixed.csv'
+    run(tmp, dest/BIN, fixed)
+    one, = read(tmp/'fixed.csv')
+    np.testing.assert_allclose([float(one['Y0_'+s]) for s in gas.species_names], gas.Y, rtol=2.e-8)
+    run(tmp, dest/BIN, fixed+' --inflow_Y 1,0,0,0,0,0,0,0,0', 'replaces --inflow_Y')
     print(BIN, 'generated reaction pairs and named mole conversion passed', flush=True)
 
 

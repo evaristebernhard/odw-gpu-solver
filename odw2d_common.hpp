@@ -73,6 +73,7 @@ inline int print_help(const char* program, bool three_d) {
                  "                        用 u,v 和三维 w 指定速度分量（m/s），与 Mach、theta 互斥\n"
                  "                        GPU 径向范围用 cx,cy[,cz],r[,rmin]，选取 rmin <= 距离 < r（m）\n"
                  "                        GPU 可追加质量比 Y_O2=0.23,Y_N2=0.77 或摩尔比 X_O2=1,X_N2=3.76\n"
+                 "  --inflow_mix SPEC     固定基准和入口组分，如 X_H2=2,X_O2=1,X_N2=3.76，替代 --phi\n"
 #endif
 #ifdef ODW_CUSTOM_MECH
                  "  --inflow_Y CSV        按机理顺序指定组分质量分数\n"
@@ -173,6 +174,16 @@ struct SimConfig {
 #else
         auto mp = build_default_wu_case1_mech();
 #endif
+#ifdef __CUDACC__
+        inflow.validate_mixture();
+        if (inflow.mix.basis) {
+            std::copy(inflow.mix.ratios.begin(), inflow.mix.ratios.end(), mp.inflow_y);
+            if (inflow.mix.basis == 'X') mole_to_mass(mp, mp.inflow_y);
+#ifndef ODW_CUSTOM_MECH
+            mp.fixed_composition = true;
+#endif
+        }
+#endif
         if (vt_only && !is_neq) throw std::invalid_argument("--vt_only requires --mode neq");
         if (vt_only && !chem) throw std::invalid_argument("--vt_only needs --chem 1");
         if (vt_only && !mp.n_total_modes)
@@ -252,6 +263,9 @@ struct SimConfig {
             Tv1 = finite_number(key, value);
             if (Tv1 < 100 || Tv1 > 30000) throw std::invalid_argument("--Tv1 expects 100 to 30000 K");
         } else if (key == "--phi" && ODW_USE_REDUCED_H2_SOLVER) {
+#ifdef __CUDACC__
+            inflow.specified_phi = true;
+#endif
             phi = finite_number(key, value);
             if (phi < 0) throw std::invalid_argument("--phi must be nonnegative");
         } else if (key == "--theta") {
@@ -358,7 +372,11 @@ inline double mesh_displacement(const SimConfig& cfg, double time) {
 inline InflowValues base_inflow(const SimConfig& cfg) {
     return {cfg.p1, cfg.T1, cfg.Ma1, cfg.phi, cfg.Tv1};
 }
+#ifdef __CUDACC__
+inline void preview_inflow(const SimConfig& cfg, const MechParams& mp) {
+#else
 inline void preview_inflow(const SimConfig& cfg) {
+#endif
     const auto profile = cfg.inflow.view();
     size_t id = 0;
     for (const auto& query : cfg.inflow.queries) {
@@ -366,7 +384,13 @@ inline void preview_inflow(const SimConfig& cfg) {
         std::ostringstream row;
         row << std::setprecision(17) << "inflow_at=" << ++id << " y_m=" << query.y
             << " time_s=" << query.time << " p_Pa=" << v.p << " T_K=" << v.T
-            << " Tv_K=" << v.Tv << " Mach=" << v.Mach << " phi=" << v.phi;
+            << " Tv_K=" << v.Tv << " Mach=" << v.Mach;
+#ifdef __CUDACC__
+        if (cfg.inflow.mix.basis) {
+            for (int s = 0; s < NS; ++s) row << " Y_" << SPECIES_NAMES[s] << "=" << mp.inflow_y[s];
+        } else
+#endif
+            row << " phi=" << v.phi;
         std::cout << row.str() << '\n';
     }
 }
