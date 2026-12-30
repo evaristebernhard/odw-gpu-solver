@@ -71,7 +71,7 @@ $(B)odw0d_cpu $(B)odw2d_cpu $(B)odw3d_cpu:
 $(B)odw_inspect: tools/odw_inspect.cpp checkpoint_format.hpp $(B).odw-cxx
 	$(CXX) $(CXXFLAGS) $< -o "$@"
 
-$(B)odw0d_gpu $(B)odw2d_gpu $(B)odw3d_gpu: cuda_rates.cuh
+$(B)odw0d_gpu $(B)odw2d_gpu $(B)odw3d_gpu: cuda_rates.cuh cuda_device.cuh
 
 $(B)odw0d_gpu: main_0d_gpu.cu reactor_gpu_options.hpp export_h2.hpp $(COMMON) $(B).odw-nvcc
 	$(NVCC) $(MECH_FLAGS) $(NVCCFLAGS) $< -o "$@"
@@ -202,6 +202,7 @@ check-gpu-inspect: gpu odw_inspect
 check-gpu-build: gpu eq_checks_gpu cuda_worklist
 	$(BUILD_DIR)/eq_checks_gpu
 	$(BUILD_DIR)/cuda_worklist
+	$(PYTHON) tests/device_gpu_checks.py
 	$(PYTHON) tests/reactor_gpu_checks.py
 	$(PYTHON) tests/rate_gpu_checks.py
 	$(PYTHON) tests/point_rates_gpu_checks.py

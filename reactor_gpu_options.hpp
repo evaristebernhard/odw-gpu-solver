@@ -44,7 +44,7 @@ struct Settings {
                 const bool state = key == "--T1" || key == "--Tv1" || key == "--p1" || key == "--phi";
                 const bool shared = state || key == "--mode" || key == "--tend" || key == "--chem" ||
                                     key == "--vt_only" || key == "--inflow_Y" || key == "--perf_json" ||
-                                    key == "--dry_run" || key == "--init_only";
+                                    key == "--dry_run" || key == "--init_only" || key == "--device";
                 if (!shared || !gas.parse_shared(key, value)) throw std::invalid_argument("unsupported " + key);
                 explicit_state |= state;
             }

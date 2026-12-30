@@ -111,6 +111,8 @@ inline int print_help(const char* program, bool three_d) {
                  "  --history_csv 文件 --history_every N   运行历史，默认每 100 步采样\n"
 #ifdef __CUDACC__
                  "  --history_species 0|1   GPU 追加组分质量、质量分数极值和单元号\n"
+                 "  --list_gpus            单独使用，以 JSON 列出可见 CUDA 设备\n"
+                 "  --device N             选择可见 CUDA 设备，序号从 0 开始\n"
                  "  --point_rates 0|1       GPU 测点追加机理净速率（不含 PaSR），需开启反应\n"
 #endif
                  "  --dry_run 0|1 --perf_json 文件\n"

@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 #ifdef __CUDACC__
-#include <cuda_runtime.h>
+#include "cuda_device.cuh"
 #endif
 
 namespace reliability {
@@ -37,6 +37,7 @@ struct Options {
     bool dry = false, init_only = false, conservation = false;
 #ifdef __CUDACC__
     bool history_species = false, point_rates = false;
+    DeviceChoice gpu;
 #endif
     int restart_every = 0, history_every = 0, point_every = 0, surface_every = 0;
     double point_max_dist = 0, wall_limit_s = 0;
@@ -170,6 +171,8 @@ struct Options {
         else if (key == "--history_every")
             history_every = interval(key, value);
 #ifdef __CUDACC__
+        else if (key == "--device")
+            gpu.parse(value);
         else if (key == "--history_species" || key == "--point_rates") {
             if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
             (key == "--history_species" ? history_species : point_rates) = value == "1";
@@ -261,23 +264,21 @@ struct Performance {
     static constexpr double MB = 1.e6;
 #ifdef __CUDACC__
     size_t available{}, total{};
+    int device_id{};
     cudaDeviceProp device{};
 #endif
     Performance(const char* name, size_t n, size_t storage) : binary(name), cells(n), bytes(storage) {
 #ifdef __CUDACC__
-        auto check = [](cudaError_t status) {
-            if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
-        };
-        int id;
-        check(cudaGetDevice(&id));
-        check(cudaGetDeviceProperties(&device, id));
-        check(cudaMemGetInfo(&available, &total));
+        cuda_status(cudaGetDevice(&device_id));
+        cuda_status(cudaGetDeviceProperties(&device, device_id));
+        cuda_status(cudaMemGetInfo(&available, &total));
 #endif
     }
     void preflight() const {
         std::cout << "dry_run binary=" << binary << " n_cells=" << cells << " est_mem_bytes=" << bytes
                   << " est_mem_mb=" << std::setprecision(12) << bytes / MB
 #ifdef __CUDACC__
+                  << " device_id=" << device_id << " compute_capability=" << device.major << '.' << device.minor
                   << " gpu_name=" << std::quoted(device.name) << " vram_free_mb=" << available / MB
                   << " vram_total_mb=" << total / MB
 #endif
@@ -303,7 +304,9 @@ struct Performance {
             << ",\n  \"mcups\": " << (seconds > 0 ? updates / seconds / 1.e6 : 0.)
             << ",\n  \"est_mem_mb\": " << bytes / MB;
 #ifdef __CUDACC__
-        out << ",\n  \"gpu_name\": " << std::quoted(device.name) << ",\n  \"vram_total_mb\": " << total / MB;
+        out << ",\n  \"device_id\": " << device_id << ",\n  \"compute_capability\": \""
+            << device.major << '.' << device.minor << "\",\n  \"gpu_name\": " << std::quoted(device.name)
+            << ",\n  \"vram_total_mb\": " << total / MB << ",\n  \"vram_free_mb\": " << available / MB;
 #endif
         if (!meshes.entries.empty()) out << ",\n  \"mesh_quality\": [" << meshes.entries << "]";
         out << "\n}\n";

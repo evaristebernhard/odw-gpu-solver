@@ -783,6 +783,9 @@ inline void apply_boxes_3d(InitialField& field, const Mesh3D& mesh, Step& d, boo
 // 生成或读取背景网格，需要 SST 重叠网格时保留物理壁面供前景查询。
 inline int solve(const Options& o) {
     const auto& s = o.sim;
+#ifdef __CUDACC__
+    s.run.gpu.activate();
+#endif
     Overset3D ov;
     Mesh3D m;
     {
@@ -1076,6 +1079,9 @@ inline int run(int argc, char** argv) {
     if (argc > 1 && (std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h"))
         return odw2d::print_help(argv[0], true);
     try {
+#ifdef __CUDACC__
+        if (reliability::list_gpus(argc, argv)) return 0;
+#endif
         return solve(parse(argc, argv));
     } catch (const std::exception& e) {
         std::cerr << "odw3d: " << e.what() << std::endl;

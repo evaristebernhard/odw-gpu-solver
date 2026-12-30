@@ -144,6 +144,7 @@ struct Output {
 
 int solve(const Settings& opt) {
     const auto& cfg = opt.gas;
+    cfg.run.gpu.activate();
     const auto mp = cfg.mechanism();
     if (opt.separate_tv && !mp.n_total_modes)
         throw std::invalid_argument("mechanism has no vibrational modes for Tv_K");
@@ -265,8 +266,11 @@ int solve(const Settings& opt) {
 } // namespace reactor_gpu
 
 int main(int argc, char** argv) try {
+    if (reliability::list_gpus(argc, argv)) return 0;
     if (argc > 1 && (std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h")) {
         std::cout << "CUDA homogeneous adiabatic constant-volume reactors\n"
+                     "  --list_gpus  show visible CUDA devices and exit (use alone)\n"
+                     "  --device N  select a visible CUDA device by zero-based ordinal\n"
                      "  --mode eq|neq --chem 0|1 --vt_only 0|1 --T1 K --Tv1 K --p1 Pa\n"
 #ifdef ODW_CUSTOM_MECH
                      "  --inflow_Y LIST --conditions_csv FILE  id,p_Pa,T_K[,Tv_K]\n"

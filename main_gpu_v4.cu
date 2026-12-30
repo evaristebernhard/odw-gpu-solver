@@ -613,6 +613,7 @@ __global__ void init_field_kernel(std::size_t n, double T1, double p1,
 }
 
 int main(int argc, char** argv) try {
+    if (reliability::list_gpus(argc, argv)) return 0;
     if (argc > 1 && (std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h"))
         return odw2d::print_help(argv[0], false);
     auto options = parse_options_2d(argc, argv);
@@ -625,7 +626,7 @@ int main(int argc, char** argv) try {
     auto profile = cfg.inflow.view();
     if (profile.unsteady()) sync_batch = 20;
     cudaDeviceProp prop{};
-    CK(cudaGetDeviceProperties(&prop, 0));
+    CK(cudaGetDeviceProperties(&prop, cfg.run.gpu.activate()));
 
     bool use_curv = !cfg.grid_file.empty();
     CurvilinearGridHost curv_host;
