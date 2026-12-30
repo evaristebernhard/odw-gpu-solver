@@ -1138,7 +1138,7 @@ int main(int argc, char** argv) try {
                                ov.d_U_fg, ov.d_Tv_fg, d_fg_taum, true);
             }
             overset_interp_fg_to_bg_kernel<<<cfl_blocks, 256, 0, stream>>>(
-                ov.geometry(), ov.d_bg_iblank, ov.d_U_fg, ov.d_Tv_fg, d_U, d_Tv, false,
+                ov.geometry(), ov.d_bg_iblank, ov.d_U_fg, ov.d_Tv_fg, d_U, d_Tv,
                 fg_sst.d_k, fg_sst.d_omega, sst.d_k, sst.d_omega);
         }
 
@@ -1320,14 +1320,8 @@ int main(int argc, char** argv) try {
                   << " | " << std::setprecision(2) << ms_step << " ms/step\n";
 
         bool done = !control.running();
-        // 批末达到快照时间或结束时写出结果，输出前用前景数据补齐背景洞区。
+        // 快照只读取已接受状态。不得因改变输出频率而改变下一步的输入。
         if (h_time >= next_snap || done) {
-            if (cfg.use_overset) {
-                overset_interp_fg_to_bg_kernel<<<cfl_blocks, 256, 0, stream>>>(
-                    ov.geometry(), ov.d_bg_iblank, ov.d_U_fg, ov.d_Tv_fg, d_U, d_Tv, true,
-                    fg_sst.d_k, fg_sst.d_omega, sst.d_k, sst.d_omega);
-                CK(cudaStreamSynchronize(stream));
-            }
             if (cfg.snap_interval > 0) next_snap = (std::floor(h_time / cfg.snap_interval) + 1) * cfg.snap_interval;
             if (cfg.write_fields()) write_snapshot("_snap" + std::to_string(++snap_id));
         }

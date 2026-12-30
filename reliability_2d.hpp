@@ -99,6 +99,9 @@ inline restart::Layout layout2d(const Options2D& o, int nx, int ny, int fx, int 
         // wall position with the initial velocity of each interval.
         if (c.harmonic_motion()) inputs.model.fields(uint32_t(0x414c4502));
         if (t.enabled || t.noslip_wall) inputs.model.fields(uint32_t(0x56495302));
+#ifdef __CUDACC__
+        if (fx) inputs.model.name("gpu_overset_fill_every_step");
+#endif
         if (g.area.empty()) hash.add(&c.dx, sizeof(double));
         hash.array(g.x_node);
         hash.array(g.y_node);

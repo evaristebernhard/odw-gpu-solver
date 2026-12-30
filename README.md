@@ -220,6 +220,8 @@ Both 3D solvers write a row per boundary patch and named plane at the initial or
 
 ## Run history and uniform initial conditions
 
+The 2D CUDA overset solver fills the background fringe and holes whenever the foreground catches up. Writing a snapshot leaves the next step's inputs unchanged. This update invalidates previous 2D CUDA overset checkpoints. Interpolation still does not guarantee global flux conservation across the overlap.
+
 All four flow binaries accept `--Ma1` (nonnegative Mach number) and `--p1` (positive static pressure in Pa) in addition to `--T1`, `--theta` and mixture controls. To monitor a run without writing a flow snapshot every few steps, use
 
 ```bash

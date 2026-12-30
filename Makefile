@@ -159,6 +159,7 @@ check-quick check-quick-gpu:
 	    $(PYTHON) tests/fick_solver_checks.py --backend $$backend; \
 	    $(PYTHON) tests/transport_checks.py --backend $$backend
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/vt_gpu_checks.py --advance)
+	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/overset_gpu_checks.py)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/reactor_gpu_checks.py --advance)
 
 check: check-quick

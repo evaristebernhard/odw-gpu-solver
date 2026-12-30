@@ -304,16 +304,18 @@ static __global__ void overset_interp_bg_to_fg_kernel(
     }
 }
 
-// 通常只回填背景接收带，输出快照时还可填充洞区。
+// Fill both fringe and holes when the foreground reaches the background time.
+// The next CFL estimate, stencils and diagnostics must see the same state
+// regardless of whether a snapshot was requested.
 static __global__ void overset_interp_fg_to_bg_kernel(
     OversetGeometry grid, const int* bg_iblank,
     const double* U_fg, const double* Tv_fg, double* U_bg, double* Tv_bg,
-    bool fill_holes, const double* k_fg, const double* w_fg, double* k_bg, double* w_bg) {
+    const double* k_fg, const double* w_fg, double* k_bg, double* w_bg) {
     using namespace overset_detail;
     const std::size_t idx = thread_index();
     if (idx >= grid.bg_size()) return;
     const int mark = bg_iblank[idx];
-    if (mark != fringe && !(fill_holes && mark == hole)) return;
+    if (mark == field) return;
     const int i = idx % grid.bg_nx, j = idx / grid.bg_nx;
     double xi, eta;
     grid.to_local((i + 0.5) * grid.bg_dx, (j + 0.5) * grid.bg_dx, xi, eta);
