@@ -26,7 +26,7 @@ done
 
 | 命令 | 内置氢气机理的检查范围 |
 | --- | --- |
-| `make check-tools` | 算例工具和编译规则的 Python 单元测试 |
+| `make check-tools` | 算例工具、编译规则和 Sod 参考解的 Python 单元测试 |
 | `make check-build` | 编译 CPU 程序、检查 C++ 核心函数、预检算例，不进入流场时间循环 |
 | `make check-gpu-build` | 在有显卡的机器上追加 CUDA 编译和预检 |
 | `make check` | 追加小规模 CPU 反应器、续算和历史记录测试 |
@@ -178,6 +178,26 @@ make MECH=mechanisms/air_1sp.yaml
 - `noslip_wall` 为绝热无滑移壁，`slip_wall` 和 `symmetry` 为法向速度为零的无剪切边界。命名边界在末步输出面积、向外质量流量（流入为负）、平均静压、平均总压和平均马赫数。内置网格可用 `--patch_stats 1` 开启统计。
 
 运行 `python3 tests/v02_industrial_flow_checks.py` 可在临时目录构建空气机理并生成管道算例。运行 `make all` 恢复氢气/空气机理。
+
+### Sod 激波管
+
+[Sod 算例](https://doi.org/10.1016/0021-9991(78)90023-2)用于在关闭化学反应时检查无黏通量和时间推进。参考解采用 γ = 1.4 的[理想气体 Euler 波曲线](https://www.clawpack.org/riemann_book/html/Euler.html)。比较时先按波前位置切分单元，再对密度、动量和总能量求单元平均，最后还原速度和压力。
+
+```bash
+# 单独编译空气版，机理生成需要 PyYAML。以下操作均不推进流场。
+make -j2 BUILD_DIR=build/air MECH=mechanisms/air_1sp.yaml odw2d_cpu
+python3 tools/sod_check.py case --solver odw2d_cpu --nx 80 --tau 0.2 --out sod.json
+python3 tools/odw_case.py check sod.json --bin-dir build/air
+python3 tools/sod_check.py reference --nx 80 --tau 0.2 --out exact.csv
+
+# 需要实际计算和比对时再运行
+python3 tools/odw_case.py run sod.json --bin-dir build/air --out-dir runs/sod
+python3 tools/sod_check.py compare runs/sod/case-0001/points.csv --tau 0.2 --out comparison.csv
+```
+
+四个流场程序均可选，`--nx` 取偶数。左右无量纲状态 (ρ,u,p) 分别为 (1,0,1) 和 (0.125,0,0.1)。密度、速度、压力和长度尺度分别取左侧密度、√(pₗ/ρₗ)、左侧压力和 6 mm。无量纲时间 τ = t√(pₗ/ρₗ)/L 必须早于激波抵达出口的时刻。剖面 CSV 使用国际单位，JSON 给出测点线上三个无量纲变量各自的平均绝对误差。给 `compare` 指定 `--tau` 可以防止误用提前停止的结果，设置 `--max-l1` 后任一误差超限会返回状态码 1。
+
+`make -j2 check-sod` 和 `make -j2 check-sod-gpu` 在 `build/air` 下编译空气版，用 32 列网格、最多 12 步做短回归。GPU 目标还会比较 CPU 和 CUDA 的剖面。要研究收敛性，需要固定 τ 逐次加密网格。
 
 ## 八组短算例
 

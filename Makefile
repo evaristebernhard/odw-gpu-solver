@@ -94,6 +94,16 @@ endif
 check-tools:
 	$(PYTHON) tests/case_tool_checks.py
 	$(PYTHON) tests/build_checks.py
+	$(PYTHON) tests/sod_checks.py
+
+# Opt-in, short, inert runs for the exact-solution comparison pipeline.
+# Keep this custom mechanism isolated from the current build directory.
+SOD_BUILD_DIR ?= build/air
+.PHONY: check-sod check-sod-gpu
+check-sod check-sod-gpu:
+	$(MAKE) BUILD_DIR="$(SOD_BUILD_DIR)" MECH=mechanisms/air_1sp.yaml MECH_ARGS= \
+	    odw2d_cpu odw3d_cpu $(if $(filter check-sod-gpu,$@),odw2d_gpu odw3d_gpu)
+	$(PYTHON) tests/sod_solver_checks.py --bin-dir "$(SOD_BUILD_DIR)" $(if $(filter check-sod-gpu,$@),--gpu)
 
 # Compile and validate the setup without starting a flow time loop.
 check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks check-tools

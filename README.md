@@ -43,7 +43,7 @@ The default build writes to the source directory. Use a separate `BUILD_DIR` for
 
 | Target | Scope with the built-in H₂ mechanism |
 | --- | --- |
-| `make check-tools` | Python unit tests for the case runner and build rules |
+| `make check-tools` | Python unit tests for the case runner, build rules and Sod reference |
 | `make check-build` | CPU compilation, C++ unit tests and case preflight without a flow time loop |
 | `make check-gpu-build` | Also build and preflight CUDA executables on a machine with a GPU |
 | `make check` | Also run small CPU reactor, restart and history tests |
@@ -184,6 +184,26 @@ Both 3D backends read Gmsh 4.1 ASCII meshes in metres. Export first-order volume
 - `noslip_wall` is adiabatic. Use `slip_wall` or `symmetry` for zero normal velocity without shear. Named patches print final area, outward mass flow (negative at inlets), mean static and total pressures and mean Mach. Use `--patch_stats 1` for built-in meshes.
 
 Run `python3 tests/v02_industrial_flow_checks.py` for an isolated air build and generated duct test. Run `make all` to return to H₂/air.
+
+### Sod shock tube
+
+Use the [Sod test](https://doi.org/10.1016/0021-9991(78)90023-2) to check the inviscid flux and time integrator with chemistry off. The reference uses the [ideal-gas Euler wave curves](https://www.clawpack.org/riemann_book/html/Euler.html) at γ = 1.4. It splits cells at the wave fronts, integrates density, momentum and total energy over each cell, then recovers velocity and pressure.
+
+```bash
+# Build an independent air variant. PyYAML is needed for the mechanism.
+make -j2 BUILD_DIR=build/air MECH=mechanisms/air_1sp.yaml odw2d_cpu
+python3 tools/sod_check.py case --solver odw2d_cpu --nx 80 --tau 0.2 --out sod.json
+python3 tools/odw_case.py check sod.json --bin-dir build/air
+python3 tools/sod_check.py reference --nx 80 --tau 0.2 --out exact.csv
+
+# Only these last two commands run and compare a flow calculation.
+python3 tools/odw_case.py run sod.json --bin-dir build/air --out-dir runs/sod
+python3 tools/sod_check.py compare runs/sod/case-0001/points.csv --tau 0.2 --out comparison.csv
+```
+
+Choose any of the four solvers and an even `--nx`. The left and right (ρ,u,p) states are (1,0,1) and (0.125,0,0.1). The unit scales are the left density, √(pₗ/ρₗ), left pressure and 6 mm length. Time τ = t√(pₗ/ρₗ)/L must precede shock arrival at the outlet. Profile CSVs use SI units. The JSON report gives mean absolute errors in these dimensionless variables along the probe line. `compare --tau` rejects an unintended stop time. `--max-l1` sets an optional error limit and returns status 1 on a miss.
+
+`make -j2 check-sod` and `make -j2 check-sod-gpu` exercise the pipeline on 32 columns with a 12-step cap, using `build/air` by default. The GPU target also compares CPU and CUDA profiles. These are short regression checks. Use a sequence of finer grids at the same τ to study convergence.
 
 ## Quick Start
 
