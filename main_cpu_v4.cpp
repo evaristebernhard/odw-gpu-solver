@@ -1114,10 +1114,10 @@ int main(int argc, char** argv) try {
     if (tcfg.enabled || tcfg.noslip_wall) bytes += n * sizeof(Cell);
     if (pasr.enabled) bytes += (n + (mode == 2 ? nf : 0)) * sizeof(float);
     if (cfg.use_lts) bytes += n * sizeof(double);
-    restart::Checkpoint cp(layout2d(options, mesh.nx, mesh.ny, ov.grid.nx, ov.grid.ny, mesh.grid));
+    restart::Checkpoint cp(layout2d(options, mesh.nx, mesh.ny, ov.grid.nx, ov.grid.ny, mesh.grid, mp));
     if (!cfg.run.load.empty() || !cfg.run.save.empty()) bytes += 2 * cp.layout.count() * sizeof(double);
     reliability::Performance perf("odw2d_cpu", n + nf, bytes);
-    cp.initialize(cfg.run, cfg.t_end);
+    cp.initialize(cfg);
     if (cfg.run.dry) {
         perf.preflight();
         return 0;

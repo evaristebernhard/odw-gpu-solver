@@ -2,6 +2,7 @@
 #include "mech_data.cuh"
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -16,6 +17,19 @@ namespace reliability {
 struct Options {
     std::string save, load, perf;
     bool dry = false, conservation = false;
+
+    static void distinct(const std::string& a, const std::string& b) {
+        if (a.empty() || b.empty()) return;
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        if (fs::weakly_canonical(fs::absolute(a)) == fs::weakly_canonical(fs::absolute(b)) ||
+            fs::equivalent(a, b, ec))
+            throw std::invalid_argument("conflicting file paths: " + a + " and " + b);
+    }
+    void validate() const {
+        distinct(perf, load);
+        distinct(perf, save);
+    }
 
     bool parse(const std::string& key, const std::string& value) {
         if (key == "--restart_save")

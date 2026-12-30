@@ -1,5 +1,5 @@
 #pragma once
-#include "reliability.hpp"
+#include "odw2d_common.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -18,12 +18,60 @@ struct Checksum {
         for (size_t i = 0; i < n; ++i)
             value = (value ^ p[i]) * 1099511628211ULL;
     }
-    template <class T> void array(const std::vector<T>& a) { add(a.data(), a.size() * sizeof(T)); }
+    template <class... T> void fields(const T&... x) {
+        static_assert((std::is_trivially_copyable_v<T> && ...));
+        (add(&x, sizeof(x)), ...);
+    }
+    void name(const std::string& str) {
+        fields(uint64_t(str.size()));
+        add(str.data(), str.size());
+    }
+    template <class T> void array(const std::vector<T>& a) {
+        fields(uint64_t(a.size()));
+        add(a.data(), a.size() * sizeof(T));
+    }
+};
+
+// Fingerprint the numerical inputs, not object padding, addresses, file paths or
+// compiler-dependent derived values. An equal species count is not a mechanism ID.
+struct Inputs {
+    Checksum mechanism, inflow, model, boundary;
+    void common(const odw2d::SimConfig& c, const odw2d::MechParams& mp) {
+        using namespace odw2d;
+        mechanism.fields(NS, NR, ODW_USE_REDUCED_H2_SOLVER, RU);
+        for (int i = 0; i < NS; ++i) {
+            const auto& s = mp.sp[i];
+            mechanism.name(SPECIES_NAMES[i]);
+            mechanism.fields(s.W, s.R, s.cv_tr, s.T_mid, s.nasa_lo, s.nasa_hi, s.n_modes);
+            for (int j = 0; j < s.n_modes; ++j) mechanism.fields(s.theta_v[j], s.g_v[j]);
+        }
+        for (int i = 0; i < NR; ++i) {
+            const auto& r = mp.rx[i];
+            mechanism.fields(r.lhs_count, r.rhs_count, r.third, r.reversible, r.A, r.beta, r.Ta,
+                             r.falloff_type, r.neq_type, r.neq_type_r, r.qct_xi, r.cvcv_alpha,
+                             r.cvcv_U, r.cvcv_Ed, r.cvcv_mol_sp);
+            for (int j = 0; j < r.lhs_count; ++j) mechanism.fields(r.lhs_sp[j], r.lhs_nu[j]);
+            for (int j = 0; j < r.rhs_count; ++j) mechanism.fields(r.rhs_sp[j], r.rhs_nu[j]);
+            if (r.third) mechanism.fields(r.eff);
+            if (r.falloff_type) mechanism.fields(r.A_low, r.beta_low, r.Ta_low, r.troe);
+        }
+        const auto& p = c.inflow.profile;
+        inflow.fields(c.p1, c.T1, c.Ma1, c.phi, c.theta_deg, c.Ly, p.phi0, p.phi1, p.T0, p.T1,
+                      p.M0, p.M1, p.delta, p.wave, p.amp.p, p.amp.T, p.amp.Mach, p.amp.phi,
+                      p.freq, p.step, p.width, p.time_series, p.count);
+        for (const auto& row : c.inflow.table)
+            inflow.fields(row.x, row.value.p, row.value.T, row.value.Mach, row.value.phi);
+#ifdef ODW_CUSTOM_MECH
+        inflow.fields(mp.inflow_y);
+#endif
+        model.fields(c.chem, c.cfl, c.move_vy, c.move_amp, c.move_freq);
+    }
 };
 
 struct Layout {
     uint32_t dimension, nx, ny, fx, fy, neq, turb;
     uint64_t mesh;
+    Inputs inputs;
     size_t count() const {
         return (size_t(nx) * ny + size_t(fx) * fy) * (odw2d::NS + dimension + 4 + (turb == 2 ? 2 : 0));
     }
@@ -75,10 +123,14 @@ struct Checkpoint {
     Frame current, previous;
 
     explicit Checkpoint(Layout l) : layout(l) {}
-    void initialize(const reliability::Options& opts, double end) {
-        if (!opts.perf.empty() && (opts.perf == opts.save || opts.perf == opts.load))
-            throw std::invalid_argument("--perf_json must use a separate path from restart files");
-        if (!opts.load.empty()) load(opts.load, end);
+    void initialize(const odw2d::SimConfig& cfg) {
+        const auto& opts = cfg.run;
+        opts.validate();
+        if (!opts.load.empty()) {
+            load(opts.load, cfg.t_end);
+            if (cfg.max_steps && cfg.max_steps < current.step)
+                throw std::invalid_argument("--max_steps precedes checkpoint step");
+        }
     }
     bool resume(double end, int limit) const {
         return current.time < end && (!limit || current.step < limit);
@@ -99,7 +151,7 @@ struct Checkpoint {
             if (value != actual) throw std::runtime_error(std::string("incompatible checkpoint ") + name);
         };
         expect(uint64_t(0x54535257444fULL), "magic"); // ODWRST
-        expect(uint32_t(1), "version");
+        expect(uint32_t(2), "version (expected v2 with input checks)");
         expect(layout.dimension, "dimension");
         expect(uint32_t(odw2d::NS), "NS");
         expect(layout.nx, "nx/cells");
@@ -109,6 +161,10 @@ struct Checkpoint {
         expect(layout.neq, "is_neq");
         expect(layout.turb, "turb_model");
         expect(layout.mesh, "mesh");
+        expect(layout.inputs.mechanism.value, "mechanism");
+        expect(layout.inputs.inflow.value, "inflow");
+        expect(layout.inputs.model.value, "model or time stepping");
+        expect(layout.inputs.boundary.value, "boundary conditions");
         for (auto* f : {&current, &previous}) {
             bytes(&f->time, sizeof(f->time));
             bytes(&f->step, sizeof(f->step));

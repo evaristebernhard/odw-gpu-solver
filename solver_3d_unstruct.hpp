@@ -811,8 +811,8 @@ inline int solve(const Options& o) {
     }
     double time = 0, ms = 0;
     int step = 0, retries = 0, snap = 0;
-    restart::Checkpoint cp(layout3d(o, m, ov));
-    cp.initialize(s.run, s.t_end);
+    restart::Checkpoint cp(layout3d(o, m, ov, mp));
+    cp.initialize(s);
     auto transfer = [&](restart::Frame& f, bool load, bool history = false) {
         transfer3d(f, cp.layout.count(), load, history, d, fg, m, ov, time, step);
     };

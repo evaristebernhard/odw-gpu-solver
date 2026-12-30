@@ -767,8 +767,8 @@ int main(int argc, char** argv) try {
         CK(ov.allocate(nx, ny, cfg.dx, ov_cfg, true));
     }
     const size_t nf = ov.fg_size();
-    restart::Checkpoint cp(layout2d(options, nx, ny, ov.fg_nx, ov.fg_ny, curv_host));
-    cp.initialize(cfg.run, cfg.t_end);
+    restart::Checkpoint cp(layout2d(options, nx, ny, ov.fg_nx, ov.fg_ny, curv_host, mp));
+    cp.initialize(cfg);
     const size_t history_bytes = cfg.run.save.empty() ? 0 : cp.layout.count() * sizeof(double);
     reliability::Performance perf("odw2d_gpu", n + nf,
                                   history_bytes + device_bytes2d(options, nx, ny, nf, vt.bytes(), curv_host));

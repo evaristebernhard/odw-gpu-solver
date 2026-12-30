@@ -2,17 +2,31 @@
 // Included after the host or CUDA Step definition in solver_3d_unstruct.hpp.
 #include "restart_io.hpp"
 namespace odw3d {
-inline restart::Layout layout3d(const Options& o, const Mesh3D& m, const Overset3D& ov) {
+inline restart::Layout layout3d(const Options& o, const Mesh3D& m, const Overset3D& ov,
+                                const MechParams& mp) {
     const auto& s = o.sim;
     restart::Checksum hash;
+    restart::Inputs inputs;
     if (!s.run.load.empty() || !s.run.save.empty()) {
+        inputs.common(s, mp);
+        // The 3D integrator clips dt at snapshots, so their schedule affects the trajectory.
+        inputs.model.fields(o.order, o.pasr.enabled, o.pasr.C_mix, o.pasr.kappa_min, s.snap_interval);
+        for (const auto& [name, bc] : o.patches.specs) {
+            inputs.boundary.name(name);
+            inputs.boundary.fields(bc.type, bc.pressure, bc.tt, bc.mdot, bc.dir.x, bc.dir.y, bc.dir.z);
+        }
         for (auto grid : {&m, &ov.fg}) {
             hash.array(grid->points);
-            hash.array(grid->vtk_conn);
-            hash.array(grid->vtk_off);
+            hash.array(grid->face_off);
+            hash.array(grid->face_nodes);
+            hash.array(grid->owner);
+            hash.array(grid->neighbour);
+            inputs.boundary.array(grid->bc_type);
+            inputs.boundary.array(grid->patch);
+            for (const auto& name : grid->patch_names) inputs.boundary.name(name);
         }
     }
-    return {3, unsigned(m.ncells), 1, unsigned(ov.fg.ncells), 1, s.is_neq, unsigned(o.turb), hash.value};
+    return {3, unsigned(m.ncells), 1, unsigned(ov.fg.ncells), 1, s.is_neq, unsigned(o.turb), hash.value, inputs};
 }
 
 inline void transfer3d(restart::Frame& f, size_t count, bool load, bool history, Step& d, Step& fg,

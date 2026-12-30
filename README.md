@@ -43,6 +43,8 @@ All four executables support `--help` / `-h`.
 
 All four executables support checkpoints and diagnostics. Keep the same mesh, mechanism, model, boundary conditions and time-stepping options when continuing. `--tend` and `--max_steps` are absolute limits. Use a fresh `--out` prefix to keep earlier snapshots and probe logs.
 
+Checkpoint format v2 checks species and reactions, parsed inlet profiles, grid connectivity, patch conditions and numerical settings before restoring fields. It rejects the unversioned-input v1 development files. In 3D, keep `--snap` unchanged because it clips the time step. Use the same backend for bitwise comparisons.
+
 ```bash
 ./odw3d_gpu --dry_run 1 --restart_save flow.bin
 ./odw3d_gpu --tend 2e-7 --restart_save flow.bin --out first

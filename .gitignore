@@ -6,6 +6,9 @@ odw3d_cpu
 odw3d_checks
 *.o
 *.out
+.odw-mech
+.odw-generated.cuh
+*.odwrst
 
 # Simulation outputs & generated meshes
 *.vtk

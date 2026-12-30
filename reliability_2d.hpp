@@ -5,10 +5,17 @@
 
 namespace odw2d {
 inline restart::Layout layout2d(const Options2D& o, int nx, int ny, int fx, int fy,
-                                const CurvilinearGridHost& g) {
+                                const CurvilinearGridHost& g, const MechParams& mp) {
     restart::Checksum hash;
+    restart::Inputs inputs;
     const auto& c = o.cfg;
     if (!c.run.load.empty() || !c.run.save.empty()) {
+        inputs.common(c, mp);
+        const auto& t = o.tcfg;
+        inputs.boundary.fields(t.noslip_wall, c.wedge_x, c.top_outflow);
+        inputs.model.fields(c.use_lts, c.use_diffusion, c.lewis_num, t.Pr_t, t.Sc_t, t.use_pysr,
+                            t.c0, t.c1, t.c2, t.c3, o.kin, o.win, o.pasr.enabled, o.pasr.C_mix,
+                            o.pasr.kappa_min);
         if (g.area.empty()) hash.add(&c.dx, sizeof(double));
         hash.array(g.x_node);
         hash.array(g.y_node);
@@ -17,7 +24,7 @@ inline restart::Layout layout2d(const Options2D& o, int nx, int ny, int fx, int 
                 hash.add(&v, sizeof(v));
     }
     return {2,        unsigned(nx),     unsigned(ny), unsigned(fx), unsigned(fy),
-            c.is_neq, unsigned(o.mode), hash.value};
+            c.is_neq, unsigned(o.mode), hash.value, inputs};
 }
 
 template <class T>
