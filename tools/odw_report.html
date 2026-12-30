@@ -50,6 +50,15 @@ td.num,th.num{text-align:right;font-family:var(--mono)}
 }
 tbody tr:hover{background:#f4f9fb}td button{border:0;padding:4px 7px;min-height:24px;font-family:var(--mono);color:var(--teal)}
 .bars{display:grid;gap:11px;margin:20px 0 24px}
+.chem-grids{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:16px}
+.chem-grid{border:1px solid var(--line);border-radius:9px;padding:16px;background:#f9fbfc;min-width:0;break-inside:avoid}
+.chem-grid .kv{font:14px/1.5 system-ui,sans-serif}.chem-grid .kv span:last-child{font-family:var(--mono)}
+.chem-grid .kv span:first-child{flex-shrink:0;max-width:49%;color:var(--muted)}
+.chem-grid .reading{margin:4px 0;font-size:23px}
+.chem-stack{display:flex;height:12px;border-radius:4px;overflow:hidden;background:#e7edf1;margin-top:12px}
+.chem-legend{display:flex;flex-wrap:wrap;gap:5px 16px;font-size:13px;margin:10px 0 16px}
+.chem-legend span{display:inline-flex;align-items:center;gap:5px}
+.chem-legend i{width:9px;height:9px;border-radius:2px}
 .breakdown{margin-top:22px;border-top:1px solid var(--line);padding-top:18px}
 .breakdown .controls{gap:9px}.breakdown .controls select{max-width:min(65vw,260px)}
 .breakdown .bars{margin-bottom:13px}.breakdown .hint{margin-top:6px}
@@ -121,7 +130,8 @@ function dropdown(root,label,entries,value,change){
 }
 function tabNames(){
   return {reactors:t('零维反应器','Reactors'),zones:t('二维场','2D fields'),points:t('测点','Points'),surfaces:t('边界与截面','Surfaces'),
-    history:t('全域历史','History'),quality:t('网格质量','Mesh quality'),cases:t('批次对比','Batch')};
+    history:t('全域历史','History'),quality:t('网格质量','Mesh quality'),
+    chem_preview:t('化学子步','Chemistry steps'),cases:t('批次对比','Batch')};
 }
 function status(j){
   if(j.reason==='init_only')return t('初场预览','Initial state');
@@ -160,7 +170,7 @@ function renderHeader(){
     h&&last(h,'T_max_K')!=null?[t('背景网格最高温度','Max. background T'),fmt(last(h,'T_max_K')),'K']:[t('预估内存','Est. memory'),fmt(j.est_mem_mb),'MB']];
   if(j.final_time==null&&h?.t==null)cards[2][1]='—';
   if(j.reactors){
-    cards[0]=[t('反应器数量','Reactors'),integer(j.reactors.length),''];
+    cards[0]=[t('反应器数量','Reactors'),integer(j.reactors.length)+(j.reactors.length<j.n_cells?' / '+integer(j.n_cells):''),''];
     cards[3]=[t('末态最高温度','Max. final T'),fmt(range(j.reactors.map(g=>last(g,'T_K')))[1]),'K'];
   }
   $('metrics').replaceChildren();
@@ -199,6 +209,7 @@ function render(){
   const ui={view,heading,meta,controls};
   if(state.tab==='zones')fieldView(ui);
   else if(state.tab==='quality')qualityView(ui);
+  else if(state.tab==='chem_preview')chemistryView(ui);
   else if(state.tab==='cases')batchView(ui);
   else if(state.tab&&state.tab!=='summary')signalView(ui);
   else{
@@ -367,6 +378,57 @@ function qualityView(ui){
   if(blocks.length>1)ui.view.append(el('p','hint',t('每块网格包含洞区。重叠区域分别计入两块网格，不能直接求和得到物理域大小。',
     'Each block includes holes. Overlapping regions appear in both blocks, so totals cannot be added to measure the physical domain.')));
 }
+function chemistryView(ui){
+  const rows=job().chem_preview,reactor=rows[0].grid==='reactor';
+  const duration=v=>{
+    for(const [scale,label] of [[1,'s'],[1e3,'ms'],[1e6,'μs'],[1e9,'ns'],[1e12,'ps'],[1e15,'fs']])
+      if(v*scale>=1)return fmt(v*scale)+' '+label;
+    return fmt(v)+' s';
+  };
+  ui.heading.textContent=t('首个化学子步预览','First chemistry substep');
+  ui.meta.textContent=t('第 '+rows[0].step+' 步 · 试探步长 ','Step '+rows[0].step+' · Trial interval ')+duration(rows[0].trial_dt_s);
+  const cards=el('div','chem-grids');ui.view.append(cards);
+  for(const q of rows){
+    const card=el('section','chem-grid'),n=q.active_cells;
+    const title=reactor?t('全部反应器','All reactors'):q.grid==='fg'?t('前景网格','Foreground'):t('背景网格','Background');
+    const name=el('div','row');name.append(el('strong','',title),el('span','grow'),
+      el('span','muted',integer(n)+(reactor?t(' 行',' rows'):t(' 个活动单元',' active cells'))));
+    const parts=[
+      [t('需拆分','Split'),q.split_cells,'#c3710a'],
+      [t('可一步完成','Fits'),n-q.split_cells-q.zero_rate_cells-q.cold_cells,'#09827b'],
+      [t('低于温度阈值','Below cutoff'),q.cold_cells,'#8aabc9'],
+      [t('净速率为零','Zero net rates'),q.zero_rate_cells,'#86909e']];
+    const stack=el('div','chem-stack'),legend=el('div','chem-legend');
+    for(const [label,value,color] of parts){
+      if(!value)continue;
+      const piece=el('div');piece.style.width=100*value/n+'%';piece.style.background=color;
+      const tag=el('span'),box=el('i');box.style.background=color;
+      tag.append(box,label+' '+integer(value));stack.append(piece);legend.append(tag);
+    }
+    const line=el('div','reading',q.split_cells
+      ?integer(q.split_cells)+t(reactor?' 个反应器需拆分':' 个单元需拆分',q.split_cells===1?' needs splitting':' need splitting')
+      :t('无需拆分','No split needed'));
+    if(q.split_cells)line.style.color='#98530c';
+    card.append(name,line,stack,legend);
+    if(q.min_substep_s!=null){
+      const add=(label,value)=>{const row=el('div','kv');row.append(el('span','',label),el('span','',value));card.append(row)};
+      add(t('最小建议子步','Min. substep'),duration(q.min_substep_s));
+      add(t('限制组分','Limiting species'),q.species??'—');
+      if(reactor)add(t('反应器','Reactor ID'),q.reactor_id);
+      else{
+        add(t('网格内单元','Cell index'),integer(q.cell));
+        const dims=job().solver==='odw2d_gpu'?2:3;
+        const pos=[q.x_m,q.y_m,q.z_m].slice(0,dims).map(v=>fmt(v*1000)).join(', ');
+        add(dims===2?'x, y (mm)':'x, y, z (mm)',pos);
+      }
+    }else card.append(el('p','muted',t('当前状态没有限制子步的反应源项。','No limiting reaction source at this state.')));
+    cards.append(card);
+  }
+  const scope=reactor?t('覆盖输入表的全部反应器。','All input rows are included.'):
+    t('各网格独立统计，试探步长相同。','Each grid uses the same trial interval.');
+  ui.view.append(el('p','hint',t('按当前状态估计首个子步，未执行输运、振动弛豫或反应推进。需拆分不代表会触及子步上限。',
+    'This estimate uses the recorded state before transport, V-T relaxation and reaction integration. Splitting alone does not imply a limit violation. ')+scope));
+}
 function summaryTable(root,jobs){
   const paramKeys=[...new Set(jobs.flatMap(j=>Object.keys(j.params)))];
   const devices=jobs.some(j=>j.device_id!=null);
@@ -393,7 +455,8 @@ function batchView(ui){
   const jobs=report.cases;
   ui.heading.textContent=t('批次对比','Batch comparison');
   ui.meta.textContent=jobs.length+t(' 组算例 · 点击编号查看记录',' cases · Select an ID to inspect its samples');
-  const keys=['n_cells','final_step','final_time','wall_s','ms_per_step','mcups','est_mem_mb','chem_forced','chem_forced_fg'].filter(k=>jobs.some(j=>j[k]!=null));
+  const keys=['n_cells','final_step','final_time','wall_s','ms_per_step','mcups','est_mem_mb',
+    'chem_forced','chem_forced_fg','chem_preview_split','chem_preview_min_dt_s'].filter(k=>jobs.some(j=>j[k]!=null));
   if(keys.length){
     const metric=metricSelect(ui,keys,'est_mem_mb');
     bars(ui.view,jobs.filter(j=>j[metric]!=null).map((j,i)=>({name:j.id,v:j[metric],color:palette[i%palette.length]})));

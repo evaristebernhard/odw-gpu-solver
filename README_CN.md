@@ -337,6 +337,24 @@ python3 tools/odw_report.py rates.csv -o rates.html --view reactors --field omeg
 
 两个方向都计入相应的浓度、第三体、压力相关和温度修正，未乘 PaSR 混合因子。不可逆反应的逆向值为零。正逆速率都很大时，净值也可能接近零。请用求解器直接输出的 `rop_序号_kmol_m3_s` 读取净值，手动相减可能受浮点舍入影响。离线报告中的“正逆速率”展示末次采样，按两个方向之和排序，每行色条表示该反应内部的正逆占比。
 
+### GPU 化学子步预览
+
+在零维、二维或三维 CUDA 程序上加 `--chem_preview_dt 秒`，给定一个大于 1e-18 秒的有限试探步长。可以在开始时或读入兼容断点后运行一次预览。配合 `--init_only 1` 只看当前状态。`--dry_run 1` 仅检查参数和显存预算。省略预览选项不分配预览缓冲区。该选项要求启用反应，不能与 `--vt_only 1` 合用，不改变计算步长或断点指纹。
+
+```bash
+python3 tools/odw_case.py init examples/probe_rates_gpu.json --out-dir runs/chem-preview
+python3 tools/odw_report.py runs/chem-preview -o runs/chem-preview.html --view chem_preview
+```
+
+GPU 在当前守恒量和温度初值上直接复用源项积分器的浓度限制公式。建议子步等于最小组分时间尺度的四分之一，保留原有浓度与速率下限。预览不执行输运、V-T 弛豫、PaSR 修正或隐式更新。若建议子步结束后按试探步长仍会剩余超过 1e-18 秒，就计入 `split_cells`。双温源项实际推进时可能先经过弛豫，后续子步会重新估计速率。这里的数值只描述采样状态。
+
+终端和 `perf.json` 中的 `chem_preview` 对每块网格给出一条记录，重叠网格跳过洞区和插值接收区。两块网格使用同一个试探步长，分别统计活动单元。前景子循环次数和局部时间步不参与预览。
+
+- `active_cells` 包含低于内置温度阈值的 `cold_cells` 和其他组分净生成率全为零的 `zero_rate_cells`。这两类单元都不参与最小值比较。
+- `min_substep_s` 是当前最小建议子步。记录包含网格内从 0 开始的 `cell`、坐标（米）和限制组分 `species`。只有时间尺度自身封顶时省略组分。零维用 `reactor_id` 标识输入行。并列时取编号最小者。整块没有非零反应源项时省略最小值与位置。
+- 批量汇总保留完整记录，可用 `--view cases --field chem_preview_split` 比较各网格合计需拆分的活动单元数，用 `--field chem_preview_min_dt_s` 比较最小建议子步。详见[零步示例](GPU_QUICKSTART_CN.md#零步查看化学子步)。
+- 以零维 CSV 生成报告时，显式传入同一次调用的 `--reactor-perf 文件`。即使筛选了 `--reactor-id`，预览和告警仍针对整批。工具会核对数量、末步和时间，以及预览给出的反应器编号。这些检查无法区分所有恰好同名且同一时刻结束的批次。
+
 ### GPU 化学子步上限
 
 三个 CUDA 程序默认采用 `--chem_max_substeps 16 --chem_strict 0`。每次更新反应源项时，每个反应器或单元独立使用这一上限。更改策略要求启用化学反应。二维和三维把非默认策略写入断点指纹，续算时需保持相同设置。默认策略保留原有断点兼容性。

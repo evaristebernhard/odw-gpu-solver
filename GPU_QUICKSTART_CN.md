@@ -41,13 +41,16 @@ echo "$out"
 
 ```bash
 "$bin/odw0d_gpu" --mode eq --conditions_csv examples/rates_gpu.csv \
-    --rates 1 --rate_pairs 1 --init_only 1 --out "$out/rates.csv"
+    --rates 1 --rate_pairs 1 --init_only 1 --out "$out/rates.csv" \
+    --chem_preview_dt 5e-8 --perf_json "$out/rates-perf.json"
 python3 tools/odw_report.py "$out/rates.csv" -o "$out/rates.html" \
-    --view reactors --field omega_OH_kmol_m3_s
+    --reactor-perf "$out/rates-perf.json" --view reactors --field omega_OH_kmol_m3_s
 "$bin/odw0d_gpu" --export_yaml "$out/h2_builtin.yaml"
 ```
 
 [示例配比](examples/rates_gpu.csv)是用于测试的合成状态。报告中 `omega_OH_kmol_m3_s` 是 OH 净生成率，`rop_1_kmol_m3_s` 是第一个反应的净进度速率。导出的单温 YAML 不包含双温速率修正。双温初场示例见 [reactors_gpu.csv](examples/reactors_gpu.csv)。
+
+点开“化学子步”。以 50 ns 为试探步长时，四组中有三组需要拆分。最小建议子步约 268 ps，位于 `sample_4`，限制组分为 H2O2。这里没有推进时间。这个结果只检查起始状态的子步限制，不能直接换算成整个时间步的子步数。
 
 ### 二维局部初场与测点
 
@@ -79,6 +82,18 @@ python3 tools/odw_report.py "$out/probes" -o "$out/probes.html" --view points --
 在 `rates.html` 或 `probes.html` 中点击“正逆速率”，可以判断某条反应的净速率接近零是因为两个方向都慢，还是因为两者几乎相消。绿色和紫色分别表示该反应的正向和逆向占比。这个视图需要额外启用 `--rate_pairs 1`，上述两个示例已开启。CSV 列名与数值约定见[正逆反应速率](README_CN.md#分开记录正逆反应速率)。
 
 在 `rates.html` 或 `probes.html` 点击“查看放热率”。`heat_release_W_m3` 是总化学放热率，单位 W/m³。选择反应器或测点可查看末次采样时各反应的贡献。橙色表示放热，蓝色表示吸热。反应序号与导出机理中的顺序一致，从 1 开始。
+
+### 零步查看化学子步
+
+上面的三维示例把 `chem_preview_dt` 设为 1 ns。打开 `probes.html` 的“化学子步”页，可查看背景和前景中各自的最小建议子步、限制组分和坐标。背景网格有 756 个活动单元，其中 180 个低于温度阈值。前景网格有 754 个活动单元。这个诊断扫描所有活动单元，和测点数量无关。
+
+要换试探步长，保留原结果，再做一次零步初始化即可。
+
+```bash
+python3 tools/odw_case.py init examples/probe_rates_gpu.json --bin-dir "$bin" \
+  --out-dir "$out/preview" --set chem_preview_dt=2e-9
+python3 tools/odw_report.py "$out/preview" -o "$out/preview.html" --view chem_preview
+```
 
 ### 预检化学子步设置
 

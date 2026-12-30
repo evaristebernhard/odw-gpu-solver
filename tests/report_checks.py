@@ -36,6 +36,21 @@ class TestReport(unittest.TestCase):
         self.assertEqual(report.collect(path, reactors=['fast'])['cases'][0]['reactors'], [fast])
         with self.assertRaisesRegex(ValueError, 'unknown reactor'):
             report.collect(path, reactors=['unknown'])
+        metrics = self.root/'reactors.json'
+        q = dict(grid='reactor', step=0, trial_dt_s=1.e-9, active_cells=2, split_cells=1, cold_cells=1,
+                 zero_rate_cells=0, min_substep_s=8.e-10, cell=1, reactor_id='fast', species='O2')
+        perf = dict(binary='odw0d_gpu', loaded_step=0, final_time=1.e-9, final_step=1, n_cells=2, steps=1,
+                    chem_forced=0, chem_max_substeps=16, chem_strict=False, chem_preview=[q])
+        metrics.write_text(json.dumps(perf))
+        result = report.collect(path, reactors=['slow'], reactor_perf=metrics)
+        self.assertEqual(result['cases'][0]['chem_preview'][0], q)
+        self.assertEqual(result['cases'][0]['n_cells'], 2)
+        report.select_view(result, 'chem_preview', None)
+        for change in (dict(final_time=1.e-6), dict(n_cells=1), dict(binary='odw3d_gpu'),
+                       dict(chem_preview=[dict(q, reactor_id='slow')])):
+            metrics.write_text(json.dumps({**perf, **change}))
+            with self.assertRaisesRegex(ValueError, 'mismatch'):
+                report.collect(path, reactor_perf=metrics)
         path.write_text(heading + content.rsplit('fast', 1)[0])
         with self.assertRaisesRegex(ValueError, 'common endpoint'):
             report.collect(path)
@@ -65,6 +80,34 @@ class TestReport(unittest.TestCase):
         self.assertEqual(fields['rop_fwd_1_kmol_m3_s'][-1][2], 2)
         self.assertEqual(fields['rop_rev_1_kmol_m3_s'][-1][2], 2.5)
         self.assertIn('"field":"rop_rev_1_kmol_m3_s"', report.render(data, True))
+
+    def test_chem_preview_integrity(self):
+        q = dict(grid='bg', trial_dt_s=1.e-8, step=42, active_cells=800, split_cells=13, cold_cells=200,
+                 zero_rate_cells=0, min_substep_s=1.e-9, cell=4, species='HO2', x_m=.001, y_m=.0001, z_m=0.)
+        fg = dict(grid='fg', trial_dt_s=1.e-8, step=42, active_cells=220, split_cells=0, cold_cells=220,
+                  zero_rate_cells=0)
+        perf = dict(binary='odw2d_gpu', n_cells=1200, loaded_step=42, steps=0, final_step=42,
+                    chem_forced=0, chem_forced_fg=0, chem_max_substeps=16, chem_strict=False)
+        entry = {}
+        report.set_metrics(entry, dict(perf, chem_preview=[q, fg]), 'perf')
+        self.assertEqual(entry['chem_preview_split'], 13)
+        self.assertEqual(entry['chem_preview_min_dt_s'], 1.e-9)
+        data = dict(cases=[entry, {}])
+        for key in ('chem_preview_split', 'chem_preview_min_dt_s'):
+            report.select_view(data, 'cases', key)
+        with self.assertRaises(ValueError):
+            report.select_view(data, 'chem_preview', 'T_K')
+        for change in (dict(trial_dt_s=-1), dict(cell=2000), dict(y_m='?'), dict(step=0), dict(grid='fg'),
+                       dict(split_cells=0), dict(split_cells=True), dict(split_cells=601),
+                       dict(min_substep_s=1.e-7), dict(min_substep_s=float('nan')), dict(x_m=10**400)):
+            with self.assertRaisesRegex(ValueError, 'preview'):
+                report.set_metrics({}, dict(perf, chem_preview=[dict(q, **change), fg]), 'bad')
+        for records in ([], [q], [fg], [q, dict(fg, cell=5)], [q, dict(fg, trial_dt_s=2.e-7)]):
+            with self.assertRaisesRegex(ValueError, 'preview'):
+                report.set_metrics({}, dict(perf, chem_preview=records), 'bad')
+        for value in (True, 14, None, '13'):
+            with self.assertRaisesRegex(ValueError, 'preview'):
+                report.set_metrics({}, dict(perf, chem_preview=[q, fg], chem_preview_split=value), 'bad')
 
     def test_chemistry_warnings_and_counters(self):
         (self.root/'summary.csv').write_text(

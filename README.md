@@ -354,6 +354,24 @@ The solver records the original net value separately. Small rounding differences
 
 `--export_yaml` alone exports the built-in EQ rates, NASA7 data and mode metadata. Two-temperature corrections and V-T dynamics are outside that export.
 
+### GPU chemistry substep preview
+
+Pass `--chem_preview_dt SEC` to any CUDA solver to evaluate a finite trial interval above 1e-18 s once on the initial or loaded state. Add `--init_only 1` to avoid advancing time. A dry run only checks the arguments and memory budget. This option requires enabled reactions, excludes V-T-only mode, and leaves integration settings and restart compatibility unchanged. There is no preview allocation when disabled.
+
+```bash
+python3 tools/odw_case.py init examples/probe_rates_gpu.json --out-dir runs/chem-preview
+python3 tools/odw_report.py runs/chem-preview -o runs/chem-preview.html --view chem_preview
+```
+
+The GPU reuses the integrator's concentration limiter, including its numerical floors. It proposes a quarter of the shortest species timescale. A cell counts toward `split_cells` if that proposal leaves more than 1e-18 s of the trial interval. This snapshot precedes transport, V-T relaxation, PaSR scaling and the implicit update. Actual rates can change before and during integration. The estimate cannot predict the total number of substeps or a limit violation.
+
+The console and `perf.json` report one `chem_preview` record per grid. Each grid uses the same trial interval, independent of local time stepping or foreground subcycling. Holes and interpolation receivers are excluded.
+
+- `active_cells` includes the built-in low-temperature cutoff count (`cold_cells`) and other cells with exactly zero net species production (`zero_rate_cells`). Neither group contributes to the minimum.
+- `min_substep_s` identifies the shortest proposal, its zero-based local `cell`, coordinates in metres and the limiting `species` when a species sets the timescale. Reactors use `reactor_id` in place of coordinates. Ties use the lowest index. Grids without any nonzero reaction sources omit the minimum and its location.
+- Batch summaries retain the grid records. Compare cases with `--view cases --field chem_preview_split` for the total split count across grids or `--field chem_preview_min_dt_s` for the minimum.
+- For a reactor CSV, add `--reactor-perf FILE` to the report command with the performance JSON from the same invocation. The preview and warnings cover all inputs even with a `--reactor-id` filter. The tool checks the count, final step, time and any reported reactor ID. These checks cannot identify all mismatched runs with identical metadata.
+
 ### GPU chemistry substep limit
 
 The three CUDA solvers default to `--chem_max_substeps 16 --chem_strict 0`. The limit applies separately to each reactor or cell in each reaction source update. A nondefault policy requires enabled reactions and is part of the 2D/3D restart fingerprint. The default policy keeps compatible checkpoints usable.

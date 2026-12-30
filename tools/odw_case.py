@@ -345,6 +345,10 @@ def read_metrics(folder, job):
         values.update({key: perf[key] for key in PROGRESS})
     if perf['binary'].endswith('_gpu'):
         values.update(chemistry_metrics(perf, folder/'perf.json'))
+        if '--chem_preview_dt' in job['argv']:
+            trial = float(job['argv'][job['argv'].index('--chem_preview_dt')+1])
+            if not values.get('chem_preview') or values['chem_preview'][0]['trial_dt_s'] != trial:
+                raise ValueError('missing or mismatched CUDA chemistry preview')
     if not job.get('reuse_from') and '--restart_save' in job['argv'] and not (folder / 'state.odwrst').is_file():
         raise ValueError('solver did not write the requested checkpoint')
     return values
@@ -436,9 +440,14 @@ def run_batch(jobs, target, case, keep_going, files=None):
         for row in run_queue(jobs, target, keep_going):
             failed |= row['status'] == 'failed'
             paused |= row['status'] == 'paused'
+            if row.get('chem_preview'):
+                row = dict(row, chem_preview=json.dumps(row['chem_preview'], separators=(',', ':')))
             writer.writerow(row)
             out.flush()
             print(row['id'], row['status'], row.get('error', ''), flush=True)
+            if row.get('chem_preview'):
+                print(row['id'], f"chem_preview_split={row['chem_preview_split']}",
+                      f"min_substep_s={row.get('chem_preview_min_dt_s', 'none')}", flush=True)
             if row.get('chem_forced'):
                 print(row['id'], f"warning: chem_forced={row['chem_forced']}",
                       f"first step={row['chem_first_forced_step']} grid={row['chem_first_forced_grid']}",

@@ -26,6 +26,7 @@
       "cold:0.0051,0.0015,0.0001"
     ],
     "point_rates": true,
+    "chem_preview_dt": 1e-9,
     "rate_pairs": true,
     "point_every": 1,
     "mesh_quality": true,

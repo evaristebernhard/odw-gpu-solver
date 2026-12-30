@@ -76,7 +76,7 @@ class Envelope:
         return sorted({self.first, self.last, *(value for pair in self.bins for value in pair)})
 
 
-def traces(path, kind, limit, selected=None):
+def traces(path, kind, limit, selected=None, reactor_ids=None):
     required = ['step', 'time_s']
     if kind == 'points':
         required += ['name', 'grid', 'cell', 'x_m', 'y_m', 'z_m']
@@ -89,6 +89,8 @@ def traces(path, kind, limit, selected=None):
     for row, where in read_csv(path, required):
         if kind == 'reactors':
             name = row.pop('id')
+            if reactor_ids is not None:
+                reactor_ids.setdefault(name, len(reactor_ids))
             if selected and name not in selected:
                 continue
             row['T_minus_Tv_K'] = number(row['T_K'], where) - number(row['Tv_K'], where)
@@ -292,6 +294,11 @@ def batch_cases(folder, summary, previous):
                 raise ValueError(f'{manifest}: invalid sweep parameters')
             entries[ident] = {'id': ident, 'status': 'pending',
                               'params': {key: str(value) for key, value in sweep.items()}}
+            argv = job.get('argv')
+            if isinstance(argv, list) and argv and isinstance(argv[0], str):
+                binary = Path(argv[0]).name
+                if binary in ('odw2d_gpu', 'odw3d_gpu'):
+                    entries[ident]['solver'] = binary
     seen = set()
     for row, where in read_csv(summary, ['id', 'status']):
         ident = row['id']
@@ -302,6 +309,8 @@ def batch_cases(folder, summary, previous):
             raise ValueError(f'{where}: invalid case status')
         params = {k[6:]: v for k, v in row.items() if k.startswith('param_')}
         entry = {'id': ident, 'status': row['status'], 'params': params}
+        if solver := entries.get(ident, {}).get('solver'):
+            entry['solver'] = solver
         entries[ident] = entry
         set_metrics(entry, row, where, csv=True)
         if row['status'] == 'reused':
@@ -322,21 +331,32 @@ def batch_cases(folder, summary, previous):
     return list(entries.values())
 
 
-def collect(folder, title=None, points=512, cells=24000, previous=None, reactors=None):
+def collect(folder, title=None, points=512, cells=24000, previous=None, reactors=None, reactor_perf=None):
     if points < 6 or cells < 0:
         raise ValueError('--max-points must be at least 6 and --max-cells must be non-negative')
     if folder.is_file() and folder.suffix.lower() == '.csv':
-        groups = traces(folder, 'reactors', points, set(reactors or ()))
+        ids = {} if reactor_perf else None
+        groups = traces(folder, 'reactors', points, set(reactors or ()), ids)
         if len({(g['step'], g['t'], g['n']) for g in groups}) != 1:
             raise ValueError(f'{folder}: reactor records do not share a common endpoint and sample count')
         last = groups[0]
         item = {'id': folder.stem, 'params': {}, 'status': 'ok', 'solver': 'odw0d_gpu',
                 'reactors': groups, 'n_cells': len(groups), 'final_step': last['step'], 'final_time': last['t']}
-        if not last['step']:
+        if reactor_perf:
+            perf = json.loads(reactor_perf.read_text(encoding='utf-8'))
+            if (not isinstance(perf, dict) or perf.get('binary') != 'odw0d_gpu'
+                    or perf.get('n_cells') != len(ids) or perf.get('loaded_step') != 0
+                    or perf.get('final_step') != last['step'] or perf.get('final_time') != last['t']):
+                raise ValueError(f'{reactor_perf}: reactor count or endpoint mismatch')
+            set_metrics(item, perf, reactor_perf)
+            for record in item.get('chem_preview', []):
+                if 'cell' in record and ids.get(record['reactor_id']) != record['cell']:
+                    raise ValueError(f'{reactor_perf}: reactor preview id mismatch')
+        elif not last['step']:
             item['reason'] = 'init_only'
         return {'title': title or folder.stem, 'cases': [item], 'points_limit': points}
-    if reactors:
-        raise ValueError('--reactor-id requires a GPU reactor CSV input')
+    if reactors or reactor_perf:
+        raise ValueError('--reactor-id and --reactor-perf require a GPU reactor CSV input')
     if not folder.is_dir():
         raise ValueError(f'{folder}: no such directory')
     summary = safe_file(folder, 'summary.csv')
@@ -375,14 +395,14 @@ def select_view(data, view, field):
     if not view:
         return
     jobs = data['cases']
-    if view == 'quality':
-        if field or not jobs[0].get('quality'):
-            raise ValueError('--view quality requires mesh diagnostics and takes no --field')
+    if view in ('quality', 'chem_preview'):
+        if field or not jobs[0].get(view):
+            raise ValueError(f'--view {view} requires saved diagnostics and takes no --field')
         data['view'] = view
         return
     if view == 'cases':
         keys = {'n_cells', 'final_step', 'final_time', 'wall_s', 'ms_per_step', 'mcups', 'est_mem_mb',
-                'chem_forced', 'chem_forced_fg'}
+                'chem_forced', 'chem_forced_fg', 'chem_preview_split', 'chem_preview_min_dt_s'}
         available = {k for k in keys if len(jobs) > 1 and any(k in job for job in jobs)}
     else:
         available = {key for group in jobs[0].get(view, []) for key in group['values']}
@@ -399,9 +419,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder', type=Path, help='batch directory, solver output directory or GPU reactor CSV')
     parser.add_argument('--reactor-id', action='append', help='select an id from a GPU reactor CSV, repeatable')
+    parser.add_argument('--reactor-perf', type=Path, help='include the matching GPU reactor perf.json for all rows')
     parser.add_argument('-o', '--output', type=Path, required=True, help='new .html or .json file')
     parser.add_argument('--title', help='display title (defaults to the input directory name)')
-    parser.add_argument('--view', choices=('zones', 'points', 'surfaces', 'history', 'quality', 'cases', 'reactors'),
+    parser.add_argument('--view', choices=('zones', 'points', 'surfaces', 'history', 'quality', 'cases',
+                                            'reactors', 'chem_preview'),
                         help='initial tab for the first case')
     parser.add_argument('--field', help='initial variable in --view, e.g. p_Pa for points')
     parser.add_argument('--max-points', type=int, default=512, help='sample limit per signal, including extrema')
@@ -413,7 +435,7 @@ def main(argv=None):
         if suffix not in ('.json', '.html'):
             raise ValueError('output must end in .html or .json')
         data = collect(args.folder.resolve(), args.title, args.max_points, args.max_cells,
-                       args.reused_root.resolve() if args.reused_root else None, args.reactor_id)
+                       args.reused_root.resolve() if args.reused_root else None, args.reactor_id, args.reactor_perf)
         select_view(data, args.view, args.field)
         result = render(data, suffix == '.html')
         with args.output.open('x', encoding='utf-8', newline='\n') as stream:

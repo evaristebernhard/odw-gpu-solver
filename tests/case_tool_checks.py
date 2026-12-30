@@ -92,6 +92,39 @@ class Cases(unittest.TestCase):
         self.assertEqual(row['chem_forced_fg'], '2')
         self.assertEqual(row['chem_strict'], 'False')
 
+    def test_gpu_preview_roundtrip(self):
+        trial = 2.e-8
+        self.spec.write_text(json.dumps({'solver': 'odw3d_gpu', 'options': {'chem_preview_dt': trial}}))
+        record = dict(grid='bg', step=0, trial_dt_s=trial, active_cells=1800, cold_cells=100,
+                      zero_rate_cells=10, split_cells=73, min_substep_s=4e-9, cell=85, species='OH',
+                      x_m=.001, y_m=.002, z_m=.003)
+
+        def gpu(cmd, cwd, **kwargs):
+            result = fake_solver(cmd, cwd, **kwargs)
+            if '--dry_run' not in cmd:
+                path = Path(cwd)/'perf.json'
+                values = json.loads(path.read_text())
+                values.update(loaded_step=0, final_step=0, stop_reason='init_only', chem_max_substeps=16,
+                              chem_strict=False, chem_forced=0, chem_forced_fg=0, chem_preview=[record])
+                path.write_text(json.dumps(values))
+            return result
+
+        log = io.StringIO()
+        with patch('subprocess.run', side_effect=gpu), contextlib.redirect_stdout(log):
+            self.assertEqual(case.main(['init', str(self.spec), '--out-dir', str(self.out)]), 0)
+        self.assertIn('chem_preview_split=73', log.getvalue())
+        with (self.out/'summary.csv').open(newline='') as stream:
+            row, = csv.DictReader(stream)
+        self.assertEqual(json.loads(row['chem_preview']), [record])
+        self.assertEqual(row['chem_preview_split'], '73')
+        self.assertEqual(float(row['chem_preview_min_dt_s']), 4.e-9)
+        import odw_report as report
+        result, = report.collect(self.out)['cases']
+        self.assertEqual(result['chem_preview'], [record])
+        job = dict(argv=['odw3d_gpu', '--init_only', '1', '--chem_preview_dt', '1e-8'])
+        with self.assertRaisesRegex(ValueError, 'mismatched CUDA chemistry preview'):
+            case.read_metrics(self.out/'case-0001', job)
+
     def test_device_plan(self):
         spec = ROOT / 'examples/h2_sweep.json'
         args = ['plan', str(spec), '--devices']
