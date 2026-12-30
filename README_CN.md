@@ -1,4 +1,6 @@
-# 二维与三维氢气/空气反应流求解器
+# 氢气/空气反应流 GPU 求解器
+
+从[GPU 快速上手](GPU_QUICKSTART_CN.md)开始。可以先检查显存、导出初场、查看零步反应速率，全程无需推进流场。
 
 在本目录用 Bash 执行 `make -j2` 或 `make -j2 gpu`，默认只构建 `odw0d_gpu`、`odw2d_gpu` 和 `odw3d_gpu`。使用 CUDA Toolkit 的 `nvcc` 和兼容的 C++17 主机编译器，无需 OpenFOAM。默认 `CUDA_ARCH=-arch=native`，可通过 `make CUDA_ARCH=-arch=sm_89` 指定架构，也可用 `NVCC=/path/to/nvcc` 指定编译器。示例文件默认选 GPU。保留显式 `make all` 用于同时构建二维、三维的 CUDA 和 OpenMP 版本。各程序都支持 `--help` 和 `-h`。
 
@@ -31,6 +33,7 @@
 | `make check-gpu-build` | 只构建 CUDA 程序，运行 GPU 单元检查、预检和零步初场 |
 | `make check-quick` | CPU 编译和预检，加上每次最多 12 步、关闭反应的短回归 |
 | `make check-quick-gpu` | GPU 预检，加上每次最多 12 步的无反应短回归，含 V-T 弛豫 |
+| `make check-rates-gpu` | 用可选的 Cantera 和 NumPy 静态对照 19 条单温反应及 9 个组分的净速率 |
 | `make check-sources-gpu` | GPU 零维反应器检查，并在零维、二维、三维各做一次相同的静止源项更新 |
 | `make check` | 追加小规模 CPU 反应器、续算和历史记录测试 |
 | `make check-gpu` | 仅 CUDA，追加有反应的断点和历史记录测试 |
@@ -43,7 +46,7 @@
 
 ```bash
 python3 tools/odw_case.py plan examples/h2_sweep.json
-python3 tools/odw_case.py check examples/h2_sweep.json --backend cpu
+python3 tools/odw_case.py check examples/h2_sweep.json --backend gpu
 python3 tools/odw_case.py check examples/thermal_inlet.yaml
 ```
 
@@ -83,8 +86,8 @@ python3 tools/hfoam_bench.py --suite standard --preflight --out memory.json
 
 ```bash
 python3 gen_plot3d_sample.py channel.xyz --nx 60 --ny 30
-./odw2d_cpu --grid channel.xyz --mesh_quality 1 --dry_run 1
-./odw3d_cpu --msh tests/odw3d_mixed.msh --max_cell_ratio 3 --max_nonorth_deg 15 --dry_run 1
+./odw2d_gpu --grid channel.xyz --mesh_quality 1 --dry_run 1
+./odw3d_gpu --msh tests/odw3d_mixed.msh --max_cell_ratio 3 --max_nonorth_deg 15 --dry_run 1
 python3 tools/odw_case.py init examples/overset_preview.json --out-dir runs/grid
 python3 tools/odw_report.py runs/grid -o grid.html --view quality
 ```
@@ -105,7 +108,7 @@ python3 tools/odw_report.py runs/grid -o grid.html --view quality
 python3 tools/odw_case.py check examples/initial_regions.json
 python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/preview
 # 在 ParaView 打开 runs/preview/case-0001/flow_neq_init.vtk
-./odw3d_cpu --nx 20 --ny 10 --nz 4 --init_only 1 --mode neq --Ma1 0 \
+./odw3d_gpu --nx 20 --ny 10 --nz 4 --init_only 1 --mode neq --Ma1 0 \
     --init_box 'x=0:0.002,z=0:0.0002,T=900,Tv=600,p=110000' --out preview3d
 ```
 
@@ -180,7 +183,7 @@ make check-inspect
 ## 指定坐标的测点时间序列
 
 ```bash
-./odw2d_cpu --dx 1e-4 --init_only 1 --point_csv points.csv \
+./odw2d_gpu --dx 1e-4 --init_only 1 --point_csv points.csv \
     --point_probe left:0.00105,0.00155 --point_probe right:0.00505,0.00155 \
     --point_max_dist 8e-5 --point_every 10
 ```
@@ -214,7 +217,7 @@ python3 tools/odw_report.py runs/wedge-wall -o wall.html --view surfaces --field
 ## 三维边界和截面时间序列
 
 ```bash
-./odw3d_cpu --nx 12 --ny 6 --nz 4 --init_only 1 --out_fmt none \
+./odw3d_gpu --nx 12 --ny 6 --nz 4 --init_only 1 --out_fmt none \
   --surface_csv surfaces.csv --surface_every 5 --wall_forces 1 \
   --plane_probe throat:x=0.003 --plane_probe span:z=0.0002
 python3 tools/odw_case.py init examples/thermal_inlet.yaml --out-dir runs/inlet-preview
@@ -260,7 +263,7 @@ GPU 双温模式按更新后的状态判断是否发生弛豫。即使入口处 
 
 ```bash
 python3 tools/odw_case.py check examples/time_height.json
-./odw2d_cpu --dx 1e-4 --mode neq --inflow_csv examples/time_height.csv \
+./odw2d_gpu --dx 1e-4 --mode neq --inflow_csv examples/time_height.csv \
   --inflow_at 0.001,1e-8 --inflow_at 0.002,3e-8 --dry_run 1
 ```
 
@@ -341,7 +344,7 @@ python3 tools/odw_report.py runs/mixing-init -o mixing-init.html --view points -
 
 ```bash
 python3 gen_plot3d_sample.py channel.xyz --nx 40 --ny 20
-./odw2d_cpu --grid channel.xyz --diff 1 --mode neq --T1 700 --Tv1 500 \
+./odw2d_gpu --grid channel.xyz --diff 1 --mode neq --T1 700 --Tv1 500 \
   --init_box x=0:0.002,phi=1.8 --dry_run 1
 ```
 
@@ -362,15 +365,15 @@ python3 gen_plot3d_sample.py channel.xyz --nx 40 --ny 20
 
 ```bash
 python3 tools/mech_gen.py gas.yaml -o gas.cuh --inflow "CH4:1,O2:2,N2:7.52"
-make all MECH=gas.cuh
+make gpu MECH=gas.cuh
 
 python3 tools/mech_gen.py gas.inp --therm therm.dat -o gas.cuh --inflow "NH3:1,H2:1,O2:1.25,N2:4.7"
-make all MECH=gas.cuh
+make gpu MECH=gas.cuh
 ```
 
 支持 NASA7、基元反应、三体反应及 Lindemann 和 Troe 压降反应。除碰撞体外，每侧最多三种组分。未知振动谱的组分按零振动模态处理。全耦合隐式求解所需内存与组分数的平方成正比。
 
-默认按物质的量配比，加 `--inflow-mass` 改用质量配比。省略 `--inflow` 时默认为第一种组分的纯气体。四个程序均可用 `--inflow_Y` 按头文件顺序传入逗号分隔的质量分数，用 `--T1` 指定初始和来流温度（K）。自定义机理的组分配比不随入口剖面变化。运行不带 `MECH` 的 `make all` 即可恢复内置氢气/空气机理及当量比控制。
+默认按物质的量配比，加 `--inflow-mass` 改用质量配比。省略 `--inflow` 时默认为第一种组分的纯气体。四个程序均可用 `--inflow_Y` 按头文件顺序传入逗号分隔的质量分数，用 `--T1` 指定初始和来流温度（K）。自定义机理的组分配比不随入口剖面变化。运行不带 `MECH` 的 `make gpu` 即可恢复内置氢气/空气机理及当量比控制。
 
 ## 可压缩冷流
 
@@ -378,7 +381,7 @@ make all MECH=gas.cuh
 
 ```bash
 make MECH=mechanisms/air_1sp.yaml
-./odw2d_cpu --chem 0 --mode eq --dx 64e-6 --max_steps 20
+./odw2d_gpu --chem 0 --mode eq --dx 64e-6 --max_steps 20
 ./odw3d_gpu --chem 0 --mode eq --mesh_type gmsh --mesh_file duct.msh \
   --bc 'inlet:total_inlet:pt=110000,tt=300,dir=1;0;0' \
   --bc 'outlet:pressure_outlet:p=101325' \
@@ -392,7 +395,7 @@ make MECH=mechanisms/air_1sp.yaml
 - `noslip_wall` 默认绝热。三维 GPU 可用 `--bc wall:noslip_wall:tw=400` 指定 400 K 恒温壁。末步和 `--surface_csv` 记录壁温、导热功率和平均热流密度，正值表示气体向壁面放热。`T_K` 仍为邻壁气温。见[双壁示例](examples/wall_gpu.json)和[导热模型](ODW3D.md#cuda-isothermal-walls)。
 - `slip_wall` 和 `symmetry` 为法向相对速度为零的无剪切边界。命名边界在末步输出面积、向外质量流量（流入为负）、平均静压、平均总压和平均马赫数。内置网格可用 `--patch_stats 1` 开启统计。
 
-运行 `python3 tests/v02_industrial_flow_checks.py` 可在临时目录构建空气机理并生成管道算例。运行 `make all` 恢复氢气/空气机理。
+建议使用单独的 `BUILD_DIR` 编译空气机理。若在源码目录切换了机理，调用不带 `MECH` 的 `make gpu` 可恢复内置氢气/空气机理。
 
 ### Sod 激波管
 
@@ -400,8 +403,8 @@ make MECH=mechanisms/air_1sp.yaml
 
 ```bash
 # 单独编译空气版，机理生成需要 PyYAML。以下操作均不推进流场。
-make -j2 BUILD_DIR=build/air MECH=mechanisms/air_1sp.yaml odw2d_cpu
-python3 tools/sod_check.py case --solver odw2d_cpu --nx 80 --tau 0.2 --out sod.json
+make -j2 BUILD_DIR=build/air MECH=mechanisms/air_1sp.yaml odw2d_gpu
+python3 tools/sod_check.py case --solver odw2d_gpu --nx 80 --tau 0.2 --out sod.json
 python3 tools/odw_case.py check sod.json --bin-dir build/air
 python3 tools/sod_check.py reference --nx 80 --tau 0.2 --out exact.csv
 
@@ -428,7 +431,7 @@ for mode in eq neq; do
 done
 
 # 2. Stage 2 固定网格，启用 SST、无滑移壁和 PaSR
-OMP_NUM_THREADS=4 ./odw2d_cpu --dx 32e-6 --mode neq --turb 2 --noslip 1 \
+./odw2d_gpu --dx 32e-6 --mode neq --turb 2 --noslip 1 \
     --pasr 1 --max_steps 20 --out "$out/stage2"
 
 # 3. Stage 3 网格沿 y 方向正弦平移，速度幅值 3.14 m/s，频率 100 kHz
@@ -448,7 +451,7 @@ OMP_NUM_THREADS=4 ./odw2d_cpu --dx 32e-6 --mode neq --turb 2 --noslip 1 \
 ./odw3d_gpu --mesh_type tet --nx 20 --ny 10 --nz 2 --max_steps 20 --out "$out/tet"
 
 # 7. 导入随附的 Gmsh 2.2 ASCII 混合单元网格
-OMP_NUM_THREADS=4 ./odw3d_cpu --msh tests/odw3d_mixed.msh --tend 1e-8 --out "$out/gmsh"
+./odw3d_gpu --msh tests/odw3d_mixed.msh --tend 1e-8 --out "$out/gmsh"
 
 # 8. 用上级 HFOAM 仓库的 Stage 2 模板生成网格，导入串行 ASCII polyMesh
 mkdir -p "$out/foam/constant" &&

@@ -1,6 +1,6 @@
 # Inflow and snapshots for the 2D and 3D solvers
 
-All four executables use the same profile options. Run `make all` to rebuild.
+The 2D and 3D solvers share the same profile options. Run `make -j2 gpu` to rebuild the CUDA programs.
 
 ```sh
 ./odw2d_gpu --dx 32e-6 --tend 5e-6 --snap 5e-6 \
@@ -87,7 +87,7 @@ nearest endpoint outside the data. The GPU uses the same lookup on device.
 
 ```bash
 python3 tools/odw_case.py check examples/time_height.json
-./odw2d_cpu --dx 1e-4 --mode neq --inflow_csv examples/time_height.csv \
+./odw2d_gpu --dx 1e-4 --mode neq --inflow_csv examples/time_height.csv \
   --inflow_at 0.001,1e-8 --inflow_at 0.002,3e-8 --dry_run 1
 ```
 

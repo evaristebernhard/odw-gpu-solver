@@ -1,26 +1,29 @@
 # odw-gpu-solver
 
-Standalone **2D & 3D CUDA/C++17 GPU/CPU solver** for supersonic **H₂/air oblique detonation waves (ODW)** with thermal-chemical nonequilibrium (2-temperature V-T relaxation, 9-species 19-step kinetics), compressible turbulence (`k-ω SST` + PaSR + PySR symbolic-regression hook), ALE moving meshes, and overset grids.
+Standalone CUDA/C++17 solvers for hydrogen/air reactive flow. The GPU programs cover homogeneous constant-volume reactors, structured 2D grids and unstructured 3D grids. They share the built-in nine-species, 19-reaction mechanism, equilibrium thermodynamics and a two-temperature model with vibrational relaxation.
 
-Zero external CFD framework dependencies — builds directly with `nvcc` and `g++` (OpenMP).
+The default build needs no external CFD framework. Mesh import, initialization, diagnostics and checkpoints are included.
 
-> 中文使用说明见 [README_CN.md](README_CN.md) | 3D 求解器详解见 [ODW3D.md](ODW3D.md) | 入口与输出格式见 [INFLOW_OUTPUT.md](INFLOW_OUTPUT.md)
+> [GPU 快速上手](GPU_QUICKSTART_CN.md) · [中文说明](README_CN.md) · [三维网格与模型](ODW3D.md) · [入口与输出](INFLOW_OUTPUT.md)
 
 ## Features
 
-- **2D Structured Solver (`odw2d_gpu`, `odw2d_cpu`)**:
+- **0D CUDA reactors (`odw0d_gpu`)** support batched initial mixtures, static species and reaction rates, V-T exchange, chemical integration and EQ mechanism export.
+- **2D structured solver (`odw2d_gpu`)**
   - Cartesian and Plot3D (`.xyz`) curvilinear grids (`curvilinear_grid.cuh`, `curvilinear_tiled_fast.cuh`)
   - 9-species, 19-reaction H₂/air kinetics with equilibrium (1T) and thermal-chemical nonequilibrium (2T V-T) modes (`mech_data.cuh`, `thermo_vt.cuh`, `chem_step_v4.cuh`)
   - HLLC flux with Venkatakrishnan limiter, Fick species diffusion with correction velocity (`diffusion_fick.cuh`)
   - Local Time Stepping (LTS), ALE moving mesh, and 2D structured overset grids (`overset_2d.cuh`)
   - Compressible `k-ω SST` turbulence (`k_omega_sst_gpu.cuh`), PaSR turbulence-chemistry interaction (`pasr_tci.cuh`), and PySR symbolic turbulence hook (`turbulence_pysr_gpu.cuh`)
-- **3D Unstructured Solver (`odw3d_gpu`, `odw3d_cpu`)**:
+- **3D unstructured solver (`odw3d_gpu`)**
   - Face-based unstructured finite-volume solver supporting built-in hex (`--mesh_type hex`), conformal 5-tet (`--mesh_type tet`), Gmsh 2.2 and 4.1 ASCII `.msh`, and OpenFOAM ASCII `polyMesh` import (`unstruct_mesh_3d.hpp`)
   - 3D HLLC with Green-Gauss gradients and Barth-Jespersen limiter (`flux_hllc_3d_unstruct.cuh`, `flux_3d_gpu.cuh`)
   - 3D ALE moving mesh, 9-species 19-step 2T NEQ, 3D `k-ω SST` + PaSR, and 3D rotating overset (`overset_3d.cuh`)
   - CUDA Graph acceleration, FP32 primitive cache and optional nonorthogonal Fick transport on both grids
 - **Output Formats**:
   - VTK (`.vtk`), Tecplot ASCII (`.dat`), and CSV probe/profile outputs
+  - CUDA wall heat fluxes and loads, 3D sections, point histories and species inventories
+  - Self-contained interactive HTML reports via `tools/odw_report.py`
 
 ## Build
 
@@ -50,6 +53,7 @@ The default build writes to the source directory. Use a separate `BUILD_DIR` for
 | `make check-gpu-build` | CUDA-only compilation, GPU unit checks, preflight and zero-step previews |
 | `make check-quick` | CPU setup checks plus inert flow tests of up to 12 steps each |
 | `make check-quick-gpu` | GPU setup plus nonreacting tests of at most 12 steps each, including V-T relaxation |
+| `make check-rates-gpu` | Compare static CUDA progress and production rates with Cantera and NumPy |
 | `make check-sources-gpu` | GPU reactor checks and one stationary source update in 0D, 2D and 3D for each condition |
 | `make check` | Also run small CPU reactor, restart and history tests |
 | `make check-gpu` | GPU-only suite including reactive restart and history checks |
@@ -62,7 +66,7 @@ Use `make -j2` to compile the GPU solvers. Add `check-gpu-build` to check the se
 
 ```bash
 python3 tools/odw_case.py plan examples/h2_sweep.json
-python3 tools/odw_case.py check examples/h2_sweep.json --backend cpu
+python3 tools/odw_case.py check examples/h2_sweep.json --backend gpu
 python3 tools/odw_case.py check examples/thermal_inlet.yaml
 ```
 
@@ -102,8 +106,8 @@ Omitting both options starts timing runs. Use `--warmup 1 --repeat 3 --out times
 
 ```bash
 python3 gen_plot3d_sample.py channel.xyz --nx 60 --ny 30
-./odw2d_cpu --grid channel.xyz --mesh_quality 1 --dry_run 1
-./odw3d_cpu --msh tests/odw3d_mixed.msh --max_cell_ratio 3 --max_nonorth_deg 15 --dry_run 1
+./odw2d_gpu --grid channel.xyz --mesh_quality 1 --dry_run 1
+./odw3d_gpu --msh tests/odw3d_mixed.msh --max_cell_ratio 3 --max_nonorth_deg 15 --dry_run 1
 python3 tools/odw_case.py init examples/overset_preview.json --out-dir runs/grid
 python3 tools/odw_report.py runs/grid -o grid.html --view quality
 ```
@@ -124,7 +128,7 @@ Comparisons allow relative roundoff of about `1e-12` in lengths and ratios and `
 python3 tools/odw_case.py check examples/initial_regions.json
 python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/preview
 # Open runs/preview/case-0001/flow_neq_init.vtk in ParaView.
-./odw3d_cpu --nx 20 --ny 10 --nz 4 --init_only 1 --mode neq --Ma1 0 \
+./odw3d_gpu --nx 20 --ny 10 --nz 4 --init_only 1 --mode neq --Ma1 0 \
     --init_box 'x=0:0.002,z=0:0.0002,T=900,Tv=600,p=110000' --out preview3d
 ```
 
@@ -196,7 +200,7 @@ Species follow mechanism order as `rhoY[i]`. SST stores k and ω in 2D and ρk a
 ## Time histories at named points
 
 ```bash
-./odw2d_cpu --dx 1e-4 --init_only 1 --point_csv points.csv \
+./odw2d_gpu --dx 1e-4 --init_only 1 --point_csv points.csv \
     --point_probe left:0.00105,0.00155 --point_probe right:0.00505,0.00155 \
     --point_max_dist 8e-5 --point_every 10
 ```
@@ -232,7 +236,7 @@ The [2D example](examples/wedge_wall_gpu.json) excludes the upstream 2 mm and co
 ## 3D boundary and section histories
 
 ```bash
-./odw3d_cpu --nx 12 --ny 6 --nz 4 --init_only 1 --out_fmt none \
+./odw3d_gpu --nx 12 --ny 6 --nz 4 --init_only 1 --out_fmt none \
   --surface_csv surfaces.csv --surface_every 5 --wall_forces 1 \
   --plane_probe throat:x=0.003 --plane_probe span:z=0.0002
 python3 tools/odw_case.py init examples/thermal_inlet.yaml --out-dir runs/inlet-preview
@@ -278,7 +282,7 @@ CUDA now evaluates non-equilibrium relaxation using the state after transport ev
 
 ```bash
 python3 tools/odw_case.py check examples/time_height.json
-./odw2d_cpu --mode neq --dx 1e-4 --inflow_csv examples/time_height.csv \
+./odw2d_gpu --mode neq --dx 1e-4 --inflow_csv examples/time_height.csv \
   --inflow_at 0.001,1e-8 --inflow_at 0.002,3e-8 --dry_run 1
 ```
 
@@ -370,15 +374,15 @@ Choose either input format. Cantera `.yaml` and `.yml` require PyYAML. CHEMKIN u
 
 ```bash
 python3 tools/mech_gen.py gas.yaml -o gas.cuh --inflow "CH4:1,O2:2,N2:7.52"
-make all MECH=gas.cuh
+make gpu MECH=gas.cuh
 
 python3 tools/mech_gen.py gas.inp --therm therm.dat -o gas.cuh --inflow "NH3:1,H2:1,O2:1.25,N2:4.7"
-make all MECH=gas.cuh
+make gpu MECH=gas.cuh
 ```
 
 The generator accepts NASA7 species and elementary, three-body, Lindemann and Troe reactions with up to three distinct species per side, excluding the collider. Unknown vibrational spectra use zero modes. The dense implicit solver needs memory proportional to the square of the species count.
 
-Use `--inflow-mass` for mass amounts. Without `--inflow`, the first species has mass fraction one. All four binaries accept `--inflow_Y` with comma-separated mass fractions in header order and `--T1` in kelvin. Custom composition stays fixed across profiles. Run `make all` without `MECH` to restore the built-in H₂/air mechanism and its equivalence-ratio controls.
+Use `--inflow-mass` for mass amounts. Without `--inflow`, the first species has mass fraction one. All four binaries accept `--inflow_Y` with comma-separated mass fractions in header order and `--T1` in kelvin. Custom composition stays fixed across profiles. Run `make gpu` without `MECH` to restore the built-in H₂/air mechanism and its equivalence-ratio controls.
 
 ## Compressible cold flow
 
@@ -386,7 +390,7 @@ The dry-air build uses one species (28.9647 g/mol, γ = 1.4) and zero reactions.
 
 ```bash
 make MECH=mechanisms/air_1sp.yaml
-./odw2d_cpu --chem 0 --mode eq --dx 64e-6 --max_steps 20
+./odw2d_gpu --chem 0 --mode eq --dx 64e-6 --max_steps 20
 ./odw3d_gpu --chem 0 --mode eq --mesh_type gmsh --mesh_file duct.msh \
   --bc 'inlet:total_inlet:pt=110000,tt=300,dir=1;0;0' \
   --bc 'outlet:pressure_outlet:p=101325' \
@@ -400,7 +404,7 @@ Both 3D backends read Gmsh 4.1 ASCII meshes in metres. Export first-order volume
 - `noslip_wall` defaults to adiabatic. On 3D CUDA, `--bc wall:noslip_wall:tw=400` sets an isothermal wall at 400 K. The final summary and `--surface_csv` give wall temperature, conductive power and mean heat flux, positive from gas to wall. See the [two-wall example](examples/wall_gpu.json) and [thermal model](ODW3D.md#cuda-isothermal-walls).
 - Use `slip_wall` or `symmetry` for zero relative normal velocity without shear. Named patches print final area, outward mass flow (negative at inlets), mean static and total pressures and mean Mach. Use `--patch_stats 1` for built-in meshes.
 
-Run `python3 tests/v02_industrial_flow_checks.py` for an isolated air build and generated duct test. Run `make all` to return to H₂/air.
+Use a separate `BUILD_DIR` for air. Run `make gpu` without `MECH` to restore the built-in hydrogen mechanism in the selected directory.
 
 ### Sod shock tube
 
@@ -408,8 +412,8 @@ Use the [Sod test](https://doi.org/10.1016/0021-9991(78)90023-2) to check the in
 
 ```bash
 # Build an independent air variant. PyYAML is needed for the mechanism.
-make -j2 BUILD_DIR=build/air MECH=mechanisms/air_1sp.yaml odw2d_cpu
-python3 tools/sod_check.py case --solver odw2d_cpu --nx 80 --tau 0.2 --out sod.json
+make -j2 BUILD_DIR=build/air MECH=mechanisms/air_1sp.yaml odw2d_gpu
+python3 tools/sod_check.py case --solver odw2d_gpu --nx 80 --tau 0.2 --out sod.json
 python3 tools/odw_case.py check sod.json --bin-dir build/air
 python3 tools/sod_check.py reference --nx 80 --tau 0.2 --out exact.csv
 
@@ -427,17 +431,17 @@ Choose any of the four solvers and an even `--nx`. The left and right (ρ,u,p) s
 ```bash
 out=$(mktemp -d)
 
-# 2D laminar EQ vs NEQ oblique detonation wave (Ma = 7, theta = 33 deg)
+# 2D laminar NEQ setup (Ma = 7, theta = 33 deg)
 ./odw2d_gpu --dx 32e-6 --mode neq --max_steps 20 --out "$out/odw2d_neq"
 
-# 2D turbulent k-omega SST + PaSR + no-slip wall (CPU OpenMP)
-OMP_NUM_THREADS=4 ./odw2d_cpu --dx 32e-6 --mode neq --turb 2 --noslip 1 --pasr 1 --max_steps 20 --out "$out/odw2d_sst"
+# 2D turbulent k-omega SST + PaSR + no-slip wall (GPU)
+./odw2d_gpu --dx 32e-6 --mode neq --turb 2 --noslip 1 --pasr 1 --max_steps 20 --out "$out/odw2d_sst"
 
 # 3D hex background + rotating overset foreground (GPU)
 ./odw3d_gpu --mesh_type hex --nx 30 --ny 15 --nz 2 --overset 1 --ov_dx 80e-6 --ov_alpha 15 --max_steps 20 --out_fmt tecplot --out "$out/odw3d_ov"
 
-# 3D Gmsh 2.2 mixed-element mesh import (CPU)
-OMP_NUM_THREADS=4 ./odw3d_cpu --msh tests/odw3d_mixed.msh --tend 1e-8 --out "$out/odw3d_gmsh"
+# 3D Gmsh 2.2 mixed-element mesh import (GPU)
+./odw3d_gpu --msh tests/odw3d_mixed.msh --tend 1e-8 --out "$out/odw3d_gmsh"
 ```
 
 All four programs stop at `--tend` or a positive `--max_steps`, whichever

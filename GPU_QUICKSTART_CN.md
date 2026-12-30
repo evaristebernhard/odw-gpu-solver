@@ -1,0 +1,93 @@
+# GPU 快速上手
+
+本页使用 Linux 或 WSL2 的 Bash 环境。需要 NVIDIA 显卡及可用驱动、CUDA Toolkit 的 `nvcc`、支持 C++17 的主机编译器、GNU Make 和 Python 3。求解器可直接读取支持的网格文件，无需安装 OpenFOAM。JSON 算例和离线报告只用 Python 标准库。
+
+## 1. 编译三个 CUDA 程序
+
+在仓库根目录执行以下命令。后续命令都在这个目录运行。
+
+```bash
+make -j2 gpu BUILD_DIR=build/cuda
+bin=build/cuda
+"$bin/odw0d_gpu" --help
+"$bin/odw2d_gpu" --help
+"$bin/odw3d_gpu" --help
+```
+
+默认 `CUDA_ARCH=-arch=native`。如果构建机与运行机使用不同型号的显卡，编译时显式指定目标架构，例如 `CUDA_ARCH=-arch=sm_120`。显存预检和初始化需要可用的 GPU。内存有限时用 `-j1` 串行编译。
+
+## 2. 零步检查
+
+以下命令都不会进入流场时间循环。`plan` 只列出命令，写代码时没有显卡也能用。`check` 会调用 CUDA 程序检查参数、网格、输入文件和预计显存。`init` 会额外生成初场和请求的诊断文件。
+
+```bash
+python3 tools/odw_case.py plan examples/h2_sweep.json --bin-dir "$bin"
+python3 tools/odw_case.py check examples/h2_sweep.json --bin-dir "$bin"
+python3 tools/hfoam_bench.py --suite quick --bin-dir "$bin" --preflight
+```
+
+下面使用独立结果目录。批量工具不会覆盖已有算例目录。新开终端后需重新设置 `bin` 和 `out`。
+
+```bash
+mkdir -p runs
+out=$(mktemp -d runs/preview-XXXXXXXX)
+echo "$out"
+```
+
+### 零维反应器
+
+```bash
+"$bin/odw0d_gpu" --mode eq --conditions_csv examples/rates_gpu.csv \
+    --rates 1 --init_only 1 --out "$out/rates.csv"
+python3 tools/odw_report.py "$out/rates.csv" -o "$out/rates.html" \
+    --view reactors --field omega_OH_kmol_m3_s
+"$bin/odw0d_gpu" --export_yaml "$out/h2_builtin.yaml"
+```
+
+[示例配比](examples/rates_gpu.csv)是用于测试的合成状态。报告中 `omega_OH_kmol_m3_s` 是 OH 净生成率，`rop_1_kmol_m3_s` 是第一个反应的净进度速率。导出的单温 YAML 不包含双温速率修正。双温初场示例见 [reactors_gpu.csv](examples/reactors_gpu.csv)。
+
+### 二维局部初场与测点
+
+```bash
+python3 tools/odw_case.py init examples/initial_regions.json --bin-dir "$bin" --out-dir "$out/field"
+python3 tools/odw_report.py "$out/field" -o "$out/field.html"
+```
+
+打开 `field.html` 查看温度、压力、组分等初始分布和测点位置。用 ParaView 打开算例目录内的 `*_init.vtk` 查看原始数据。初始预览没有计算输运系数，湍流黏度显示为零。
+
+### 三维壁面换热
+
+```bash
+python3 tools/odw_case.py init examples/wall_gpu.json --bin-dir "$bin" --out-dir "$out/wall"
+python3 tools/odw_report.py "$out/wall" -o "$out/wall.html" --view surfaces --field wall_heat_W
+```
+
+[双壁示例](examples/wall_gpu.json)的气体初温为 800 K。底壁 400 K、顶壁 1000 K。底壁的 `wall_heat_W` 应为正，顶壁为负。该量只计导热。默认壁面绝热。二维对应的[底壁示例](examples/wedge_wall_gpu.json)按 1 m 展宽统计。
+
+## 3. 按需选择检查范围
+
+| 命令 | 做什么 |
+| --- | --- |
+| `make -j2 BUILD_DIR=build/cuda check-gpu-build` | CUDA 核函数检查、算例预检和零步初场 |
+| `make BUILD_DIR=build/cuda check-rates-gpu` | 用 Cantera 读取内置单温机理，比较 4 组状态的瞬时速率。需 Cantera 和 NumPy，不推进时间 |
+| `make -j2 BUILD_DIR=build/cuda check-quick-gpu` | 含上面的构建检查，每次最多 12 步，关闭化学反应，含独立 V-T 弛豫 |
+| `make BUILD_DIR=build/cuda check-sources-gpu` | 小规模 GPU 化学源项检查，包含零维、二维、三维相同初态下的单步对照 |
+| `make -j2 check-sod-gpu` | 在独立目录构建单组分空气机理，用解析解检查二维和三维无反应激波管。需 PyYAML |
+
+这些检查用于找出代码回归。短步、低分辨率数据不能判定点火、爆轰稳定性、网格收敛性或实际性能。
+
+## 4. 需要推进时
+
+以下命令才会推进示例。它在三维封闭小网格上关闭化学反应并开启组分扩散，最多 11 步。可对照空气侧测点的氢气质量分数与全域氢气质量。
+
+```bash
+python3 tools/odw_case.py run examples/species_gpu.json --bin-dir "$bin" --out-dir "$out/mixing"
+python3 tools/odw_report.py "$out/mixing" -o "$out/mixing.html" --view points --field Y_H2
+```
+
+- 求解器选项写在 `options` 里，算例工具自动管理输出路径。`--set max_steps=5` 可临时覆盖单个选项。每组参数对应一个 `case-0001` 形式的目录。
+- 长算例可在配置里设置 `restart_every`，并查看 `summary.csv` 与每个子目录的 `solver.log`。中断后用 `--recover-from` 恢复未完成任务，延长全部算例用 `--resume-from`。先用 `plan` 检查操作，输出到新目录。
+- 旧版 v1 检查点及部分旧版 v2 检查点无法直接续算。机理、网格、入口或壁面、时间推进和输运模型必须兼容。可先用 `--restart_load 文件 --dry_run 1` 检查。
+- 二维 Plot3D 与重叠网格不能同时启用。重叠网格插值不保证两套网格的合计守恒。三维边界和截面只统计一次背景网格表示。
+
+完整参数见[中文说明](README_CN.md)、[入口和输出](INFLOW_OUTPUT.md)、[三维网格和模型](ODW3D.md)。
