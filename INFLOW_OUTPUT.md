@@ -71,8 +71,9 @@ the velocity layer. The step is inclusive at its onset. The mixture uses
 mole proportions `2*phi H2 + O2 + 3.76 N2` and the original inflow angle.
 
 CSV input takes 1–1024 numeric rows with strictly increasing first column.
-Start the header with `y` for metres or `t` for seconds. Four value
-columns are required. An optional sixth column named `Tv_K` sets the NEQ
+The header must follow the order `y_m,p_Pa,T_K,Mach,phi` (space) or
+`t_s,p_Pa,T_K,Mach,phi` (time). Short forms `y`, `t`, `p`, `T` and `Ma`
+are also accepted. An optional sixth column named `Tv_K` sets the NEQ
 vibration temperature. Interpolation is linear and holds
 the nearest endpoint outside the sampled range.
 
@@ -84,7 +85,9 @@ t_s,p_Pa,T_K,Mach,phi
 ```
 
 For a two-temperature inflow, use `--mode neq` with a mechanism that has
-vibrational modes. Static Tv inputs must lie in [100, 30000] K. With no
+vibrational modes. Static T and Tv inputs must lie in [100, 30000] K.
+Preflight checks the full range of the configured wave, including the
+product of T and Tv perturbations when Tv follows T. With no
 independent Tv input, vibrational energy is evaluated at the final local T.
 Otherwise the inlet uses `--Tv1`, overridden first by a CSV `Tv_K` and then
 by a pair of Tv endpoints. The Tv waveform acts last. An explicit Tv also

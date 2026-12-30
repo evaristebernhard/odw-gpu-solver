@@ -118,6 +118,11 @@ struct SimConfig {
     double phi = 1.;
     double Tv1 = 0.;
     double initial_tv() const { return Tv1 > 0 ? Tv1 : T1; }
+    void validate_inflow() const {
+        if (!(T1 >= 100 && T1 <= 30000))
+            throw reliability::divergence(0, 0, 0., "--T1 outside [100,30000] K");
+        inflow.validate(T1, Tv1);
+    }
     bool independent_tv() const {
         return Tv1 > 0 || inflow.independent_tv() ||
                std::any_of(initial_boxes.begin(), initial_boxes.end(), [](const InitialBox& b) { return b.Tv > 0; });

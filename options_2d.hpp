@@ -81,7 +81,7 @@ inline Options2D parse_options_2d(int argc, char** argv) {
         else if (arg == "--nograph") graph = !flag();
         else throw std::invalid_argument("Unknown option " + arg);
     }
-    cfg.inflow.validate();
+    cfg.validate_inflow();
     if (mode > 2 || cfg.snap_interval < 0 || !std::isfinite(pasr.C_mix)
         || !(tcfg.Pr_t > 0 && tcfg.Sc_t > 0 && kin > 0 && win > 0)
         || !(pasr.C_mix >= 0 && pasr.kappa_min >= 0 && pasr.kappa_min <= 1))

@@ -129,19 +129,27 @@ struct InflowOptions {
         std::string line;
         if (!std::getline(in, line)) throw std::runtime_error("Cannot read inflow CSV " + path);
         if (line.compare(0, 3, "\xef\xbb\xbf") == 0) line.erase(0, 3);
-        auto first = line.find_first_not_of(" \t");
-        if (first == std::string::npos || (line[first] != 'y' && line[first] != 't'))
-            throw std::invalid_argument("Expected y_m or t_s in first CSV column");
-        profile.time_series = line[first] == 't';
         const auto columns = std::count(line.begin(), line.end(), ',') + 1;
         bool has_tv = columns == 6;
         if (columns != 5 && !has_tv)
             throw std::invalid_argument("inflow CSV expects y_m or t_s,p_Pa,T_K,Mach,phi[,Tv_K]");
-        if (has_tv) {
-            std::istringstream last(line.substr(line.rfind(',') + 1));
+        // Check the order before assigning units. A swapped pressure and
+        // temperature column can otherwise consist entirely of valid numbers.
+        std::istringstream header(line);
+        for (int j = 0; j < columns; ++j) {
+            std::string field;
+            std::getline(header, field, ',');
+            std::istringstream part(field);
             std::string name;
-            if (!(last >> name) || name != "Tv_K" || !(last >> std::ws).eof())
-                throw std::invalid_argument("sixth inflow CSV column must be Tv_K");
+            if (!(part >> name) || !(part >> std::ws).eof() ||
+                (j == 0 && name != "t_s" && name != "y_m" && name != "t" && name != "y") ||
+                (j == 1 && name != "p_Pa" && name != "p") ||
+                (j == 2 && name != "T_K" && name != "T") ||
+                (j == 3 && name != "Mach" && name != "Ma") ||
+                (j == 4 && name != "phi") || (j == 5 && name != "Tv_K"))
+                throw std::invalid_argument("invalid inflow CSV header at column " + std::to_string(j + 1) +
+                                            " (expected y_m or t_s,p_Pa,T_K,Mach,phi[,Tv_K])");
+            if (!j) profile.time_series = name.front() == 't';
         }
         table.clear();
         while (std::getline(in, line)) {
@@ -154,7 +162,7 @@ struct InflowOptions {
                 b != ',' || c != ',' || d != ',' ||
                 (has_tv && (!(row >> e >> v.Tv) || e != ',' || !(v.Tv >= 100 && v.Tv <= 30000))) ||
                 !(row >> std::ws).eof() || !std::isfinite(pt.x) ||
-                !(v.p > 0 && v.T > 0 && v.Mach >= 0 && v.phi >= 0) ||
+                !(v.p > 0 && v.T >= 100 && v.T <= 30000 && v.Mach >= 0 && v.phi >= 0) ||
                 (!table.empty() && pt.x <= table.back().x))
                 throw std::invalid_argument("Invalid inflow CSV row " +
                                             std::to_string(table.size() + 2));
@@ -225,7 +233,7 @@ struct InflowOptions {
             throw std::invalid_argument("Unknown option " + key);
     }
     // 检查端点是否成对给出，并用扰动下限排除非物理状态。
-    void validate() const {
+    void validate(double base_T = 300., double base_Tv = 0.) const {
         const auto& p = profile;
         auto pair = [](double a, double b) { return (a == -1 && b == -1) || (a >= 0 && b >= 0); };
         if (!pair(p.phi0, p.phi1) || !pair(p.T0, p.T1) || !pair(p.M0, p.M1) || p.T0 == 0 || p.T1 == 0 ||
@@ -240,6 +248,34 @@ struct InflowOptions {
                                      minimum(p.amp.Tv) <= -1 || minimum(p.amp.Mach) < -1 ||
                                      minimum(p.amp.phi) < -1))
             throw std::invalid_argument("Unphysical inflow amplitude");
+        // When Tv follows T, both relative amplitudes act on the same
+        // waveform. Test the quadratic's interior extremum as well as endpoints.
+        auto range = [&](double initial, double a, double b, const char* field) {
+            auto check = [&](double f) {
+                double v = initial * (1 + a * f) * (1 + b * f);
+                if (!(v >= 100 && v <= 30000))
+                    throw std::invalid_argument(std::string("inflow ") + field +
+                                                " outside [100,30000] K including waveform");
+            };
+            check(0.);
+            if (p.wave == Wave::None || (p.wave == Wave::Sin && p.freq == 0)) return;
+            check(1.);
+            if (p.wave == Wave::Sin) check(-1.);
+            if (p.wave != Wave::Step && a != 0 && b != 0) {
+                double f = -0.5 * (1. / a + 1. / b);
+                if (f > (p.wave == Wave::Sin ? -1. : 0.) && f < 1.) check(f);
+            }
+        };
+        auto temperatures = [&](double T, double Tv) {
+            for (int side : {0, 1}) {
+                double t = p.T0 >= 0 ? (side ? p.T1 : p.T0) : T;
+                double tv = p.Tv0 >= 0 ? (side ? p.Tv1 : p.Tv0) : (Tv > 0 ? Tv : base_Tv);
+                range(t, p.amp.T, 0., "T");
+                range(tv > 0 ? tv : t, tv > 0 ? 0. : p.amp.T, p.amp.Tv, "Tv");
+            }
+        };
+        if (table.empty()) temperatures(base_T, base_Tv);
+        else for (const auto& pt : table) temperatures(pt.value.T, pt.value.Tv);
     }
 };
 

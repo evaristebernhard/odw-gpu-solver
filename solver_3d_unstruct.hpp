@@ -159,7 +159,7 @@ inline Options parse(int argc, char** argv) {
         else
             throw std::invalid_argument("unknown option or invalid value: " + key + " " + value);
     }
-    s.inflow.validate();
+    s.validate_inflow();
     bool gmsh = o.kind == "gmsh";
     if (gmsh != !o.mesh_file.empty() || (gmsh && (!o.foam.empty() || !o.msh.empty())))
         throw std::invalid_argument("use --mesh_type gmsh with --mesh_file <path.msh> only");
