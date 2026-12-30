@@ -461,6 +461,7 @@ void chem_tier2_stiff_kernel(
 // separately on each accepted global step, after transport and chemistry.
 // In NEQ mode, T/p/a are exact closed-form (ZERO exp() Newton iterations on Tv!).
 // 这里只估计下一步的 CFL 限制，温度日志使用推进后的守恒量。
+template<bool Foreground>
 __global__ __launch_bounds__(256)
 void cfl_kernel(
     std::size_t n, bool is_neq, bool use_diff, double le_override,
@@ -469,13 +470,13 @@ void cfl_kernel(
     const double* __restrict__ U,
     double* __restrict__ Tv_hint,
     double* __restrict__ d_dt_cell,
-    double* __restrict__ block_min_dt) {
+    double* __restrict__ block_min_dt, const int* fg_mask, float2 axes, int substeps) {
     __shared__ float s_dt[256];
     int tid = threadIdx.x;
     std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + tid;
 
     float my_dt = 1e30f;
-    if (idx < n) {
+    if (idx < n && (!Foreground || fg_mask[idx] == overset_detail::field)) {
         float rho = 0.0f, R_r = 0.0f, cv_r = 0.0f, hf0_r = 0.0f;
         float rs_loc[NS];
         #pragma unroll 1
@@ -503,11 +504,21 @@ void cfl_kernel(
             T = fminf(fmaxf((e_int - ev - hf0) / cv_tr, 100.0f), 30000.0f);
         } else {
             T = solve_T_eq_f32(&d_mp, rs_loc, inv_rho, cv_tr, hf0, e_int, Tv, &cv_sound);
-            Tv_hint[idx] = static_cast<double>(T);
+            if constexpr (!Foreground) Tv_hint[idx] = static_cast<double>(T);
         }
         const float a = sqrtf((1.0f + R_mix / cv_sound) * R_mix * T);
         const float h = static_cast<float>(d_hmin_opt ? d_hmin_opt[idx] : dx_uniform);
-        float spd = fabsf(u) + fabsf(v - static_cast<float>(wy_mesh)) + speed_bound + 2.0f * a;
+        const float relative_y = v - static_cast<float>(wy_mesh);
+        float spd;
+        if constexpr (Foreground) {
+            // The foreground fluxes use the local face normals and the
+            // components of the shared vertical mesh velocity along them.
+            const float local_u = axes.x*u + axes.y*relative_y;
+            const float local_v = axes.x*relative_y - axes.y*u;
+            spd = fabsf(local_u) + fabsf(local_v) + (fabsf(axes.x)+fabsf(axes.y))*speed_bound + 2.f*a;
+        } else {
+            spd = fabsf(u) + fabsf(relative_y) + speed_bound + 2.f*a;
+        }
         if (use_diff) {
             const float bound = diffusion ? fmaxf(4.f / h, h * float(diffusion[idx].stiffness)) : 4.f / h;
             float d_spd = bound * static_cast<float>(max_species_diffusivity(rho, T, le_override));
@@ -522,7 +533,9 @@ void cfl_kernel(
         if (tid < off) s_dt[tid] = fminf(s_dt[tid], s_dt[tid + off]);
         __syncthreads();
     }
-    if (!tid) block_min_dt[blockIdx.x] = fmin(static_cast<double>(s_dt[0]), dt_max);
+    // The foreground takes substeps equal in duration. Convert the local
+    // constraint to a bound on the shared global interval before reducing.
+    if (!tid) block_min_dt[blockIdx.x] = fmin(static_cast<double>(s_dt[0])*substeps, dt_max);
 }
 
 __global__ void update_dt_device_kernel(int blocks, const double* values, double* dt) {
@@ -816,15 +829,16 @@ int main(int argc, char** argv) try {
         d_stiff_cnt = buffers.allocate<int>(1);
     }
     auto* d_dt = buffers.allocate<double>(1);
-    auto* d_dt_fg = buffers.allocate<double>(1);
-    auto* d_dt_cell = buffers.allocate<double>(n);
+    auto* d_dt_fg = nf ? buffers.allocate<double>(1) : nullptr;
+    auto* d_dt_cell = cfg.use_lts ? buffers.allocate<double>(n) : nullptr;
     auto* d_time = buffers.allocate<double>(1);
     auto* d_probe = buffers.allocate<double>(2 * output::probe_width);
     if (cfg.chem) CK(cudaMemcpy(d_vt_table, vt.table.data(), vt.bytes(), cudaMemcpyHostToDevice));
 
     int cfl_blocks = static_cast<int>((n + 255) / 256);
     const int stats_blocks = std::min(cfl_blocks, 1024);
-    auto* d_bdt = buffers.allocate<double>(cfl_blocks);
+    const int fg_cfl_blocks = int((nf+255)/256);
+    auto* d_bdt = buffers.allocate<double>(cfl_blocks + fg_cfl_blocks);
     auto* d_extrema = buffers.allocate<double2>(stats_blocks);
 
     // Optional 2-equation kOmegaSST device state (--turb 2)
@@ -1031,12 +1045,18 @@ int main(int argc, char** argv) try {
     }
     if (history && !step) transfer(cp.previous, false, history);
     auto update_cfl = [&]() {
-        cfl_kernel<<<cfl_blocks, 256, 0, stream>>>(
+        cfl_kernel<false><<<cfl_blocks, 256, 0, stream>>>(
             n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dt_max, cfg.dx,
             cfg.move_vy, float(cfg.oscillatory_speed_bound()),
             use_curv ? curv_dev.d_hmin : nullptr, diffusion,
-            d_U, d_Tv, d_dt_cell, d_bdt);
-        update_dt_device_kernel<<<1, 256, 0, stream>>>(cfl_blocks, d_bdt, d_dt);
+            d_U, d_Tv, d_dt_cell, d_bdt, nullptr, {1.f, 0.f}, 1);
+        if (nf)
+            cfl_kernel<true><<<fg_cfl_blocks, 256, 0, stream>>>(
+                nf, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dt_max, ov.fg_dx,
+                cfg.move_vy, float(cfg.oscillatory_speed_bound()), nullptr, nullptr,
+                ov.d_U_fg, ov.d_Tv_fg, nullptr, d_bdt+cfl_blocks, ov.d_fg_iblank,
+                {float(ov.cos_a), float(ov.sin_a)}, ov_substeps);
+        update_dt_device_kernel<<<1, 256, 0, stream>>>(cfl_blocks+fg_cfl_blocks, d_bdt, d_dt);
     };
     auto clip_step = [&]() {
         clip_step_kernel<<<cfg.use_lts ? cfl_blocks : 1, 256, 0, stream>>>(

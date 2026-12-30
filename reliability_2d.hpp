@@ -118,7 +118,10 @@ inline restart::Layout layout2d(const Options2D& o, int nx, int ny, int fx, int 
         if (c.harmonic_motion()) inputs.model.fields(uint32_t(0x414c4502));
         if (t.enabled || t.noslip_wall) inputs.model.fields(uint32_t(0x56495302));
 #ifdef __CUDACC__
-        if (fx) inputs.model.name("gpu_overset_fill_every_step");
+        if (fx) {
+            inputs.model.name("gpu_overset_fill_every_step");
+            inputs.model.name("gpu_overset_foreground_cfl");
+        }
         if (t.wall_temperature > 0.) {
             inputs.boundary.name("cuda_2d_implicit_wall_v1");
             inputs.boundary.fields(t.wall_temperature);
@@ -235,9 +238,10 @@ inline size_t device_bytes2d(const Options2D& o, int nx, int ny, size_t fg, size
     if (n > INT_MAX || fg > INT_MAX) throw std::invalid_argument("grid exceeds CUDA index range");
     // Two conserved arrays, Tv, peak, CFL, reductions and scalar/probe buffers.
     size_t blocks = (n + 255) / 256;
-    size_t doubles = (2 * NVAR + 3) * n + blocks + 2 * std::min<size_t>(blocks, 1024)
-                     + NVAR + 3 + 2 * output::probe_width;
-    if (fg) doubles += (2 * NVAR + 2) * fg;
+    size_t doubles = (2 * NVAR + 2) * n + blocks + 2 * std::min<size_t>(blocks, 1024)
+                     + NVAR + 2 + 2 * output::probe_width;
+    if (c.use_lts) doubles += n;
+    if (fg) doubles += (2 * NVAR + 2) * fg + 1 + (fg+255)/256;
     if (!grid.area.empty()) doubles += 3 * n + 2 * (grid.Sxi.size() + grid.Sxj.size());
     if (o.mode == 2) doubles += 6 * (n + fg);
     if (c.inflow.profile.active()) doubles += (size_t(nx) + ny) * (NVAR + 1);

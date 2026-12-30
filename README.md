@@ -253,6 +253,8 @@ The first and last states are always included. The default interval is 100 accep
 
 2D ALE fluxes use the mean grid velocity over each accepted step. Harmonic motion updates CFL every step with an upper bound that includes the amplitude and disables ten-step CUDA Graph replay. Constant speeds still support graph replay. No-slip stresses use relative velocities and the energy update includes wall work. Use `--dt_max` to control phase resolution and global time stepping for unsteady results. Local time stepping targets steady convergence. Checkpoints made with the old 2D harmonic integrator are incompatible.
 
+The 2D CUDA overset CFL reduction includes the active foreground cells. It projects the mesh-relative velocity onto the rotated axes and includes the Fick bound when enabled. With N equal foreground substeps the shared interval is bounded by the minimum of the background limit, N times the foreground limit and `--dt_max`. N is the spacing ratio rounded up, at least one. The estimate is held between CFL updates. With local stepping this bound controls the shared clock and foreground, while the background retains per-cell pseudo-time steps. Reinitialize 2D overset checkpoints created before the foreground CFL change. Overset interpolation still does not conserve combined integrals exactly.
+
 ## 2D CUDA wall exchange and loads
 
 ```sh
