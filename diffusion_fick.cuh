@@ -57,28 +57,41 @@ ODW_HD void add_fick_inward_flux(
     }
 }
 
-// 从守恒量恢复扩散所需的 Y 和 T，双温模式沿用传入的 Tv。
+// Both temperatures must follow the current energy, even after a transport
+// step when the temperature cached by the chemistry solver is stale.
 ODW_HD void fast_cell_Y_T(
     const MechParams& mp, const double U[NVAR], double Tv_in, bool is_neq,
     double Y[NS], double& T_out, double& Tv_out) {
-    double rho = 0.0;
-    for (int s = 0; s < NS; ++s) rho += (U[s] > 0.0 ? U[s] : 0.0);
-    double inv_rho = 1.0 / (rho > 1e-30 ? rho : 1e-30);
-    double cv_tr = 0.0, hf0 = 0.0;
+    double rho, u, v, p, a;
+    T_out = Tv_out = Tv_in;
+    conserved_to_primitive(mp, U, is_neq, rho, Y, u, v, p, T_out, Tv_out, a);
+}
+
+// The untiled transport paths only need the translational temperature,
+// mixture gas constant and heat capacity, so avoid a separate Tv inversion.
+ODW_HD void transport_properties(const MechParams& mp, const double* U, std::size_t n, std::size_t id,
+                                 bool neq, double rho, double u, double v, double hint,
+                                 double& T, double& R, double& cv) {
+    double y[NS], hf = 0.;
+    R = cv = 0.;
+    const double inv = 1. / fmax(rho, 1e-30);
+    #pragma unroll 1
     for (int s = 0; s < NS; ++s) {
-        double ys = (U[s] > 0.0 ? U[s] : 0.0) * inv_rho;
-        Y[s] = ys;
-        cv_tr += ys * mp.sp[s].cv_tr;
-        hf0   += ys * mp.sp[s].hf0;
+        y[s] = fmax(U[s*n + id], 0.) * inv;
+        cv += y[s] * mp.sp[s].cv_tr;
+        R += y[s] * mp.sp[s].R;
+        hf += y[s] * mp.sp[s].hf0;
     }
-    double u = U[IDX_RHOU] * inv_rho, v = U[IDX_RHOV] * inv_rho;
-    double e_int = U[IDX_RHOE] * inv_rho - 0.5 * (u * u + v * v);
-    double ev = is_neq ? (U[IDX_RHOEV] * inv_rho) : mixture_ev(mp, Y, Tv_in);
-    double T = (e_int - hf0 - ev) / (cv_tr > 1e-12 ? cv_tr : 1e-12);
-    if (T < 150.0) T = 150.0;
-    if (T > 12000.0) T = 12000.0;
-    T_out = T;
-    Tv_out = is_neq ? Tv_in : T;
+    cv = fmax(cv, 1e-12);
+    const double e = U[IDX_RHOE*n + id] * inv - .5 * (u*u + v*v) - hf;
+    if (neq) {
+        const double ev = fmax(0., U[IDX_RHOEV*n + id] * inv);
+        T = fmin(30000., fmax(100., (e - ev) / cv));
+    } else {
+        const auto eq = equilibrium(mp, y, cv, e, hint);
+        T = eq.temperature;
+        cv = eq.cv;
+    }
 }
 
 } // namespace odw2d

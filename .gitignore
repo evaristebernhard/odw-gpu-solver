@@ -5,6 +5,8 @@ odw2d_cpu
 odw3d_gpu
 odw3d_cpu
 odw3d_checks
+eq_checks_cpu
+eq_checks_gpu
 *.o
 *.out
 .odw-mech

@@ -30,9 +30,8 @@ ODW_HD float venkat_limiter_f32(float dm, float dp) {
     return (dm * (dp2 + eps2) + dp * (dm2 + eps2)) / (dm2 + dp2 + 2.0f * eps2);
 }
 
-// Fast FP32 primitive recovery for HLLC ONLY:
-// - In NEQ mode: T is exact closed-form (ZERO Newton Tv inversion! ZERO exp() calls!)
-// - In EQ mode:  3-iter FP32 Newton using expf() (64x faster than FP64 on Blackwell consumer GPUs!)
+// Use the equilibrium energy and heat capacity for EQ sound speeds.
+// NEQ face states need only a direct translational temperature recovery.
 // 通量计算只需要压力和声速，双温时可直接扣除振动能。
 ODW_HD void hllc_state_f32(
     const MechParams& mp,
@@ -71,46 +70,9 @@ ODW_HD void hllc_state_f32(
         p = rho * R_mix * T;
         a = sqrtf(gamma_f * R_mix * T);
     } else {
-        float T = (e_int - hf0_mix) / cv_tr_mix;
-        if (T < 150.0f) T = 150.0f;
-        if (T > 15000.0f) T = 15000.0f;
-        float cv_tot = cv_tr_mix;
-        // Fast path for cold freestream/pre-shock cells (T < 380 K -> ~70% of domain):
-        // vibrational energy is < 0.01% of internal energy, so skip expf() Newton completely!
-        if (!ODW_USE_REDUCED_H2_SOLVER || T >= 380.0f) {
-            #pragma unroll 1
-            for (int it = 0; it < 3; ++it) {
-                float ev = 0.0f;
-                cv_tot = cv_tr_mix;
-                const float invT = 1.0f / T;
-                #pragma unroll 1
-                for (int s = 0; s < NS; ++s) {
-                    const float Ys = Y[s];
-                    const int nm = mp.sp[s].n_modes;
-                    if (Ys <= 1e-6f || nm == 0) continue;
-                    const float yR = Ys * static_cast<float>(mp.sp[s].R);
-                    for (int m = 0; m < nm; ++m) {
-                        const float th = static_cast<float>(mp.sp[s].theta_v[m]);
-                        const float x = th * invT;
-                        if (x < 30.0f) {
-                            const float ex = expf(x);
-                            const float inv_den = 1.0f / (ex - 1.0f);
-                            const float g = static_cast<float>(mp.sp[s].g_v[m]) * yR;
-                            ev     += g * th * inv_den;
-                            cv_tot += g * (x * x) * ex * (inv_den * inv_den);
-                        }
-                    }
-                }
-                const float f = cv_tr_mix * T + hf0_mix + ev - e_int;
-                const float dT = -f / cv_tot;
-                T += dT;
-                if (T < 100.0f) T = 100.0f;
-                if (T > 30000.0f) T = 30000.0f;
-                if (fabsf(dT) < 5e-4f * T) break;
-            }
-        }
-        p = rho * R_mix * T;
-        a = sqrtf((1.0f + R_mix / cv_tot) * R_mix * T);
+        const auto eq = equilibrium(mp, Y, cv_tr_mix, e_int - hf0_mix, 0.f);
+        p = rho * R_mix * eq.temperature;
+        a = sqrtf((1.0f + R_mix / eq.cv) * R_mix * eq.temperature);
     }
 }
 

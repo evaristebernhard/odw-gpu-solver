@@ -6,6 +6,7 @@
 #pragma once
 #include "mech_data.cuh"
 #include <algorithm>
+#include <type_traits>
 #include <vector>
 
 namespace odw2d {
@@ -70,11 +71,16 @@ struct WuVtTableHost {
 ODW_HD double safe_exp(double x) {
     if (x > 80.0) x = 80.0;
     if (x < -80.0) x = -80.0;
-#ifdef __CUDA_ARCH__
-    return static_cast<double>(__expf(static_cast<float>(x)));
-#else
-    return std::exp(x);
-#endif
+    return exp(x);
+}
+
+template<class Real>
+ODW_HD Real oscillator_population(Real x) {
+    if (x > 80) return 0;
+    if constexpr (std::is_same_v<Real, float>)
+        return 1.f / (x < .01f ? expm1f(x) : expf(x) - 1.f);
+    else
+        return 1. / (x < .01 ? expm1(x) : exp(x) - 1.);
 }
 
 // 单模态振动能按单位质量计算，g 为模态简并度。
@@ -82,7 +88,7 @@ ODW_HD double species_ev_mode(double R, double theta, double g, double Tv) {
     if (Tv < 50.0) Tv = 50.0;
     double x = theta / Tv;
     if (x > 80.0) return 0.0;
-    return g * R * theta / (safe_exp(x) - 1.0);
+    return g * R * theta * oscillator_population(x);
 }
 
 ODW_HD double species_ev(const SpeciesData& sp, double Tv) {
@@ -98,9 +104,8 @@ ODW_HD double species_cv_vib(const SpeciesData& sp, double Tv) {
     for (int m = 0; m < sp.n_modes; ++m) {
         double x = sp.theta_v[m] / Tv;
         if (x > 80.0) continue;
-        double ex = safe_exp(x);
-        double denom = ex - 1.0;
-        cv += sp.g_v[m] * sp.R * x * x * ex / (denom * denom);
+        const double n = oscillator_population(x);
+        cv += sp.g_v[m] * sp.R * x * x * n * (1. + n);
     }
     return cv;
 }
@@ -110,6 +115,66 @@ ODW_HD double mixture_ev(const MechParams& mp, const double Y[NS], double Tv) {
     for (int s = 0; s < NS; ++s)
         if (Y[s] > 0.0 && mp.sp[s].n_modes > 0) ev += Y[s] * species_ev(mp.sp[s], Tv);
     return ev;
+}
+
+template<class Real> struct Equilibrium {
+    Real temperature, cv;
+};
+
+// Invert sensible energy cv_tr*T + ev(T) for the one-temperature model.
+// The energy-only temperature bounds the solution from above. A cached
+// temperature can accelerate the solve but cannot replace the energy test.
+// Values are either mass fractions or partial densities (also in GPU tiles).
+// The chemistry path already has the weights multiplied by each gas constant.
+template<bool Weighted = false, class Real, class Row>
+ODW_HD Equilibrium<Real> equilibrium(const MechParams& mp, const Row* values, Real cv_tr,
+                                     Real target, Real hint, Real scale = 1, int column = 0) {
+    constexpr Real tol = std::is_same_v<Real, float> ? Real(4e-7) : Real(2e-13);
+    Real low = 100, high = 30000;
+    const Real frozen = target / cv_tr;
+    if (frozen < high) high = frozen > low ? frozen : low;
+    if (mp.n_total_modes == 0) return {high, cv_tr};
+    Real t = hint >= low && hint <= high ? hint : high;
+    Real cv = cv_tr;
+    #pragma unroll 1
+    for (int it = 0; it < 12; ++it) {
+        Real energy = 0, slope = 0;
+        const Real inv_t = 1 / t;
+        #pragma unroll 1
+        for (int s = 0; s < NS; ++s) {
+            Real weight;
+            if constexpr (std::is_array_v<Row>) weight = values[s][column];
+            else weight = values[s];
+            if (!(weight > 0)) continue;
+            const auto& sp = mp.sp[s];
+            if constexpr (!Weighted) weight *= Real(sp.R) * scale;
+            #pragma unroll 1
+            for (int m = 0; m < sp.n_modes; ++m) {
+                const Real theta = Real(sp.theta_v[m]), x = theta * inv_t;
+                const Real n = oscillator_population(x);
+                const Real e = weight * Real(sp.g_v[m]) * theta * n;
+                energy += e;
+                slope += e * x * (1 + n);
+            }
+        }
+        cv = cv_tr + slope * inv_t;
+        const Real residual = (target - cv_tr * t) - energy;
+        if (residual > 0) low = t;
+        else high = t;
+        Real next = t + residual / cv;
+        if (next < low) next = low;
+        if (next > high) next = high;
+        if (fabs(next - t) <= tol * t) return {next, cv};
+        t = next;
+    }
+    return {t, cv};
+}
+
+ODW_HD float solve_T_eq_f32(const MechParams* mp, const float partial[NS], float inv_rho,
+                            float cv_tr, float hf0, float e_int, float hint, float* cv = nullptr) {
+    const auto eq = equilibrium(*mp, partial, cv_tr, e_int - hf0, hint, inv_rho);
+    if (cv) *cv = eq.cv;
+    return eq.temperature;
 }
 
 // Modal weights can be Y_s R_s or rho_s R_s as long as the target has
@@ -138,12 +203,7 @@ ODW_HD Real invert_vibrational_energy(const MechParams& mp, const Real weight[NS
             for (int m = 0; m < sp.n_modes; ++m) {
                 const Real theta = Real(sp.theta_v[m]), x = theta / tv;
                 if (x > 80) continue;
-                Real denom;
-                if constexpr (sizeof(Real) == sizeof(float))
-                    denom = x < .01f ? expm1f(x) : expf(x) - 1.f;
-                else
-                    denom = x < .01 ? expm1(x) : exp(x) - 1.;
-                const Real occupation = 1 / denom;
+                const Real occupation = oscillator_population(x);
                 const Real e = weight[s] * Real(sp.g_v[m]) * theta * occupation;
                 energy += e;
                 slope += e * x * (1 + occupation);
@@ -195,7 +255,8 @@ ODW_HD void conserved_to_primitive(
     double& p,
     double& T,
     double& Tv,
-    double& a) {
+    double& a,
+    double* heat_capacity = nullptr) {
     rho = 0.0;
     for (int s = 0; s < NS; ++s) rho += (U[s] > 0.0 ? U[s] : 0.0);
     if (rho < 1e-12) rho = 1e-12;
@@ -222,29 +283,16 @@ ODW_HD void conserved_to_primitive(
         if (T > 30000.0) T = 30000.0;
         Tv = mp.n_total_modes ? invert_Tv(mp, Y, ev, Tv >= 100.0 ? Tv : T, T) : T;
         double gamma_f = 1.0 + R_mix / cv_tr_mix;
+        if (heat_capacity) *heat_capacity = cv_tr_mix;
         p = rho * R_mix * T;
         a = sqrt(gamma_f * R_mix * T);
     } else {
         // 单温模式令 Tv=T，迭代时需同时更新振动能及其温度导数。
-        double T_cur = (T >= 150.0 && T <= 25000.0) ? T : (e_int - hf0_mix) / cv_tr_mix;
-        if (T_cur < 150.0) T_cur = 150.0;
-        for (int it = 0; it < 8; ++it) {
-            double f = cv_tr_mix * T_cur + hf0_mix + mixture_ev(mp, Y, T_cur) - e_int;
-            double cv_tot = cv_tr_mix;
-            for (int s = 0; s < NS; ++s)
-                if (Y[s] > 0.0 && mp.sp[s].n_modes > 0) cv_tot += Y[s] * species_cv_vib(mp.sp[s], T_cur);
-            double dT = -f / cv_tot;
-            T_cur += dT;
-            if (T_cur < 100.0) T_cur = 100.0;
-            if (T_cur > 30000.0) T_cur = 30000.0;
-            if ((dT < 0.0 ? -dT : dT) < 1e-6 * T_cur) break;
-        }
-        T = T_cur; Tv = T_cur;
-        double cv_tot = cv_tr_mix;
-        for (int s = 0; s < NS; ++s)
-            if (Y[s] > 0.0 && mp.sp[s].n_modes > 0) cv_tot += Y[s] * species_cv_vib(mp.sp[s], T);
+        const auto eq = equilibrium(mp, Y, cv_tr_mix, e_int - hf0_mix, T);
+        if (heat_capacity) *heat_capacity = eq.cv;
+        T = Tv = eq.temperature;
         p = rho * R_mix * T;
-        a = sqrt((1.0 + R_mix / cv_tot) * R_mix * T);
+        a = sqrt((1.0 + R_mix / eq.cv) * R_mix * T);
     }
 }
 

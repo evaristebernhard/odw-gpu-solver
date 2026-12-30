@@ -39,6 +39,8 @@ make odw2d_cpu odw3d_cpu
 
 All four executables support `--help` / `-h`.
 
+The equilibrium (EQ) path recovers the common temperature from energy, including the configured oscillator degeneracies. A cached temperature serves only as a starting guess. The EQ sound speed and heat capacity include vibration. The NEQ sound speed uses the frozen vibrational energy. `check-build` and `check-gpu-build` exercise these inversions over 390 combinations of composition, temperature and starting guess, including 100 K and 30000 K bounds. These numerical bounds do not establish the validity range of a chemistry or transport model.
+
 The default build writes to the source directory. Use a separate `BUILD_DIR` for each mechanism or compiler configuration. For example, `make -j2 BUILD_DIR=build/h2 check-build` puts the CPU programs and unit tests in `build/h2/`. Pass `--bin-dir build/h2` to `tools/odw_case.py` for those binaries. `make BUILD_DIR=build/h2 clean` removes the selected products and generated headers. Use paths without spaces and keep one build configuration per directory during concurrent builds.
 
 | Target | Scope with the built-in H₂ mechanism |

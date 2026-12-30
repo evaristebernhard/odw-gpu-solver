@@ -255,28 +255,9 @@ __global__ __launch_bounds__(CTBX * CTBY) void sst_step_curvilinear_tiled_kernel
         const float ev = is_neq ? fmaxf(float(U[IDX_RHOEV*n+id]), 0.0f) : 0.0f;
         float T = fminf(30000.0f, fmaxf(100.0f, (e-ev)/cv)), ct = cv;
         if (!is_neq) {
-            #pragma unroll 1
-            for (int it = 0; it < 6; ++it) {
-                float residual = cv*T - e;
-                ct = cv;
-                #pragma unroll 1
-                for (int s = 0; s < NS; ++s) {
-                    const float rs = scratch.rs[s][tid];
-                    if (!(rs > 0.0f)) continue;
-                    const auto& sp = d_mp_ptr->sp[s];
-                    #pragma unroll 1
-                    for (int m = 0; m < sp.n_modes; ++m) {
-                        const float th = float(sp.theta_v[m]), z = th/T;
-                        const float pop = 1.0f/(expf(z)-1.0f);
-                        const float mode = rs*float(sp.R)*float(sp.g_v[m])*th*pop;
-                        residual += mode;
-                        ct += mode*(1.0f+pop)*z/T;
-                    }
-                }
-                const float next = fminf(30000.0f, fmaxf(100.0f, T-residual/ct));
-                if (next == T) break;
-                T = next;
-            }
+            const auto eq = equilibrium(*d_mp_ptr, scratch.rs, cv, e, 0.f, 1.f, tid);
+            T = eq.temperature;
+            ct = eq.cv;
         }
         const int c = (y-1)*inner + x-1;
         mu[c] = laminar(T);
@@ -386,7 +367,7 @@ __device__ __forceinline__ float vib(const SpeciesData& sp, float T) {
     #pragma unroll 1
     for (int m = 0; m < sp.n_modes; ++m) {
         const float th = float(sp.theta_v[m]), x = th/fmaxf(T, 50.0f);
-        if (x <= 80.0f) e += float(sp.g_v[m])*float(sp.R)*th/(expf(x)-1.0f);
+        e += float(sp.g_v[m])*float(sp.R)*th*oscillator_population(x);
     }
     return e;
 }
@@ -482,7 +463,6 @@ __global__ __launch_bounds__(CTBX * CTBY) void turbulent_viscous_curvilinear_til
                 cv += rs*float(sp.cv_tr);
                 R += rs*float(sp.R);
                 hf += rs*float(sp.hf0);
-                if (!is_neq && rs > 0.0f) ev += rs*vib(sp, Tv);
             }
         }
         const float inv = 1.0f/fmaxf(rho, 1e-30f);
@@ -493,10 +473,16 @@ __global__ __launch_bounds__(CTBX * CTBY) void turbulent_viscous_curvilinear_til
         if (!core) continue;
         #pragma unroll
         for (int k = 0; k < NS; ++k) s.Y[k][c] *= inv;
-        if (is_neq) ev = float(U_in[IDX_RHOEV*n+id]);
+        if (is_neq) ev = fmaxf(0.f, float(U_in[IDX_RHOEV*n+id]));
         cv = fmaxf(cv*inv, 1e-12f);
         const float e = (float(U_in[IDX_RHOE*n+id])-hf-ev)*inv - 0.5f*(u*u+v*v);
-        const float T = fminf(12000.0f, fmaxf(150.0f, e/cv));
+        float T;
+        if (is_neq) T = fminf(30000.0f, fmaxf(100.0f, e/cv));
+        else {
+            const auto eq = equilibrium(*d_mp_ptr, s.Y, cv, e, Tv, 1.f, c);
+            T = eq.temperature;
+            cv = eq.cv;
+        }
         s.T[c] = T;
         s.cv[c] = cv;
         s.ev[c] = ev*inv;

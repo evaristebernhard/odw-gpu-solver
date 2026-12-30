@@ -560,20 +560,17 @@ void cfl_and_smokefoil_kernel(
         const float hf0   = hf0_r * inv_rho;
         const float e_int = static_cast<float>(U[IDX_RHOE * n + idx]) * inv_rho - 0.5f * (u * u + v * v);
 
-        float T, Tv = static_cast<float>(Tv_hint[idx]);
+        float T, Tv = static_cast<float>(Tv_hint[idx]), cv_sound = cv_tr;
         if (is_neq) {
             const float ev = fmaxf(0.0f, static_cast<float>(U[IDX_RHOEV * n + idx]) * inv_rho);
             T = fminf(fmaxf((e_int - ev - hf0) / cv_tr, 100.0f), 30000.0f);
         } else {
-            float T_init = (Tv > 150.0f && Tv < 25000.0f)
-                         ? Tv
-                         : fminf(fmaxf((e_int - hf0) / cv_tr, 200.0f), 15000.0f);
-            T = solve_T_eq_f32(&d_mp, rs_loc, inv_rho, cv_tr, hf0, e_int, T_init);
+            T = solve_T_eq_f32(&d_mp, rs_loc, inv_rho, cv_tr, hf0, e_int, Tv, &cv_sound);
             Tv = T;
             Tv_hint[idx] = static_cast<double>(T);
         }
         const float p = rho * R_mix * T;
-        const float a = sqrtf((1.0f + R_mix / cv_tr) * R_mix * T);
+        const float a = sqrtf((1.0f + R_mix / cv_sound) * R_mix * T);
         if (static_cast<double>(p) > p_max[idx]) p_max[idx] = static_cast<double>(p);
         const float h = static_cast<float>(d_hmin_opt ? d_hmin_opt[idx] : dx_uniform);
         float spd = fabsf(u) + fabsf(v - static_cast<float>(wy_mesh)) + 2.0f * a;

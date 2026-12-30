@@ -636,21 +636,9 @@ __device__ inline turb_detail::Cell viscous_cell(
     c.dudx = gu.x; c.dudy = gu.y;
     c.dvdx = gv.x; c.dvdy = gv.y;
 
-    // Stream fast_cell_Y_T's sums from SoA, including R and cv for transport.
-    const double inv_rho = 1.0 / fmax(c.flow.rho, 1e-30);
-    double cv = 0.0, R = 0.0, hf = 0.0, ev = is_neq ? U[IDX_RHOEV*n + id] * inv_rho : 0.0;
-    #pragma unroll 1
-    for (int s = 0; s < NS; ++s) {
-        const double Y = fmax(U[s*n + id], 0.0) * inv_rho;
-        const SpeciesData& sp = mp.sp[s];
-        cv += Y * sp.cv_tr;
-        R += Y * sp.R;
-        hf += Y * sp.hf0;
-        if (!is_neq && Y > 0.0 && sp.n_modes > 0) ev += Y * species_ev(sp, Tv[id]);
-    }
-    cv = fmax(cv, 1e-12);
-    const double e = U[IDX_RHOE*n + id] * inv_rho - 0.5 * (c.flow.u*c.flow.u + c.flow.v*c.flow.v);
-    c.T = fmin(12000.0, fmax(150.0, (e - hf - ev) / cv));
+    double cv, R;
+    transport_properties(mp, U, n, id, is_neq, c.flow.rho, c.flow.u, c.flow.v,
+                         is_neq ? 0. : Tv[id], c.T, R, cv);
     c.rho_cv = c.flow.rho * cv;
     if (mut_ext) {
         c.mu_t = mut_ext[id];

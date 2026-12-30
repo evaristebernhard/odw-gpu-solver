@@ -26,42 +26,6 @@ constexpr int TBX = TILE_SIZE;
 constexpr int TBY = TILE_SIZE;
 
 
-// 平衡模式需从内能中迭代分离振动能，求得共同温度。
-__device__ __forceinline__ float solve_T_eq_f32(
-    const MechParams* __restrict__ mp,
-    const float rs_loc[NS], float inv_rho,
-    float cv_tr, float hf0, float e_int, float T_init) {
-    float T = fminf(fmaxf(T_init, 200.0f), 15000.0f);
-    if (ODW_USE_REDUCED_H2_SOLVER && T < 380.0f) return T;
-    #pragma unroll 1
-    for (int it = 0; it < 3; ++it) {
-        float ev_mix = 0.0f, cv_vib = 0.0f;
-        const float invT = 1.0f / T;
-        #pragma unroll 1
-        for (int sp = 0; sp < NS; ++sp) {
-            const float Y = rs_loc[sp] * inv_rho;
-            const int nm = mp->sp[sp].n_modes;
-            if (nm <= 0 || Y <= 1e-6f) continue;
-            const float yR = Y * static_cast<float>(mp->sp[sp].R);
-            for (int m = 0; m < nm; ++m) {
-                const float th = static_cast<float>(mp->sp[sp].theta_v[m]);
-                const float x = th * invT;
-                if (x < 30.0f) {
-                    const float ex = __expf(x);
-                    const float inv_em1 = 1.0f / (ex - 1.0f);
-                    ev_mix += yR * th * inv_em1;
-                    cv_vib += yR * (x * x) * ex * inv_em1 * inv_em1;
-                }
-            }
-        }
-        const float f  = cv_tr * T + hf0 + ev_mix - e_int;
-        const float df = fmaxf(cv_tr + cv_vib, 1.0f);
-        const float dT = f / df;
-        T = fminf(fmaxf(T - dT, 150.0f), 25000.0f);
-        if (fabsf(dT) < 0.2f) break;
-    }
-    return T;
-}
 
 __device__ __forceinline__ float sutherland_mu_f32(float T) {
     float Tc = fmaxf(T, 100.0f);
@@ -124,15 +88,15 @@ void turbulent_viscous_step_tiled_kernel(
     const double* __restrict__ d_mut_ext_opt,
     const double* __restrict__ U_in,
     double* __restrict__ U_out, TransportFrame frame = {}) {
-    // 20x20 halo tile of basic primitive fields (6 * 400 * 4 = 9,600 B)
+    // Two ghost layers, including the local mixture gas constant.
     __shared__ float s_rho[TBY + 4][TBX + 4];
     __shared__ float s_u  [TBY + 4][TBX + 4];
     __shared__ float s_v  [TBY + 4][TBX + 4];
     __shared__ float s_T  [TBY + 4][TBX + 4];
     __shared__ float s_cv [TBY + 4][TBX + 4];
+    __shared__ float s_R  [TBY + 4][TBX + 4];
     __shared__ float s_mul[TBY + 4][TBX + 4];
     // 18x18 inner+1-ring tile of gradients, mu_t, species Y[NS], ev (15 * 324 * 4 = 19,440 B)
-    // Total shared memory = 29,040 B (~28.4 KB/block -> fits in default 48 KB!)
     __shared__ float s_dudx[TBY + 2][TBX + 2];
     __shared__ float s_dudy[TBY + 2][TBX + 2];
     __shared__ float s_dvdx[TBY + 2][TBX + 2];
@@ -164,13 +128,14 @@ void turbulent_viscous_step_tiled_kernel(
         const bool in_inner18 = (lx >= 1 && lx <= TBX + 2 && ly >= 1 && ly <= TBY + 2);
 
         float rs_loc[NS];
-        float rho = 0.0f, cv_r = 0.0f, hf0_r = 0.0f;
+        float rho = 0.0f, cv_r = 0.0f, hf0_r = 0.0f, R_r = 0.0f;
         #pragma unroll 1
         for (int s = 0; s < NS; ++s) {
             float rs = static_cast<float>(U_in[static_cast<std::size_t>(s) * n + id]);
             if (rs < 0.0f) rs = 0.0f;
             rs_loc[s] = rs;
             rho   += rs;
+            R_r   += rs * static_cast<float>(d_mp_ptr->sp[s].R);
             cv_r  += rs * static_cast<float>(d_mp_ptr->sp[s].cv_tr);
             hf0_r += rs * static_cast<float>(d_mp_ptr->sp[s].hf0);
         }
@@ -184,9 +149,9 @@ void turbulent_viscous_step_tiled_kernel(
         const float e_int = static_cast<float>(U_in[IDX_RHOE * n + id]) * inv_rho - 0.5f * (u * u + v * v);
         const float ev = is_neq ? fmaxf(0.0f, static_cast<float>(U_in[IDX_RHOEV * n + id]) * inv_rho) : 0.0f;
         float T = is_neq ? ((e_int - ev - hf0) / cv_tr) : static_cast<float>(d_Tv[id]);
-        if (!is_neq) {
-            T = solve_T_eq_f32(d_mp_ptr, rs_loc, inv_rho, cv_tr, hf0, e_int, T);
-        }
+        float cv = cv_tr;
+        if (!is_neq)
+            T = solve_T_eq_f32(d_mp_ptr, rs_loc, inv_rho, cv_tr, hf0, e_int, T, &cv);
         T = fminf(fmaxf(T, 100.0f), 30000.0f);
         // 底壁虚单元按无滑移或滑移条件反射速度。
         if (wall_ghost) {
@@ -197,7 +162,8 @@ void turbulent_viscous_step_tiled_kernel(
         s_u  [ly][lx] = u;
         s_v  [ly][lx] = v;
         s_T  [ly][lx] = T;
-        s_cv [ly][lx] = cv_tr;
+        s_cv [ly][lx] = cv;
+        s_R  [ly][lx] = R_r * inv_rho;
         s_mul[ly][lx] = sutherland_mu_f32(T);
         if (in_inner18) {
             const int gx = lx - 1, gy = ly - 1;
@@ -237,7 +203,8 @@ void turbulent_viscous_step_tiled_kernel(
             const float drhodx = half_inv_dx * (s_rho[sy][sx + 1] - s_rho[sy][sx - 1]);
             const float drhody = half_inv_dx * (s_rho[sy + 1][sx] - s_rho[sy - 1][sx]);
             const float T = s_T[sy][sx];
-            const float a = sqrtf(490.0f * T);
+            const float R = s_R[sy][sx];
+            const float a = sqrtf((1.f + R / s_cv[sy][sx]) * R * T);
             const float y_wall = (static_cast<float>(cj) + 0.5f) * dx_f;
             s_mut[gy][gx] = compute_cell_mu_t_f32(
                 s_rho[sy][sx], s_mul[sy][sx], a,
@@ -267,7 +234,7 @@ void turbulent_viscous_step_tiled_kernel(
     const float muC  = mulC + mutC;
     const float inv_Pr_t = 1.0f / fmaxf(static_cast<float>(tcfg.Pr_t), 1e-6f);
     const float inv_Sc_t = 1.0f / fmaxf(static_cast<float>(tcfg.Sc_t), 1e-6f);
-    const float cpC  = 1.4f * cvC;
+    const float cpC  = cvC + s_R[sy][sx];
     const float kC   = mulC * cpC * (1.0f / 0.72f) + mutC * cpC * inv_Pr_t;
     const float dt_loc = static_cast<float>(use_lts ? d_dt_cell[idx] : (*d_dt));
 
@@ -307,7 +274,7 @@ void turbulent_viscous_step_tiled_kernel(
         const float mutN = s_mut[ngy][ngx];
         const float mu_f  = 0.5f * (muC + mulN + mutN);
         const float mut_f = 0.5f * (mutC + mutN);
-        const float cpN   = 1.4f * s_cv[nsy][nsx];
+        const float cpN   = s_cv[nsy][nsx] + s_R[nsy][nsx];
         const float kN    = mulN * cpN * (1.0f / 0.72f) + mutN * cpN * inv_Pr_t;
         const float k_f   = 0.5f * (kC + kN);
 
@@ -444,15 +411,14 @@ void sst_step_cartesian_tiled_kernel(
         const float cv_tr = fmaxf(cv_r * inv_rho, 1.0f);
         const float hf0   = hf0_r * inv_rho;
         const float e_int = static_cast<float>(U[IDX_RHOE * n + id]) * inv_rho - 0.5f * (u * u + v * v);
-        float T;
+        float T, cv_sound = cv_tr;
         if (is_neq) {
             const float ev = fmaxf(0.0f, static_cast<float>(U[IDX_RHOEV * n + id]) * inv_rho);
             T = fminf(fmaxf((e_int - ev - hf0) / cv_tr, 100.0f), 30000.0f);
         } else {
-            const float T_guess = fminf(fmaxf((e_int - hf0) / cv_tr, 200.0f), 15000.0f);
-            T = solve_T_eq_f32(d_mp_ptr, rs_loc, inv_rho, cv_tr, hf0, e_int, T_guess);
+            T = solve_T_eq_f32(d_mp_ptr, rs_loc, inv_rho, cv_tr, hf0, e_int, 0.f, &cv_sound);
         }
-        const float a = sqrtf((1.0f + R_mix / cv_tr) * R_mix * T);
+        const float a = sqrtf((1.0f + R_mix / cv_sound) * R_mix * T);
         // 壁外速度只用于近壁梯度，取值与壁面滑移选项一致。
         if (gj < 0) {
             if (tcfg.noslip_at(ci)) u = -u;

@@ -39,9 +39,7 @@ ODW_HD float fast_powf(float a, float b) {
 ODW_HD float mode_ev_f32(const SpeciesData& sp, int m, float inv_T) {
     const float theta = static_cast<float>(sp.theta_v[m]);
     const float x = theta * inv_T;
-    if (x <= 80.0f)
-        return static_cast<float>(sp.g_v[m]) * static_cast<float>(sp.R) * theta / (fast_expf(x) - 1.0f);
-    return 0.0f;
+    return static_cast<float>(sp.g_v[m]) * static_cast<float>(sp.R) * theta * oscillator_population(x);
 }
 
 ODW_HD float species_ev_f32(const SpeciesData& sp, float T) {
@@ -79,38 +77,7 @@ ODW_HD void fast_thermo_chem_f32(
     if (is_neq) {
         Tv = invert_vibrational_energy(mp, rho_R, static_cast<float>(U[IDX_RHOEV]), Tv_hint_f, T_tr);
     } else {
-        Tv = (Tv_hint_f >= 100.0f && Tv_hint_f <= 30000.0f) ? Tv_hint_f : T_tr;
-        // Solve per unit volume to reuse rho_R across Newton iterations.
-        const float target = rho * (e_int - hf0);
-        const float cv_base = rho * cv_tr;
-        #pragma unroll 1
-        for (int it = 0; it < 5; ++it) {
-            const float inv_Tv = 1.0f / Tv;
-            float energy = cv_base * Tv, cv_T = energy;
-            // Reuse each oscillator occupation for both energy and T * dE/dT.
-            #pragma unroll 1
-            for (int s = 0; s < NS; ++s) {
-                const SpeciesData& sp = mp.sp[s];
-                if (rho_R[s] <= 0.0f) continue;
-                #pragma unroll 2
-                for (int m = 0; m < sp.n_modes; ++m) {
-                    const float theta = static_cast<float>(sp.theta_v[m]);
-                    const float x = theta * inv_Tv;
-                    if (x < 40.0f) {
-                        const float n = 1.0f / (fast_expf(x) - 1.0f);
-                        const float e = rho_R[s] * static_cast<float>(sp.g_v[m]) * theta * n;
-                        energy += e;
-                        cv_T += e * x * (1.0f + n);
-                    }
-                }
-            }
-            if (cv_T <= 1e-12f) break;
-            float next = Tv + (target - energy) * (Tv / cv_T);
-            next = fminf(30000.0f, fmaxf(100.0f, next));
-            const float change = fabsf(next - Tv);
-            Tv = next;
-            if (change < 0.05f) break;
-        }
+        Tv = equilibrium<true>(mp, rho_R, rho * cv_tr, rho * (e_int - hf0), Tv_hint_f).temperature;
     }
     rho_out = rho;
     Tv_out = Tv;

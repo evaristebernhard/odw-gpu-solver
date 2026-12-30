@@ -261,10 +261,10 @@ static inline Gas<Real> gas_at(const MechParams& mp, const Plane& U, size_t n,
         const Real T=std::clamp((e-ev-hf*inv)/cv,Real(100),Real(30000));
         return {rho,u,v,T,std::sqrt((1+R/cv)*R*T),R,cv,ev};
     }
-    double state[NVAR], Y[NS], r, vx, vy, pressure, T=hint, Tv=hint, a;
+    double state[NVAR], Y[NS], r, vx, vy, pressure, T=hint, Tv=hint, a, cv_eq;
     for (int k=0; k<NVAR; ++k) state[k]=U[k*n+p];
-    conserved_to_primitive(mp,state,false,r,Y,vx,vy,pressure,T,Tv,a);
-    return {rho,u,v,Real(T),Real(a),R,cv,0};
+    conserved_to_primitive(mp,state,false,r,Y,vx,vy,pressure,T,Tv,a,&cv_eq);
+    return {rho,u,v,Real(T),Real(a),R,Real(cv_eq),0};
 }
 
 static inline float viscosity(float T) {
@@ -513,8 +513,8 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
                 c.grad=gradient(cells,nb,0.5f/c.h,0.5f/c.h,!j,cfg.noslip_at(i),wy);
             }
             if (!use_sst)
-                c.mut=algebraic(c.q.rho,c.lam,c.h,c.y,c.grad,Curved ? c.q.a:std::sqrt(490.f*c.q.T),cfg);
-            const float cp=Curved ? c.q.cv+c.q.R:1.4f*c.q.cv;
+                c.mut=algebraic(c.q.rho,c.lam,c.h,c.y,c.grad,c.q.a,cfg);
+            const float cp=c.q.cv+c.q.R;
             c.conductivity=cp*(c.lam/0.72f+c.mut*invPr);
             c.D=c.mut*invSc;
         }
