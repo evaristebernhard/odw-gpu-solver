@@ -66,6 +66,9 @@ struct GpuTurbConfig {
     bool top_outflow = false;
     int i_wedge = 0;
     float wall_u = 0.f, wall_v = 0.f;  // velocity in the stencil's local axes
+#ifdef __CUDACC__
+    double wall_temperature = 0.; // optional separate implicit Fourier step
+#endif
     void set_wall_velocity(float wy, TransportFrame frame = {}) {
         wall_u = 0.f;
         wall_v = wy;

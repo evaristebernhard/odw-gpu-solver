@@ -51,6 +51,15 @@ inline Options2D parse_options_2d(int argc, char** argv) {
         else if (arg == "--turb") mode = integer();
         else if (arg == "--pysr") tcfg.use_pysr = flag();
         else if (arg == "--noslip") tcfg.noslip_wall = flag();
+#ifdef __CUDACC__
+        else if (arg == "--wall_T") {
+            tcfg.wall_temperature = number();
+            if (tcfg.wall_temperature < 100. || tcfg.wall_temperature > 30000.)
+                throw std::invalid_argument("--wall_T expects a temperature in [100, 30000] K");
+        } else if (arg == "--surface_csv") cfg.run.surface_csv = value;
+        else if (arg == "--surface_every")
+            cfg.run.surface_every = reliability::Options::interval(arg, value);
+#endif
         else if (arg == "--pysr_c0") tcfg.c0 = number();
         else if (arg == "--pysr_c1") tcfg.c1 = number();
         else if (arg == "--pysr_c2") tcfg.c2 = number();
@@ -81,6 +90,10 @@ inline Options2D parse_options_2d(int argc, char** argv) {
     }
     cfg.validate_inflow();
     cfg.validate_motion();
+#ifdef __CUDACC__
+    if (tcfg.wall_temperature && !tcfg.noslip_wall)
+        throw std::invalid_argument("--wall_T requires --noslip 1");
+#endif
     if (cfg.use_overset && !cfg.grid_file.empty())
         throw std::invalid_argument("--overset requires a Cartesian background and cannot be combined with --grid");
     if (mode > 2 || cfg.snap_interval < 0 || !std::isfinite(pasr.C_mix)

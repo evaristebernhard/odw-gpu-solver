@@ -109,6 +109,10 @@ inline restart::Layout layout2d(const Options2D& o, int nx, int ny, int fx, int 
         if (t.enabled || t.noslip_wall) inputs.model.fields(uint32_t(0x56495302));
 #ifdef __CUDACC__
         if (fx) inputs.model.name("gpu_overset_fill_every_step");
+        if (t.wall_temperature > 0.) {
+            inputs.boundary.name("cuda_2d_implicit_wall_v1");
+            inputs.boundary.fields(t.wall_temperature);
+        }
 #endif
         if (g.area.empty()) hash.add(&c.dx, sizeof(double));
         hash.array(g.x_node);

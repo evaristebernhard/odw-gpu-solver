@@ -74,7 +74,7 @@ $(B)odw_inspect: tools/odw_inspect.cpp checkpoint_format.hpp $(B).odw-cxx
 $(B)odw0d_gpu: main_0d_gpu.cu reactor_gpu_options.hpp $(COMMON) $(B).odw-nvcc
 	$(NVCC) $(MECH_FLAGS) $(NVCCFLAGS) $< -o "$@"
 
-$(B)odw2d_gpu: main_gpu_v4.cu cuda_sources.cuh cuda_species_history.cuh cuda_volume.cuh $(ODW2D_HEADERS) curvilinear_tiled_fast.cuh overset_2d.cuh turb_tiled_fast.cuh $(B).odw-nvcc
+$(B)odw2d_gpu: main_gpu_v4.cu cuda_sources.cuh cuda_species_history.cuh cuda_volume.cuh cuda_wall_2d.cuh $(ODW2D_HEADERS) curvilinear_tiled_fast.cuh overset_2d.cuh turb_tiled_fast.cuh $(B).odw-nvcc
 	$(NVCC) $(MECH_FLAGS) $(NVCCFLAGS) $< -o "$@"
 
 $(B)odw3d_gpu: main_3d_unstruct_gpu.cu cuda_sources.cuh cuda_species_history.cuh solver_3d_gpu.cuh flux_3d_gpu.cuh \
@@ -169,6 +169,7 @@ check-quick check-quick-gpu:
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/volume_gpu_checks.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/surface_gpu_reduction.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/wall_gpu_checks.py --advance)
+	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/wall_2d_gpu_checks.py --advance)
 	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/reactor_gpu_checks.py --advance)
 
 check: check-quick
@@ -209,6 +210,7 @@ check-gpu-build: gpu eq_checks_gpu cuda_worklist
 	$(PYTHON) tests/volume_gpu_checks.py
 	$(PYTHON) tests/surface_gpu_reduction.py
 	$(PYTHON) tests/wall_gpu_checks.py
+	$(PYTHON) tests/wall_2d_gpu_checks.py
 	$(PYTHON) tools/odw_case.py check examples/h2_sweep.json --backend gpu --bin-dir "$(BUILD_DIR)"
 
 check-reference: odw0d_cpu

@@ -31,11 +31,14 @@ struct Record {
 constexpr int width = 128;
 inline int blocks(size_t n) { return int(std::min<size_t>(width, (n+width-1)/width)); }
 
-template<bool Finish, class View>
-__global__ void reduce(View view, size_t n, Record* data) {
-    __shared__ Record scratch[width];
+// A view supplies contributions and its aggregate defines merge(). Both
+// volume and wall integrals use the same fixed-order two-pass reduction.
+template<bool Finish, class View, class Total>
+__global__ void reduce(View view, size_t n, Total* data) {
+    __shared__ Total scratch[width];
     int j = threadIdx.x;
-    Record a{0., 0., 0., 0., 0., INT_MAX};
+    Total a{};
+    a.bad = INT_MAX;
     if constexpr (Finish) {
         if (j < n) a = data[j];
     } else {

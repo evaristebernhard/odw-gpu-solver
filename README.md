@@ -204,6 +204,24 @@ The first and last states are always included. The default interval is 100 accep
 
 2D ALE fluxes use the mean grid velocity over each accepted step. Harmonic motion updates CFL every step with an upper bound that includes the amplitude and disables ten-step CUDA Graph replay. Constant speeds still support graph replay. No-slip stresses use relative velocities and the energy update includes wall work. Use `--dt_max` to control phase resolution and global time stepping for unsteady results. Local time stepping targets steady convergence. Checkpoints made with the old 2D harmonic integrator are incompatible.
 
+## 2D CUDA wall exchange and loads
+
+```sh
+./odw2d_gpu --dx 1e-4 --noslip 1 --wedge_x 0.002 --wall_T 400 \
+  --T1 800 --Tv1 1500 --mode neq --chem 0 --Ma1 0 --init_only 1 \
+  --surface_csv wall.csv --out_fmt none
+python3 tools/odw_case.py init examples/wedge_wall_gpu.json --out-dir runs/wedge-wall
+python3 tools/odw_report.py runs/wedge-wall -o wall.html --view surfaces --field wall_heat_W
+```
+
+On Cartesian and Plot3D grids, `--wall_T K` sets the no-slip wall temperature from the first face selected by `--wedge_x`. Use 100–30000 K and `--noslip 1`. Omit the temperature for an adiabatic wall. Restart checks the prescribed temperature.
+
+The CUDA wall step follows viscosity. Each wall cell solves e(T′) − e(T) = β (Tw − T′) with β = Δt μ cp A / (0.72 ρ V dn) and normal wall distance dn. Conductivity is frozen at the start of this substep. EQ includes the change in vibrational energy. NEQ keeps vibrational energy fixed. Mass, momentum and composition stay fixed in the thermal step. This first-order splitting models conduction only. Check temporal convergence for transient work.
+
+`--surface_csv file --surface_every N` reports the physical bottom wall for a **one-metre span**. A single CUDA aggregate gives area, pressure loads, tangential shear estimates and adjacent gas temperatures. Isothermal walls add the prescribed temperature, outward conductive power and mean, minimum and maximum heat fluxes from the accepted state. Sampling includes both endpoints and defaults to every 100 steps.
+
+The [2D example](examples/wedge_wall_gpu.json) excludes the upstream 2 mm and cools the remaining 4 mm. An interior overset grid is supported. Preflight rejects masks covering sampled faces or a second overlapping active foreground wall.
+
 ## 3D boundary and section histories
 
 ```bash

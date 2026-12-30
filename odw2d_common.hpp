@@ -39,6 +39,7 @@ inline int print_help(const char* program, bool three_d) {
                      "  --turb 0|2            0 层流，2 k-ω SST\n";
 #ifdef __CUDACC__
         std::cout << "  --sync_batch N        每次同步前的图回放次数，0 自动选择\n"
+                     "  --bc wall:noslip_wall:tw=400   指定恒温壁，省略 tw 时绝热\n"
                      "  --diff 0|1 --le Le    内部面组分和能量扩散，Le≤0 时按组分取值\n"
                      "  --sct Sc              --diff 1 --turb 2 时的湍流施密特数，默认 0.70\n";
 #endif
@@ -56,7 +57,9 @@ inline int print_help(const char* program, bool three_d) {
                      "  --pasr_kmin K         PaSR 反应分数下限\n"
                      "  --py1 Y --py2 Y       笛卡尔网格两条探针线的高度\n";
 #ifdef __CUDACC__
-        std::cout << "  --nograph 1           关闭 CUDA Graph\n";
+        std::cout << "  --nograph 1           关闭 CUDA Graph\n"
+                     "  --wall_T K            无滑移底壁温度，默认绝热，需 --noslip 1\n"
+                     "  --surface_csv 文件 --surface_every N   底壁载荷与导热，按 1 m 展宽统计\n";
 #endif
         std::cout << "  --sst_kin K --sst_win W   SST 入口湍动能和比耗散率\n";
     }

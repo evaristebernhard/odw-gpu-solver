@@ -189,6 +189,21 @@ make check-inspect
 
 二维通量使用每个已接受时间步的平均网格速度。谐振时每步重算 CFL，速度上界包含振幅，停用十步 CUDA Graph。固定速度仍可用图加速。无滑移壁面的剪切和法向应力取决于相对速度，能量方程计入壁面做功。可用 `--dt_max` 限制每步相位变化。局部时间步用于加快定常收敛，研究非定常响应时请用全局时间步。旧版二维谐振检查点与新时间推进方式不兼容。
 
+## 二维 GPU 底壁换热和载荷
+
+```bash
+./odw2d_gpu --dx 1e-4 --noslip 1 --wedge_x 0.002 --wall_T 400 \
+  --T1 800 --Tv1 1500 --mode neq --chem 0 --Ma1 0 --init_only 1 \
+  --surface_csv wall.csv --out_fmt none
+python3 tools/odw_case.py init examples/wedge_wall_gpu.json --out-dir runs/wedge-wall
+python3 tools/odw_report.py runs/wedge-wall -o wall.html --view surfaces --field wall_heat_W
+```
+
+- 默认绝热。加 `--noslip 1 --wall_T K` 后，从 `--wedge_x` 对应的第一个壁面起指定固定温度，范围为 100 至 30000 K。笛卡尔和 Plot3D 网格均可使用。壁温改变时需要重新初始化。
+- 黏性更新后，贴壁单元在 GPU 上独立做一次隐式导热更新。导热系数取更新前的分子黏度乘以定压比热再除以 0.72。单温反演包含振动能变化，双温保持振动能不变。这个边界不交换质量，不含壁面反应和辐射。该分步为时间一阶，瞬态计算应验证时间步敏感性。
+- `--surface_csv 文件 --surface_every N` 对实体底壁按 **1 m 展宽** 积分。每行记录长度对应的面积、压力载荷、切向黏性力估计和邻壁气温。恒温时另有壁温、向外导热功率、平均及最小和最大热流密度。正值代表气体向壁面放热。采样值根据已接受状态计算。每次只回传一行，未指定间隔时每 100 步采一次，另含首末状态。
+- [示例](examples/wedge_wall_gpu.json)的底边总长 6 mm，前 2 mm 对称，后 4 mm 与 400 K 壁面换热。重叠网格的前景可位于域内。若它遮挡待采样底壁或形成第二段重合的活动壁面，预检会拒绝该配置。
+
 ## 三维边界和截面时间序列
 
 ```bash

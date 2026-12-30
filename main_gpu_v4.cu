@@ -17,6 +17,7 @@
 #include "snapshot_2d.hpp"
 #include "options_2d.hpp"
 #include "reliability_2d.hpp"
+#include "cuda_wall_2d.cuh"
 #include <type_traits>
 
 #include <cuda_runtime.h>
@@ -694,8 +695,10 @@ int main(int argc, char** argv) try {
     std::vector<fick::Metric> host_diffusion;
     if (cfg.use_diffusion && use_curv) host_diffusion = fick::metrics(curv_host);
     const size_t diffusion_bytes = host_diffusion.size() * sizeof(fick::Metric);
+    wall_cuda::History wall_history;
+    wall_history.plan(options, nx, curv_host, ov);
     reliability::Performance perf("odw2d_gpu", n + nf,
-                                  history_bytes + diffusion_bytes + points.bytes() +
+                                  history_bytes + diffusion_bytes + points.bytes() + wall_history.bytes() +
                                   reliability::History::bytes(cfg.run, n) +
                                   device_bytes2d(options, nx, ny, nf, vt.bytes(), curv_host));
     perf.meshes = std::move(meshes);
@@ -893,12 +896,18 @@ int main(int argc, char** argv) try {
     reliability::History log;
     log.open(cfg.run, n);
     points.open(cfg.run);
+    const wall_cuda::Wall bottom{d_mp_dev, curv_dev.d_area, curv_dev.d_Sxj, curv_dev.d_Syj,
+                                 curv_dev.d_ywall, n, tcfg.i_wedge, nx-tcfg.i_wedge, cfg.dx,
+                                 tcfg.wall_temperature, cfg.is_neq, tcfg.noslip_wall};
+    wall_history.open(cfg.run.surface_csv, bottom);
     auto sample = [&](int accepted, double time, double wall, bool endpoint = true) {
         if (endpoint || cfg.run.history_due(accepted))
             log.sample(accepted, time, History2D{d_mp_dev, d_U, d_Tv, curv_dev.d_area, n, cfg.dx, cfg.is_neq});
         if (endpoint || cfg.run.point_due(accepted))
             points.sample(accepted, time, wall, Points2D{d_mp_dev, d_U, ov.d_U_fg, d_Tv, ov.d_Tv_fg,
                                                         n, nf, cfg.is_neq});
+        if (endpoint || cfg.run.surface_due(accepted))
+            wall_history.sample(accepted, time, {bottom, d_U, d_Tv, eval_mesh_vy(cfg, time)});
     };
     sample(step, h_time, y_wall);
     reliability::volume_cuda::Record* totals = nullptr;
@@ -1082,6 +1091,12 @@ int main(int argc, char** argv) try {
             }
             std::swap(d_U, d_U1);
         }
+
+        // Wall exchange is an implicit cell-local source. Launch only over
+        // the physical no-slip faces and preserve the transport buffer parity.
+        if (bottom.tw)
+            wall_cuda::exchange<<<(bottom.count+127)/128, 128, 0, stream>>>(
+                bottom, d_dt, cfg.use_lts ? d_dt_cell : nullptr, d_U, d_Tv);
 
         auto diffuse = [&](fick::Grid grid, const double* dt, const double* local,
                            double* u, const double* tv, double* cache) {
