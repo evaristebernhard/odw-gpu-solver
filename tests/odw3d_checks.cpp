@@ -273,6 +273,36 @@ static void donor_limit() {
     close_enough(face.q[Y0] + face.q[Y0 + 1], 1.);
 }
 
+static void vibrational_inverse() {
+    const auto mp = build_default_wu_case1_mech();
+    // Span both temperature limits and very different oscillator mixtures.
+    for (int mixture : {-1, 0, 2, 5, 8}) {
+        double y[NS]{};
+        if (mixture < 0) {
+            y[0] = .03;
+            y[2] = .22;
+            y[8] = .75;
+        } else {
+            y[mixture] = 1.;
+        }
+        float weights[NS];
+        for (int s = 0; s < NS; ++s) weights[s] = float(y[s] * mp.sp[s].R);
+        for (double tv : {100., 101., 120., 150., 200., 300., 500., 1450., 10000., 29800., 30000.}) {
+            const double energy = mixture_ev(mp, y, tv);
+            assert(energy > 0.);
+            for (double guess : {0., 100., 240., 1000., 4000., 30000.}) {
+                const double t64 = invert_Tv(mp, y, energy, guess);
+                const float t32 = invert_vibrational_energy(mp, weights, float(energy), float(guess), 800.f);
+                assert(std::abs(t64 - tv) < 1e-9 * tv);
+                assert(std::abs(t32 - tv) < 8e-6 * tv);
+            }
+        }
+    }
+    double y[NS]{};
+    y[1] = 1.; // atomic H has no vibrational modes
+    assert(invert_Tv(mp, y, 0., 300., 750.) == 750.);
+}
+
 static void mechanism_identity() {
     SimConfig cfg;
     auto mp = build_default_wu_case1_mech();
@@ -292,6 +322,7 @@ static void mechanism_identity() {
 }
 
 int main() {
+    vibrational_inverse();
     mechanism_identity();
     donor_limit();
     profiles();

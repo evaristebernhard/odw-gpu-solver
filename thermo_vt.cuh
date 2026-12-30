@@ -112,28 +112,75 @@ ODW_HD double mixture_ev(const MechParams& mp, const double Y[NS], double Tv) {
     return ev;
 }
 
-// 以已有 Tv 为初值，用混合物振动热容作导数反求温度。
-ODW_HD double invert_Tv(const MechParams& mp, const double Y[NS], double ev_target, double Tv_guess) {
-    if (ev_target <= 1e-9) return 200.0;
-    double Tv = (Tv_guess >= 150.0 && Tv_guess <= 25000.0) ? Tv_guess : 1000.0;
-    for (int it = 0; it < 8; ++it) {
-        double f = -ev_target;
-        double df = 0.0;
-        for (int s = 0; s < NS; ++s) {
-            if (Y[s] <= 0.0 || mp.sp[s].n_modes == 0) continue;
-            f += Y[s] * species_ev(mp.sp[s], Tv);
-            df += Y[s] * species_cv_vib(mp.sp[s], Tv);
-        }
-        if (df < 1e-12) break;
-        double dT = -f / df;
-        if (dT > 0.5 * Tv) dT = 0.5 * Tv;
-        if (dT < -0.5 * Tv) dT = -0.5 * Tv;
-        Tv += dT;
-        if (Tv < 100.0) Tv = 100.0;
-        if (Tv > 30000.0) Tv = 30000.0;
-        if ((dT < 0.0 ? -dT : dT) < 1e-5 * Tv) break;
+// Modal weights can be Y_s R_s or rho_s R_s as long as the target has
+// matching units. Keep the inverse bracketed even for stale, very cold
+// hints. Far from the root, log(E) is nearly linear in inverse temperature.
+template<class Real>
+ODW_HD Real invert_vibrational_energy(const MechParams& mp, const Real weight[NS], Real target,
+                                      Real hint, Real fallback) {
+    Real low = 100, high = 30000;
+    if (!mp.n_total_modes) return fallback;
+    if (!(target > 0)) {
+        for (int s = 0; s < NS; ++s)
+            if (weight[s] > 0 && mp.sp[s].n_modes) return low;
+        return fallback;
     }
-    return Tv;
+    Real tv = hint >= low && hint <= high ? hint : Real(1000);
+    constexpr Real tol = sizeof(Real) == sizeof(float) ? Real(2e-6) : Real(2e-11);
+    #pragma unroll 1
+    for (int it = 0; it < 52; ++it) {
+        Real energy = 0, slope = 0;  // slope = Tv * dE / dTv
+        #pragma unroll 1
+        for (int s = 0; s < NS; ++s) {
+            if (!(weight[s] > 0)) continue;
+            const auto& sp = mp.sp[s];
+            #pragma unroll 2
+            for (int m = 0; m < sp.n_modes; ++m) {
+                const Real theta = Real(sp.theta_v[m]), x = theta / tv;
+                if (x > 80) continue;
+                Real denom;
+                if constexpr (sizeof(Real) == sizeof(float))
+                    denom = x < .01f ? expm1f(x) : expf(x) - 1.f;
+                else
+                    denom = x < .01 ? expm1(x) : exp(x) - 1.;
+                const Real occupation = 1 / denom;
+                const Real e = weight[s] * Real(sp.g_v[m]) * theta * occupation;
+                energy += e;
+                slope += e * x * (1 + occupation);
+            }
+        }
+        const Real residual = energy - target;
+        if (fabs(residual) <= tol * target) return tv;
+        if (residual > 0) high = tv;
+        else low = tv;
+        if (high - low <= tol * tv) return (low + high) / 2;
+        Real next = (low + high) / 2;
+        // Reserve the last iterations for guaranteed bisection convergence.
+        if (it < 12 && slope > 0 && energy > 0) {
+            Real proposed;
+            if (energy > 2 * target || target > 2 * energy) {
+                Real ratio;
+                if constexpr (sizeof(Real) == sizeof(float))
+                    ratio = logf(energy) - logf(target);
+                else
+                    ratio = log(energy) - log(target);
+                proposed = tv / (1 + ratio * (energy / slope));
+            } else {
+                proposed = tv - residual * (tv / slope);
+            }
+            if (proposed > low && proposed < high) next = proposed;
+        }
+        if (fabs(next - tv) <= tol * tv) return next;
+        tv = next;
+    }
+    return tv;
+}
+
+ODW_HD double invert_Tv(const MechParams& mp, const double Y[NS], double ev_target, double Tv_guess,
+                        double fallback = 100.) {
+    double weight[NS];
+    for (int s = 0; s < NS; ++s) weight[s] = Y[s] * mp.sp[s].R;
+    return invert_vibrational_energy(mp, weight, ev_target, Tv_guess, fallback);
 }
 
 // 先从总能量中扣除动能，再按热力学模型分配内能。
@@ -173,7 +220,7 @@ ODW_HD void conserved_to_primitive(
         T = (e_int - ev - hf0_mix) / cv_tr_mix;
         if (T < 100.0) T = 100.0;
         if (T > 30000.0) T = 30000.0;
-        Tv = mp.n_total_modes ? invert_Tv(mp, Y, ev, Tv > 100.0 ? Tv : T) : T;
+        Tv = mp.n_total_modes ? invert_Tv(mp, Y, ev, Tv >= 100.0 ? Tv : T, T) : T;
         double gamma_f = 1.0 + R_mix / cv_tr_mix;
         p = rho * R_mix * T;
         a = sqrt(gamma_f * R_mix * T);

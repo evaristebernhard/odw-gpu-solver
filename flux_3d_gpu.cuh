@@ -27,40 +27,11 @@ __device__ inline F3 reflect(F3 v, F3 n, float vy, bool noslip) {
     return v - (noslip ? rel : n * dot(rel, n)) * 2.f;
 }
 
-// Newton iteration for the NEQ oscillator energy, sharing occupations
-// between energy and its derivative. Bounded steps follow invert_Tv.
-// 以旧 Tv 为初值，迭代时复用各模态能量与热容中的指数项。
+// Use the same bracketed NEQ energy inversion as the CPU and chemistry kernels.
 __device__ inline float vibrational_temperature(const Primitive& a, float hint) {
-    float target = float(a.q[Ev]);
-    if (target <= 1.e-9f)
-        return 200.f;
-    float tv = hint >= 150.f && hint <= 25000.f ? hint : 1000.f;
-#pragma unroll 1
-    for (int iter = 0; iter < 8; ++iter) {
-        float inv = 1.f / tv, residual = -target, deriv = 0;
-#pragma unroll
-        for (int s = 0; s < NS; ++s) {
-            const auto& sp = mech.sp[s];
-            float yr = float(a.q[Y0 + s]) * float(sp.R);
-#pragma unroll
-            for (int m = 0; m < 3; ++m) {
-                if (m >= sp.n_modes)
-                    break;
-                float theta = float(sp.theta_v[m]), x = theta * inv;
-                float occ = 1.f / (__expf(fminf(x, 80.f)) - 1.f);
-                float e = yr * float(sp.g_v[m]) * theta * occ;
-                residual += e;
-                deriv += e * x * (1.f + occ);
-            }
-        }
-        if (deriv < 1.e-12f * tv)
-            break;
-        float delta = fmaxf(-0.5f, fminf(0.5f, -residual / deriv)) * tv;
-        tv = fminf(30000.f, fmaxf(100.f, tv + delta));
-        if (fabsf(delta) < 1.e-5f * tv)
-            break;
-    }
-    return tv;
+    float weight[NS];
+    for (int s = 0; s < NS; ++s) weight[s] = float(a.q[Y0 + s]) * float(mech.sp[s].R);
+    return invert_vibrational_energy(mech, weight, float(a.q[Ev]), hint, float(a.q[Temp]));
 }
 
 // One thermodynamic inversion per cell. Keep the kinetic/formation energy

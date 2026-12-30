@@ -39,7 +39,7 @@ ODW_HD float fast_powf(float a, float b) {
 ODW_HD float mode_ev_f32(const SpeciesData& sp, int m, float inv_T) {
     const float theta = static_cast<float>(sp.theta_v[m]);
     const float x = theta * inv_T;
-    if (x < 40.0f)
+    if (x <= 80.0f)
         return static_cast<float>(sp.g_v[m]) * static_cast<float>(sp.R) * theta / (fast_expf(x) - 1.0f);
     return 0.0f;
 }
@@ -75,14 +75,16 @@ ODW_HD void fast_thermo_chem_f32(
     const float e_int = static_cast<float>(U[IDX_RHOE]) * inv_rho - 0.5f * (u*u + v*v);
     const float ev = is_neq ? fmaxf(static_cast<float>(U[IDX_RHOEV]) * inv_rho, 0.0f) : 0.0f;
     const float T_tr = fminf(30000.0f, fmaxf(100.0f, (e_int - ev - hf0) / fmaxf(cv_tr, 1e-12f)));
-    float Tv = 200.0f;
-    if (!is_neq || ev > 1e-3f) {
+    float Tv;
+    if (is_neq) {
+        Tv = invert_vibrational_energy(mp, rho_R, static_cast<float>(U[IDX_RHOEV]), Tv_hint_f, T_tr);
+    } else {
         Tv = (Tv_hint_f >= 100.0f && Tv_hint_f <= 30000.0f) ? Tv_hint_f : T_tr;
         // Solve per unit volume to reuse rho_R across Newton iterations.
-        const float target = is_neq ? static_cast<float>(U[IDX_RHOEV]) : rho * (e_int - hf0);
-        const float cv_base = is_neq ? 0.0f : rho * cv_tr;
+        const float target = rho * (e_int - hf0);
+        const float cv_base = rho * cv_tr;
         #pragma unroll 1
-        for (int it = 0; it < (is_neq ? 4 : 5); ++it) {
+        for (int it = 0; it < 5; ++it) {
             const float inv_Tv = 1.0f / Tv;
             float energy = cv_base * Tv, cv_T = energy;
             // Reuse each oscillator occupation for both energy and T * dE/dT.
@@ -104,15 +106,6 @@ ODW_HD void fast_thermo_chem_f32(
             }
             if (cv_T <= 1e-12f) break;
             float next = Tv + (target - energy) * (Tv / cv_T);
-            // With a stale hint, invert a single effective oscillator to avoid
-            // taking a huge Newton step on the cold, nearly flat part of E(Tv).
-            if (is_neq && (energy > 2.0f * target || target > 2.0f * energy)) {
-                // Approximate the inverse of slope = x / (1 - exp(-x)).
-                // x ~ 2*(slope-1) near one and x ~ slope at large slope.
-                const float slope = cv_T / energy;
-                const float x = fmaxf(0.01f, slope - 1.0f / slope);
-                next = Tv * x / fast_logf(1.0f + (fast_expf(x) - 1.0f) * (energy / target));
-            }
             next = fminf(30000.0f, fmaxf(100.0f, next));
             const float change = fabsf(next - Tv);
             Tv = next;

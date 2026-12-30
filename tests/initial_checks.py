@@ -92,6 +92,26 @@ def inspect(tmp, exe, dim):
     print(exe, 'initial fields, region selection and zero-step checkpoint passed', flush=True)
 
 
+def check_tv_limits(tmp, exe, dim):
+    # The point output uses the stored hint. Field output also needs to
+    # recover the correct state when starting from a generic 1000 K guess.
+    base = (BACKGROUNDS[dim] + ' --mode neq --init_only 1 --Ma1 0 --T1 1800 --out_fmt tecplot '
+            '--init_box x=0:0.002,Tv=100 --init_box x=0.002:0.004,Tv=120 '
+            '--init_box x=0.004:0.006,Tv=30000 --out limits --point_csv limits.csv ')
+    z = ',0.0001' if dim == 3 else ''
+    run(tmp, exe, base + ' '.join(f'--point_probe p{i}:{x},0.001{z}'
+                                   for i, x in enumerate((.001, .003, .005))))
+    name = 'limits_neq_init.dat' if dim == 2 else 'limits_init.dat'
+    data = read_fields(tmp / name, dim)
+    assert {round(row['Tv']) for row in data} == {100, 120, 30000}
+    with (tmp / 'limits.csv').open(newline='') as f:
+        points = list(csv.DictReader(f))
+    assert len(points) == 3
+    for point, expected in zip(points, [100, 120, 30000]):
+        near(float(point['Tv_K']), expected)
+        near(float(point['T_K']), 1800)
+
+
 def check_meshes(tmp, exe, dim):
     base = '--mode neq --T1 600 --Ma1 0 --init_only 1 --out_fmt both '
     if dim == 2:
@@ -160,4 +180,5 @@ if __name__ == '__main__':
     for dim in BACKGROUNDS:
         with tempfile.TemporaryDirectory() as tmp:
             inspect(Path(tmp), f'odw{dim}d_{opts.backend}', dim)
+            check_tv_limits(Path(tmp), f'odw{dim}d_{opts.backend}', dim)
             check_meshes(Path(tmp), f'odw{dim}d_{opts.backend}', dim)
