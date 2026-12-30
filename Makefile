@@ -71,7 +71,7 @@ $(B)odw0d_cpu $(B)odw2d_cpu $(B)odw3d_cpu:
 $(B)odw_inspect: tools/odw_inspect.cpp checkpoint_format.hpp $(B).odw-cxx
 	$(CXX) $(CXXFLAGS) $< -o "$@"
 
-$(B)odw0d_gpu: main_0d_gpu.cu reactor_gpu_options.hpp $(COMMON) $(B).odw-nvcc
+$(B)odw0d_gpu: main_0d_gpu.cu reactor_gpu_options.hpp export_h2.hpp $(COMMON) $(B).odw-nvcc
 	$(NVCC) $(MECH_FLAGS) $(NVCCFLAGS) $< -o "$@"
 
 $(B)odw2d_gpu: main_gpu_v4.cu cuda_sources.cuh cuda_species_history.cuh cuda_volume.cuh cuda_wall_2d.cuh $(ODW2D_HEADERS) curvilinear_tiled_fast.cuh overset_2d.cuh turb_tiled_fast.cuh $(B).odw-nvcc

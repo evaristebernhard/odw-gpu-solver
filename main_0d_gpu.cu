@@ -3,6 +3,7 @@
 #include <cuda_runtime.h>
 #include "chem_step_v4.cuh"
 #include "reactor_gpu_options.hpp"
+#include "export_h2.hpp"
 #include <unistd.h>
 
 namespace reactor_gpu {
@@ -102,7 +103,7 @@ template<class T> struct Buffer {
     }
 };
 
-// Publish one complete CSV. A failed condition must leave any previous
+// Publish one complete file. A failed condition must leave any previous
 // report intact, even when earlier samples have already been streamed.
 struct Output {
     std::string tmp;
@@ -230,11 +231,24 @@ int main(int argc, char** argv) try {
                      "  --inflow_Y LIST --conditions_csv FILE  id,p_Pa,T_K[,Tv_K]\n"
 #else
                      "  --phi VALUE --conditions_csv FILE  id,p_Pa,T_K,phi[,Tv_K]\n"
+                     "  --export_yaml FILE  write built-in EQ mechanism and exit (use alone)\n"
 #endif
                      "  --dt S --tend S --max_steps N --batch_steps N --ignition_dT K\n"
                      "  --out FILE --sample_every N --summary_only 0|1 --perf_json FILE\n"
                      "  --dry_run 1 checks settings, --init_only 1 writes step zero\n";
         return 0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--export_yaml") {
+#ifdef ODW_CUSTOM_MECH
+        throw std::invalid_argument("--export_yaml requires the built-in H2 mechanism");
+#else
+        if (argc != 3 || !*argv[2] || std::string(argv[2]).rfind("--", 0) == 0)
+            throw std::invalid_argument("use --export_yaml FILE alone");
+        reactor_gpu::Output output(argv[2]);
+        odw2d::export_h2_yaml(output.file);
+        output.finish(argv[2]);
+        return 0;
+#endif
     }
     return reactor_gpu::solve(reactor_gpu::Settings(argc, argv));
 } catch (const std::exception& e) {

@@ -20,6 +20,13 @@ def read(path):
 
 
 def preflight(tmp):
+    run(tmp, BIN, '--export_yaml eq.yaml')
+    gas = (tmp/'eq.yaml').read_text()
+    assert gas.count('- equation: ') == 19 and gas.count('model: NASA7') == 9
+    assert 'species: [H2, H, O2, O, OH, H2O, HO2, H2O2, N2]' in gas
+    run(tmp, BIN, '--export_yaml eq.yaml --mode eq', 'use --export_yaml FILE alone')
+    run(tmp, BIN, '--export_yaml no_such_dir/eq.yaml', 'cannot stage output')
+    assert not list(tmp.glob('*.tmp.*')) and (tmp/'eq.yaml').read_text() == gas
     conditions = tmp / 'conditions.csv'
     conditions.write_bytes((ROOT/'examples/reactors_gpu.csv').read_bytes())
     log = run(tmp, BIN, BATCH + '--dry_run 1')
