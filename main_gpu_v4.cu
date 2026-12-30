@@ -280,7 +280,7 @@ __global__ void reset_counters_kernel(int* active_cnt, int* stiff_cnt) {
 // 只筛选计算区的高温单元，每个线程束合并申请活动列表的位置。
 __global__ __launch_bounds__(256)
 void build_active_list_kernel(
-    std::size_t n, bool is_neq,
+    std::size_t n, bool is_neq, bool independent_tv,
     const double* __restrict__ U,
     const int* __restrict__ iblank_opt,
     int* __restrict__ active_idx,
@@ -303,7 +303,8 @@ void build_active_list_kernel(
         float ke_r = 0.5f * (ru * ru + rv * rv) * inv_rho;
         float ev_r = is_neq ? static_cast<float>(U[IDX_RHOEV * n + idx]) : 0.0f;
         float T_est = (static_cast<float>(U[IDX_RHOE * n + idx]) - ke_r - ev_r - hf0_r) / fmaxf(cv_tr_r, 1e-12f);
-        is_hot = !ODW_USE_REDUCED_H2_SOLVER || T_est >= 430.0f;
+        // A cold translational state can still carry excess vibrational energy.
+        is_hot = independent_tv || !ODW_USE_REDUCED_H2_SOLVER || T_est >= 430.0f;
     }
 
     unsigned mask = __ballot_sync(0xFFFFFFFFu, is_hot);
@@ -883,7 +884,7 @@ int main(int argc, char** argv) try {
     cudaStream_t stream = nullptr;
     CK(cudaStreamCreate(&stream));
 
-    init_field_kernel<<<cfl_blocks, 256, 0, stream>>>(n, cfg.T1, cfg.p1, d_U, d_Tv, d_pmax, d_time);
+    init_field_kernel<<<cfl_blocks, 256, 0, stream>>>(n, cfg.initial_tv(), cfg.p1, d_U, d_Tv, d_pmax, d_time);
     auto refresh_faces = [&]() {
         update_inlet<<<(nx + ny + 127) / 128, 128, 0, stream>>>(
             nx + ny, d_face_y, d_time, profile, base_inflow(cfg), cfg.Ly, cfg.is_neq, cfg.theta_deg,
@@ -1017,7 +1018,8 @@ int main(int argc, char** argv) try {
         if (!cfg.chem) return;
         int blks = static_cast<int>((n_cells + 255) / 256);
         reset_counters_kernel<<<1, 1, 0, stream>>>(d_active_cnt, d_stiff_cnt);
-        build_active_list_kernel<<<blks, 256, 0, stream>>>(n_cells, cfg.is_neq, U_ptr, iblank_ptr, act_idx, d_active_cnt);
+        build_active_list_kernel<<<blks, 256, 0, stream>>>(
+            n_cells, cfg.is_neq, cfg.independent_tv(), U_ptr, iblank_ptr, act_idx, d_active_cnt);
         if (taum_ptr) {
             const SSTDevice& model = foreground ? fg_sst : sst;
             compute_pasr_taum_kernel<<<persistent_blocks, 256, 0, stream>>>(

@@ -703,6 +703,7 @@ static double cfl_step(const Mesh& m, const SimConfig& cfg, const MechParams& mp
 struct Sources {
     std::vector<std::size_t> active_cells;
     size_t active=0, stiff=0;
+    bool independent_tv = false;
 
     // 分块筛选高温单元，重叠网格还要排除洞区和插值带。
     void filter(const MechParams& mp, bool neq, const Plane& U, const std::vector<int>& mask) {
@@ -727,7 +728,7 @@ struct Sources {
                 const double ke=0.5*(ru*ru+rv*rv)/std::max(rho,1e-12);
                 const double T_est=(U[IDX_RHOE*n+p]-ke-hf-(neq ? U[IDX_RHOEV*n+p]:0.))/std::max(cv,1e-12);
                 // The radical indices and cold-gas cutoff apply only to H2/air.
-                if (!ODW_USE_REDUCED_H2_SOLVER || T_est>450. || U[n+p]+U[3*n+p]+U[4*n+p]>1e-9)
+                if (independent_tv || !ODW_USE_REDUCED_H2_SOLVER || T_est>450. || U[n+p]+U[3*n+p]+U[4*n+p]>1e-9)
                     ids[used++]=p;
             }
             if (used) {
@@ -996,7 +997,8 @@ struct Overset {
         }
         U.resize(n*NVAR);
         U1.resize(n*NVAR);
-        Tv.assign(n,cfg.T1);
+        Tv.assign(n,cfg.initial_tv());
+        sources.independent_tv = cfg.independent_tv();
         pmax.assign(n,cfg.p1);
         for (int k=0; k<NVAR; ++k) std::fill_n(U.data()+k*n,n,initial[k]);
     }
@@ -1122,7 +1124,7 @@ int main(int argc, char** argv) try {
         perf.preflight();
         return 0;
     }
-    Plane U(n * NVAR), U1(n * NVAR), Tv(n, cfg.T1), pmax(n, cfg.p1), local(cfg.use_lts ? n : 0);
+    Plane U(n * NVAR), U1(n * NVAR), Tv(n, cfg.initial_tv()), pmax(n, cfg.p1), local(cfg.use_lts ? n : 0);
     for (int k = 0; k < NVAR; ++k) {
         inflow[k] = float(initial[k]);
         std::fill_n(U.data() + k * n, n, initial[k]);
@@ -1130,6 +1132,7 @@ int main(int argc, char** argv) try {
     std::vector<Cell> cells(tcfg.enabled || tcfg.noslip_wall ? n:0);
     std::vector<float> tau_m(pasr.enabled ? n:0);
     Sources sources;
+    sources.independent_tv = cfg.independent_tv();
     const bool moving=cfg.move_vy!=0 || cfg.move_amp!=0;
     std::cout << "ODW2D CPU V4 (" << (cfg.is_neq ? "NEQ":"EQ")
               << (cfg.use_diffusion && !mesh.curved() ? ", Fick-Diff":"")

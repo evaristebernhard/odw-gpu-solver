@@ -10,7 +10,7 @@ using namespace odw2d;
 namespace {
 struct Reactor {
     SimConfig gas;
-    double dt = 1e-9, tv0 = 0., rise = 400.;
+    double dt = 1e-9, rise = 400.;
     int every = 10;
     bool vt_only = false;
     std::string path = "reactor.csv";
@@ -29,22 +29,19 @@ struct Reactor {
             auto number = [&] { return SimConfig::finite_number(key, value); };
             if (key == "--out") path = value;
             else if (key == "--dt") dt = number();
-            else if (key == "--Tv1") {
-                tv0 = number();
-                if (!(tv0 >= 100 && tv0 <= 30000)) throw std::invalid_argument("invalid --Tv1");
-            } else if (key == "--ignition_dT") rise = number();
+            else if (key == "--ignition_dT") rise = number();
             else if (key == "--sample_every") every = reliability::Options::interval(key, value);
             else if (key == "--vt_only") {
                 if (value != "0" && value != "1") throw std::invalid_argument("--vt_only expects 0 or 1");
                 vt_only = value == "1";
             } else if (key == "--tend" || key == "--mode" || key == "--T1" || key == "--p1" ||
-                       key == "--chem" || key == "--phi" || key == "--inflow_Y") {
+                       key == "--Tv1" || key == "--chem" || key == "--phi" || key == "--inflow_Y") {
                 if (!gas.parse_shared(key, value)) throw std::invalid_argument("unsupported " + key);
             } else throw std::invalid_argument("unknown option " + key);
         }
         if (!(dt > 1.e-18 && gas.t_end > 1.e-18 && rise > 0 && gas.T1 >= 100 && gas.T1 <= 30000))
             throw std::invalid_argument("invalid --dt, --tend, --ignition_dT or --T1");
-        if ((tv0 || vt_only) && !gas.is_neq) throw std::invalid_argument("--Tv1 and --vt_only require --mode neq");
+        if (vt_only && !gas.is_neq) throw std::invalid_argument("--vt_only requires --mode neq");
         if (vt_only && !gas.chem) throw std::invalid_argument("--vt_only needs --chem 1");
     }
 };
@@ -52,19 +49,13 @@ struct Reactor {
 int solve(const Reactor& opts) {
     const auto& cfg = opts.gas;
     const auto mp = cfg.mechanism();
-    if (!mp.n_total_modes && (opts.tv0 || opts.vt_only))
+    if (!mp.n_total_modes && opts.vt_only)
         throw std::invalid_argument("mechanism has no vibrational modes");
     WuVtTableHost vt;
     if (cfg.is_neq && cfg.chem) vt.build(mp);
     double state[NVAR];
     compute_inflow_conserved(mp, cfg, state);
-    double hint = opts.tv0 ? opts.tv0 : cfg.T1;
-    if (opts.tv0) {
-        double ev = 0.;
-        for (int i = 0; i < NS; ++i) ev += state[i] * species_ev(mp.sp[i], hint);
-        state[IDX_RHOE] += ev - state[IDX_RHOEV];
-        state[IDX_RHOEV] = ev;
-    }
+    double hint = cfg.initial_tv();
     double steps = cfg.t_end / opts.dt;
     if (steps > std::numeric_limits<int>::max() - 1.)
         throw std::invalid_argument("too many steps, increase --dt");

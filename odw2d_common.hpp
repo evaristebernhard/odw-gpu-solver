@@ -60,6 +60,7 @@ inline int print_help(const char* program, bool three_d) {
     std::cout << "\n物理模型与时间推进\n"
                  "  --Ma1 M --p1 Pa       初始和来流马赫数、静压（基准值 7、101325 Pa）\n"
                  "  --T1 K                初始和来流温度（默认 300 K）\n"
+                 "  --Tv1 K               双温初场及来流振动温度，默认跟随局部 T\n"
 #ifdef ODW_CUSTOM_MECH
                  "  --inflow_Y CSV        按机理顺序指定组分质量分数\n"
 #else
@@ -82,9 +83,11 @@ inline int print_help(const char* program, bool three_d) {
     std::cout << "\n非均匀与非定常来流\n"
                  "  --inflow_phi_y0 A --inflow_phi_y1 B   当量比沿 y 线性变化\n"
                  "  --inflow_T_y0 A --inflow_T_y1 B       温度端点（成对设置）\n"
+                 "  --inflow_Tv_y0 A --inflow_Tv_y1 B     振动温度端点（成对设置）\n"
+                 "  --inflow_Tv_amp A     振动温度相对扰动幅值\n"
                  "  --inflow_M_y0 A --inflow_M_y1 B       马赫数端点（成对设置）\n"
                  "  --inflow_bl_delta D   入口边界层厚度\n"
-                 "  --inflow_csv 文件     首列 y_m 或 t_s，后接 p_Pa,T_K,Mach,phi\n"
+                 "  --inflow_csv 文件     首列 y_m 或 t_s，后接 p_Pa,T_K,Mach,phi[,Tv_K]\n"
                  "  --inflow_unsteady none|sin|step|pulse   无扰动、正弦、阶跃或高斯脉冲\n"
                  "  --inflow_p_amp A --inflow_T_amp A     压力、温度的相对幅值\n"
                  "  --inflow_M_amp A --inflow_phi_amp A   马赫数、当量比的相对幅值\n"
@@ -107,15 +110,22 @@ struct SimConfig {
     InflowOptions inflow;
     bool chem = NR > 0;
     double phi = 1.;
+    double Tv1 = 0.;
+    double initial_tv() const { return Tv1 > 0 ? Tv1 : T1; }
+    bool independent_tv() const { return Tv1 > 0 || inflow.independent_tv(); }
 
     MechParams mechanism() const {
 #ifdef ODW_CUSTOM_MECH
         auto mp = build_custom_mech();
         std::copy(inflow.mass_fractions.begin(), inflow.mass_fractions.end(), mp.inflow_y);
-        return mp;
 #else
-        return build_default_wu_case1_mech();
+        auto mp = build_default_wu_case1_mech();
 #endif
+        if (independent_tv() && !is_neq)
+            throw std::invalid_argument("independent Tv requires --mode neq");
+        if (independent_tv() && !mp.n_total_modes)
+            throw std::invalid_argument("mechanism has no vibrational modes for independent Tv");
+        return mp;
     }
     bool vtk = true, tecplot = false, full_out = true;
     bool write_fields() const { return vtk || tecplot; }
@@ -154,6 +164,9 @@ struct SimConfig {
         } else if (key == "--T1") {
             T1 = finite_number(key, value);
             if (T1 <= 0) throw std::invalid_argument("--T1 must be positive");
+        } else if (key == "--Tv1") {
+            Tv1 = finite_number(key, value);
+            if (Tv1 < 100 || Tv1 > 30000) throw std::invalid_argument("--Tv1 expects 100 to 30000 K");
         } else if (key == "--phi" && ODW_USE_REDUCED_H2_SOLVER) {
             phi = finite_number(key, value);
             if (phi < 0) throw std::invalid_argument("--phi must be nonnegative");
@@ -235,7 +248,7 @@ inline double eval_mesh_vy(const SimConfig& cfg, double t) {
 
 // 基准混合物的当量比为 1，剖面和时变扰动在此基础上施加。
 inline InflowValues base_inflow(const SimConfig& cfg) {
-    return {cfg.p1, cfg.T1, cfg.Ma1, cfg.phi};
+    return {cfg.p1, cfg.T1, cfg.Ma1, cfg.phi, cfg.Tv1};
 }
 inline void compute_inflow_conserved(const MechParams& mp, const SimConfig& cfg, double U_in[NVAR]) {
     inflow_conserved(mp, base_inflow(cfg), cfg.is_neq, cfg.theta_deg, U_in);

@@ -97,6 +97,37 @@ def capped(tmp, exe, dim):
     print(exe, 'step cap, clipped tail and disabled snapshots passed', flush=True)
 
 
+def hot_start(tmp, exe, dim):
+    # There is no time for transport to change the initially uniform stationary
+    # field. All four solvers must apply exactly one source update.
+    common = '--mode eq --T1 2600 --tend 1e-8'
+    run(tmp, 'odw0d_cpu', common + ' --dt 1e-8 --out cell.csv')
+    with (tmp / 'cell.csv').open() as f:
+        expected = list(csv.DictReader(f))[-1]
+    grid = '--dx 2e-4' if dim == 2 else '--nx 4 --ny 2 --nz 1'
+    base = grid + ' --Ma1 0 --theta 0 --max_steps 1 --out_fmt none --history_csv hot.csv '
+    run(tmp, exe, base + common)
+    last = rows(tmp, 'hot.csv', [0, 1])[-1]
+    assert last['time_s'] == 1e-8
+    for k in ('T_min_K', 'T_max_K'):
+        assert math.isclose(last[k], float(expected['T_K']), abs_tol=0.005), (exe, expected, last)
+
+    table = tmp / 'tv.csv'
+    table.write_text('t_s,p_Pa,T_K,Mach,phi,Tv_K\n0,101325,1200,0,1,800\n1,101325,1200,0,1,900\n')
+    thermal = base + '--mode neq --T1 1200 --Tv1 800 --chem 0 --inflow_csv tv.csv'
+    run(tmp, exe, thermal + ' --restart_save thermal')
+    for row in rows(tmp, 'hot.csv', [0, 1]):
+        assert math.isclose(row['T_max_K'], 1200, abs_tol=0.005)
+        assert math.isclose(row['max_abs_T_Tv_K'], 400, abs_tol=0.005)
+    run(tmp, exe, thermal + ' --Tv1 900 --restart_load thermal --dry_run 1', 'checkpoint inflow')
+    run(tmp, exe, thermal + ' --mode eq --dry_run 1', '--mode neq')
+    run(tmp, exe, base + '--inflow_Tv_y0 750 --dry_run 1', 'inflow_Tv')
+    run(tmp, exe, base + '--Tv1 0 --dry_run 1', '--Tv1')
+    table.write_text('t_s,p_Pa,T_K,Mach,phi,Tv_K\n0,101325,1200,0,1\n')
+    run(tmp, exe, thermal + ' --dry_run 1', 'CSV row')
+    print(exe, 'one chemical update and independent Tv passed', flush=True)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--gpu', action='store_true')
@@ -108,3 +139,4 @@ if __name__ == '__main__':
                 uniform(Path(tmp), binary, dim)
                 transient(Path(tmp), binary, dim)
                 capped(Path(tmp), binary, dim)
+                hot_start(Path(tmp), binary, dim)

@@ -163,8 +163,10 @@ inline Options parse(int argc, char** argv) {
     bool gmsh = o.kind == "gmsh";
     if (gmsh != !o.mesh_file.empty() || (gmsh && (!o.foam.empty() || !o.msh.empty())))
         throw std::invalid_argument("use --mesh_type gmsh with --mesh_file <path.msh> only");
-    for (const auto& item : o.patches.specs)
+    for (auto& item : o.patches.specs) {
         if (!initial_mach && item.second.type < Slip) s.Ma1 = 0.;
+        if (item.second.type == Inflow && !item.second.tv) item.second.tv = s.Tv1;
+    }
     if (s.Ma1 < 0 || s.p1 <= 0 || (o.kind != "hex" && o.kind != "tet" && o.kind != "gmsh") || (!o.msh.empty() && !o.foam.empty()) ||
         (o.order != 1 && o.order != 2) || (o.turb != 0 && o.turb != 2) || s.cfl <= 0 || s.cfl > 1 ||
         s.t_end <= 0 || s.snap_interval < 0 || s.move_freq < 0 || o.pasr.C_mix < 0 ||
@@ -734,6 +736,13 @@ inline int solve(const Options& o) {
     mem.plan = s.run.dry;
     Step d{};
     MechParams mp = s.mechanism();
+    bool independent_tv = s.independent_tv();
+    for (const auto& item : o.patches.specs) independent_tv |= item.second.tv > 0;
+    if (independent_tv && (!s.is_neq || !mp.n_total_modes))
+        throw std::invalid_argument("inlet tv requires --mode neq with vibrational modes");
+#ifdef __CUDACC__
+    d.independent_tv = independent_tv;
+#endif
     WuVtTableHost vt;
     if (s.chem) vt.build(mp);
 #ifdef __CUDACC__
@@ -761,7 +770,7 @@ inline int solve(const Options& o) {
             double u = inlet.u[IDX3_RHOU] / rho, v = inlet.u[IDX3_RHOV] / rho;
             kw.k = rho * inlet_k(u * u + v * v);
         }
-    double tv = s.T1, a;
+    double tv = s.initial_tv(), a;
     if (!valid(inlet, mp, d.neq)) throw reliability::divergence(0, 0, 0.);
     d.inlet = decode(mp, inlet, kw, d.neq, tv, a);
     // Copy only common settings and read-only chemistry tables before allocating grids.

@@ -23,6 +23,9 @@ The actual accepted step may be shorter due to stability, retries or a time limi
 | --- | --- | --- |
 | `--inflow_phi_y0`, `--inflow_phi_y1` | −1, −1 | H₂/air equivalence ratio, otherwise 1 |
 | `--inflow_T_y0`, `--inflow_T_y1` | −1, −1 | Temperature in K, otherwise 300 |
+| `--Tv1` | follow local T | Initial and uniform inlet vibration temperature in K, NEQ only |
+| `--inflow_Tv_y0`, `--inflow_Tv_y1` | −1, −1 | Independent NEQ vibration temperature endpoints in K |
+| `--inflow_Tv_amp` | 0 | Relative vibration temperature perturbation |
 | `--inflow_M_y0`, `--inflow_M_y1` | −1, −1 | Mach number, otherwise 7 |
 | `--inflow_bl_delta` | 0 | Layer thickness in m. Below this height multiply the velocity magnitude by `clamp(y/delta, 0.05, 1)^(1/7)` |
 | `--inflow_unsteady` | `none` | `sin`, `step`, or Gaussian `pulse` |
@@ -40,8 +43,9 @@ the velocity layer. The step is inclusive at its onset. The mixture uses
 mole proportions `2*phi H2 + O2 + 3.76 N2` and the original inflow angle.
 
 CSV input takes 1–1024 numeric rows with strictly increasing first column.
-Start the header with `y` for metres or `t` for seconds. The four value
-columns follow in the order shown below. Interpolation is linear and holds
+Start the header with `y` for metres or `t` for seconds. Four value
+columns are required. An optional sixth column named `Tv_K` sets the NEQ
+vibration temperature. Interpolation is linear and holds
 the nearest endpoint outside the sampled range.
 
 ```csv
@@ -49,6 +53,21 @@ t_s,p_Pa,T_K,Mach,phi
 0,101325,300,7,1
 0.000001,110000,350,6.8,0.9
 0.000002,101325,300,7,1
+```
+
+For a two-temperature inflow, use `--mode neq` with a mechanism that has
+vibrational modes. Static Tv inputs must lie in [100, 30000] K. With no
+independent Tv input, vibrational energy is evaluated at the final local T.
+Otherwise the inlet uses `--Tv1`, overridden first by a CSV `Tv_K` and then
+by a pair of Tv endpoints. The Tv waveform acts last. An explicit Tv also
+disables the translational cold-zone skip so V–T relaxation is not lost.
+Prescribed 3D total and mass-flow inlet patches accept `tv=800` in kelvin.
+They otherwise use `--Tv1` if set or the patch static temperature.
+
+```csv
+y_m,p_Pa,T_K,Mach,phi,Tv_K
+0,101325,1200,2,1,700
+0.003,101325,1200,2,1,950
 ```
 
 The 2D solver samples at step start and shares the boundary state between RK

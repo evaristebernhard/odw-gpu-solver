@@ -61,6 +61,11 @@ struct Inputs {
                       p.freq, p.step, p.width, p.time_series, p.count);
         for (const auto& row : c.inflow.table)
             inflow.fields(row.x, row.value.p, row.value.T, row.value.Mach, row.value.phi);
+        if (c.independent_tv()) {
+            inflow.name("Tv");
+            inflow.fields(c.Tv1, p.Tv0, p.Tv1, p.amp.Tv);
+            for (const auto& row : c.inflow.table) inflow.fields(row.value.Tv);
+        }
 #ifdef ODW_CUSTOM_MECH
         inflow.fields(mp.inflow_y);
 #endif

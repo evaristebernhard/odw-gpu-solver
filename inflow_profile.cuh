@@ -1,7 +1,7 @@
 // 按入口面中心的高度 y 和时刻 t 构造氢气与空气的来流状态。
 // 输入为基准工况、空间端点值、时间波形或一维 CSV 表。
 // 先插值再施加相对扰动，最后按边界层厚度修正马赫数。
-// 由当量比确定组分，用给定倾角分解速度，并令入口 Tv 等于 T。
+// 由当量比确定组分，用给定倾角分解速度，双温入口可独立指定 Tv。
 // 二维直接使用输出的守恒量，三维再补入展向分量。
 #pragma once
 #include "thermo_vt.cuh"
@@ -13,9 +13,10 @@
 
 namespace odw2d {
 
-// 入口的四个独立量依次为静压、静温、马赫数和当量比。
+// Tv=0 表示沿用最终的局部静温，包括剖面和时间扰动。
 struct InflowValues {
     double p, T, Mach, phi;
+    double Tv = 0;
 };
 // 同一张表的横坐标只能是高度（m）或时间（s）之一。
 struct InflowPoint {
@@ -32,6 +33,7 @@ ODW_HD double interpolate(double a, double b, double f) {
 // 剖面只保存表指针，拷到 GPU 前须将其换成设备地址。
 struct InflowProfile {
     double phi0 = -1, phi1 = -1, T0 = -1, T1 = -1, M0 = -1, M1 = -1, delta = 0;
+    double Tv0 = -1, Tv1 = -1;
     Wave wave = Wave::None;
     InflowValues amp{};
     double freq = 2e5, step = 2e-6, width = 1e-6;
@@ -40,7 +42,9 @@ struct InflowProfile {
     const InflowPoint* points = nullptr;
 
     bool unsteady() const { return time_series || wave != Wave::None; }
-    bool active() const { return count || unsteady() || delta > 0 || phi0 >= 0 || T0 >= 0 || M0 >= 0; }
+    bool active() const {
+        return count || unsteady() || delta > 0 || phi0 >= 0 || T0 >= 0 || Tv0 >= 0 || M0 >= 0;
+    }
     // 区间内用二分查找和线性插值，超出范围时保持最近端点值。
     ODW_HD InflowValues lookup(double x) const {
         int lo = 0, hi = count - 1;
@@ -56,14 +60,19 @@ struct InflowProfile {
         double f = (x - points[lo].x) / (points[hi].x - points[lo].x);
         auto a = points[lo].value, b = points[hi].value;
         return {interpolate(a.p, b.p, f), interpolate(a.T, b.T, f), interpolate(a.Mach, b.Mach, f),
-                interpolate(a.phi, b.phi, f)};
+                interpolate(a.phi, b.phi, f), interpolate(a.Tv, b.Tv, f)};
     }
     // 显式指定的端点只覆盖对应物理量，其他量保留查表值或基准值。
     ODW_HD InflowValues sample(double y, double t, double Ly, InflowValues base) const {
-        if (count) base = lookup(time_series ? t : y);
+        if (count) {
+            const double uniform_tv = base.Tv;
+            base = lookup(time_series ? t : y);
+            if (!base.Tv) base.Tv = uniform_tv;
+        }
         double r = fmin(1., fmax(0., y / Ly));
         if (phi0 >= 0) base.phi = interpolate(phi0, phi1, r);
         if (T0 >= 0) base.T = interpolate(T0, T1, r);
+        if (Tv0 >= 0) base.Tv = interpolate(Tv0, Tv1, r);
         if (M0 >= 0) base.Mach = interpolate(M0, M1, r);
         double f = 0;
         // 阶跃从 step 开始，高斯脉冲以 step 为中心、width 为标准差。
@@ -75,6 +84,7 @@ struct InflowProfile {
         }
         base.p *= 1 + amp.p * f;
         base.T *= 1 + amp.T * f;
+        base.Tv = (base.Tv > 0 ? base.Tv : base.T) * (1 + amp.Tv * f);
         base.Mach *= 1 + amp.Mach * f;
         base.phi *= 1 + amp.phi * f;
         if (delta > 0 && y < delta) base.Mach *= pow(fmin(1., fmax(0.05, y / delta)), 1. / 7.);
@@ -105,6 +115,9 @@ struct InflowOptions {
     }
 #endif
     std::vector<InflowPoint> table;
+    bool independent_tv() const {
+        return profile.Tv0 >= 0 || profile.amp.Tv != 0 || (!table.empty() && table.front().value.Tv > 0);
+    }
     InflowProfile view() const {
         auto v = profile;
         v.points = table.data();
@@ -120,15 +133,27 @@ struct InflowOptions {
         if (first == std::string::npos || (line[first] != 'y' && line[first] != 't'))
             throw std::invalid_argument("Expected y_m or t_s in first CSV column");
         profile.time_series = line[first] == 't';
+        const auto columns = std::count(line.begin(), line.end(), ',') + 1;
+        bool has_tv = columns == 6;
+        if (columns != 5 && !has_tv)
+            throw std::invalid_argument("inflow CSV expects y_m or t_s,p_Pa,T_K,Mach,phi[,Tv_K]");
+        if (has_tv) {
+            std::istringstream last(line.substr(line.rfind(',') + 1));
+            std::string name;
+            if (!(last >> name) || name != "Tv_K" || !(last >> std::ws).eof())
+                throw std::invalid_argument("sixth inflow CSV column must be Tv_K");
+        }
         table.clear();
         while (std::getline(in, line)) {
             if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
             std::istringstream row(line);
-            char a, b, c, d;
-            InflowPoint pt;
+            char a, b, c, d, e;
+            InflowPoint pt{};
             auto& v = pt.value;
             if (!(row >> pt.x >> a >> v.p >> b >> v.T >> c >> v.Mach >> d >> v.phi) || a != ',' ||
-                b != ',' || c != ',' || d != ',' || !(row >> std::ws).eof() || !std::isfinite(pt.x) ||
+                b != ',' || c != ',' || d != ',' ||
+                (has_tv && (!(row >> e >> v.Tv) || e != ',' || !(v.Tv >= 100 && v.Tv <= 30000))) ||
+                !(row >> std::ws).eof() || !std::isfinite(pt.x) ||
                 !(v.p > 0 && v.T > 0 && v.Mach >= 0 && v.phi >= 0) ||
                 (!table.empty() && pt.x <= table.back().x))
                 throw std::invalid_argument("Invalid inflow CSV row " +
@@ -170,6 +195,10 @@ struct InflowOptions {
             p.T0 = x;
         else if (key == "--inflow_T_y1")
             p.T1 = x;
+        else if (key == "--inflow_Tv_y0")
+            p.Tv0 = x;
+        else if (key == "--inflow_Tv_y1")
+            p.Tv1 = x;
         else if (key == "--inflow_M_y0")
             p.M0 = x;
         else if (key == "--inflow_M_y1")
@@ -180,6 +209,8 @@ struct InflowOptions {
             p.amp.p = x;
         else if (key == "--inflow_T_amp")
             p.amp.T = x;
+        else if (key == "--inflow_Tv_amp")
+            p.amp.Tv = x;
         else if (key == "--inflow_M_amp")
             p.amp.Mach = x;
         else if (key == "--inflow_phi_amp")
@@ -201,9 +232,13 @@ struct InflowOptions {
             p.delta < 0 || p.freq < 0)
             throw std::invalid_argument(
                 "Specify each inflow endpoint pair together with physical values");
+        if (!(p.Tv0 == -1 && p.Tv1 == -1) &&
+            !(p.Tv0 >= 100 && p.Tv0 <= 30000 && p.Tv1 >= 100 && p.Tv1 <= 30000))
+            throw std::invalid_argument("--inflow_Tv_y0 and --inflow_Tv_y1 must both be in [100,30000] K");
         auto minimum = [&](double amp) { return p.wave == Wave::Sin ? -fabs(amp) : amp; };
         if (p.wave != Wave::None && (minimum(p.amp.p) <= -1 || minimum(p.amp.T) <= -1 ||
-                                     minimum(p.amp.Mach) < -1 || minimum(p.amp.phi) < -1))
+                                     minimum(p.amp.Tv) <= -1 || minimum(p.amp.Mach) < -1 ||
+                                     minimum(p.amp.phi) < -1))
             throw std::invalid_argument("Unphysical inflow amplitude");
     }
 };
@@ -249,7 +284,7 @@ ODW_HD void inflow_conserved(const MechParams& mp, InflowValues q, bool neq, dou
     double u1 = U_mag * cos(rad);
     double v1 = -U_mag * sin(rad);
 
-    double ev1 = mixture_ev(mp, Y, q.T);
+    double ev1 = mixture_ev(mp, Y, neq && q.Tv > 0 ? q.Tv : q.T);
     double e_int = cv_tr * q.T + hf0 + ev1;
     double E1 = e_int + 0.5 * (u1 * u1 + v1 * v1);
 

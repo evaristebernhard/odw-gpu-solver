@@ -30,7 +30,7 @@ ODW_HD double inlet_k(double speed2) { return 1.5e-4 * fmax(1., speed2); }
 
 struct PatchBC {
     int type = Internal;
-    double pressure = 0, tt = 0, mdot = 0;
+    double pressure = 0, tt = 0, mdot = 0, tv = 0;
     Vec dir{};
 };
 
@@ -82,6 +82,10 @@ struct PatchOptions {
         if (type == "total_inlet" || type == "massflow_inlet") {
             bc.type = Inflow;
             bc.tt = positive("tt");
+            if (args.count("tv")) {
+                bc.tv = positive("tv");
+                check(bc.tv >= 100 && bc.tv <= 30000);
+            }
             if (type == "total_inlet") bc.pressure = positive("pt");
             else bc.mdot = positive("mdot");
             if (args.count("dir")) {
@@ -233,7 +237,7 @@ ODW_HD Primitive patch_state(const MechParams& mp, bool neq, const Primitive& in
     }
     b.q[K] = inlet_k(speed * speed);
     b.velocity(mesh + f.direction * speed);
-    b.q[Ev] = mixture_ev(mp, b.q + Y0, b.q[Temp]);
+    b.q[Ev] = mixture_ev(mp, b.q + Y0, neq && bc.tv > 0 ? bc.tv : b.q[Temp]);
     return b;
 }
 } // namespace odw3d

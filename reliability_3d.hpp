@@ -34,6 +34,10 @@ inline restart::Layout layout3d(const Options& o, const Mesh3D& m, const Overset
         for (const auto& [name, bc] : o.patches.specs) {
             inputs.boundary.name(name);
             inputs.boundary.fields(bc.type, bc.pressure, bc.tt, bc.mdot, bc.dir.x, bc.dir.y, bc.dir.z);
+            if (bc.tv > 0) {
+                inputs.boundary.name("tv");
+                inputs.boundary.fields(bc.tv);
+            }
         }
         for (auto grid : {&m, &ov.fg}) {
             hash.array(grid->points);

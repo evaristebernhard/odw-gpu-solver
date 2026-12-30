@@ -55,7 +55,7 @@ struct Step {
     gpu::Coeff* tr;
     int *hot, *stiff;
     const int* iblank;
-    bool neq, sst;
+    bool neq, sst, independent_tv;
     float cmix, kmin;
     FaceInlets faces;
     PatchView patches;
@@ -306,7 +306,7 @@ __global__ void gather_3d_kernel(Control* c, bool stage) {
     }
     Vec mom{result.u[IDX3_RHOU], result.u[IDX3_RHOV], result.u[IDX3_RHOW]};
     double thermal = result.u[IDX3_RHOE] - 0.5 * odw3d::dot(mom, mom) / rho - (d.neq ? result.u[IDX3_RHOEV] : 0.);
-    if (ODW_USE_REDUCED_H2_SOLVER && thermal < threshold)
+    if (ODW_USE_REDUCED_H2_SOLVER && !d.independent_tv && thermal < threshold)
         return;
     d.taum[i] = d.sst && d.cmix > 0 ? mixing_time(kw.w / rho, d.cmix) : 0.f;
     d.hot[atomicAdd(&c->hot, 1)] = i;

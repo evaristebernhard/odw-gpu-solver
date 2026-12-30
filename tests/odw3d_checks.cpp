@@ -24,6 +24,7 @@ static void profiles() {
     auto q = p.sample(cfg.Ly / 4, 0.25 / p.freq, cfg.Ly, base);
     close_enough(q.p, base.p * 1.2);
     close_enough(q.T, 385.);
+    close_enough(q.Tv, q.T);
     close_enough(q.Mach, 7.5 * pow(0.5, 1. / 7) * 0.8);
     close_enough(q.phi, 1.05 * 1.25);
     close_enough(p.sample(-1, 0, cfg.Ly, base).Mach, 8 * pow(0.05, 1. / 7));
@@ -43,14 +44,27 @@ static void profiles() {
     close_enough(p.sample(0, 2.5, cfg.Ly, base).T, 450);
     close_enough(p.lookup(-1).p, base.p);
     close_enough(p.lookup(4).Mach, 5);
+    base.Tv = 1200;
+    close_enough(p.sample(0, 2.5, cfg.Ly, base).Tv, 1200);
+    points[1].value.Tv = 800;
+    points[2].value.Tv = 1000;
+    close_enough(p.sample(0, 2.5, cfg.Ly, base).Tv, 900);
+    p.Tv0 = 400;
+    p.Tv1 = 800;
+    p.wave = Wave::Step;
+    p.amp.Tv = 0.1;
+    close_enough(p.sample(cfg.Ly / 2, p.step, cfg.Ly, base).Tv, 660);
 
     auto mp = build_default_wu_case1_mech();
+    q.Tv = 1200;
     for (bool neq : {false, true}) {
-        double u[NVAR], rho, y[NS], vx, vy, pressure, t = q.T, tv = q.T, sound;
+        double u[NVAR], rho, y[NS], vx, vy, pressure, t = q.T, tv = q.Tv, sound;
         inflow_conserved(mp, q, neq, cfg.theta_deg, u);
         conserved_to_primitive(mp, u, neq, rho, y, vx, vy, pressure, t, tv, sound);
         close_enough(pressure, q.p);
         close_enough(t, q.T);
+        close_enough(tv, neq ? q.Tv : q.T);
+        close_enough(u[IDX_RHOEV], rho * mixture_ev(mp, y, tv));
         close_enough(std::hypot(vx, vy) / sound, q.Mach);
         close_enough(y[0] * mp.sp[2].W / (2 * y[2] * mp.sp[0].W), q.phi);
     }
