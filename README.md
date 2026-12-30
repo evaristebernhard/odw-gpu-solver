@@ -89,7 +89,14 @@ python3 tools/odw_case.py run examples/h2_sweep.json --recover-from runs/first -
 - Recovery checks the recorded command, sweep order, binary and input paths, byte sizes and SHA-256 digests. Use the same build and case options. Only the stop controls and checkpoint frequency may change. Old manifests without file records can still be used with `--resume-from`. Recovery preflights pending jobs, including their checkpoint checks.
 - `result_dir` in `summary.csv` locates each job. A row marked `reused` points to the existing output without copying large files. Keep earlier directories for chained recovery or extension.
 
-For timings, `python3 tools/hfoam_bench.py --suite quick` starts real runs. MCUPS, loop time, cell and step counts come from each solver's performance JSON. Process time includes startup and output. Device telemetry is sampled after exit and cannot measure peak VRAM.
+Both benchmark suites select CUDA solvers only. `--plan` prints commands without a GPU or a build. `--preflight` asks each binary for cell counts and memory requirements without advancing time. Add `--bin-dir build/h2` for an isolated build.
+
+```sh
+python3 tools/hfoam_bench.py --suite quick --plan
+python3 tools/hfoam_bench.py --suite standard --preflight --out memory.json
+```
+
+Omitting both options starts timing runs. Use `--warmup 1 --repeat 3 --out times.json --md-out times.md` for the median of three independent processes following one warm-up per case. JSON keeps individual measured samples. MCUPS, loop time, cell and step counts come from each solver's performance JSON. Process time includes startup and output. Telemetry is sampled after exit and cannot measure peak VRAM. It is omitted when multiple devices make identification ambiguous.
 
 ## Mesh quality before time integration
 

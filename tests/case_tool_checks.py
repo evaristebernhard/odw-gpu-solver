@@ -269,8 +269,56 @@ class Cases(unittest.TestCase):
         self.assertEqual(run.call_count, 4)
         self.assertTrue(all('--restart_load' not in call.args[0] for call in run.call_args_list))
 
+    def test_benchmark_gpu_plan(self):
+        for suite, count in [('quick', 2), ('standard', 3)]:
+            buf = io.StringIO()
+            with patch('subprocess.run') as launch, contextlib.redirect_stdout(buf):
+                self.assertEqual(bench.main(['--bin-dir', 'missing', '--suite', suite, '--plan']), 0)
+                launch.assert_not_called()
+            jobs = json.loads(buf.getvalue())['results']
+            self.assertEqual(len(jobs), count)
+            for job in jobs:
+                self.assertTrue(Path(job['argv'][0]).name.endswith('_gpu'))
+                self.assertIn('--perf_json', job['argv'])
+
+    def test_benchmark_preflight(self):
+        def dry(cmd, **kwargs):
+            self.assertEqual(cmd[-2:], ['--dry_run', '1'])
+            text = ('dry_run binary='+Path(cmd[0]).name+' n_cells=12 est_mem_bytes=666 '
+                    'gpu_name="device 0" vram_free_mb=1024 vram_total_mb=8192')
+            return subprocess.CompletedProcess(cmd, 0, text, '')
+        out = self.work/'plan.json'
+        args = ['--preflight', '--repo', str(self.work), '--out', str(out)]
+        with patch('subprocess.run', side_effect=dry) as run, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bench.main(args), 0)
+            self.assertEqual(run.call_count, 2)
+        for row in json.loads(out.read_text())['results']:
+            self.assertEqual(row['gpu_name'], 'device 0')
+            self.assertEqual(row['steps'], 0)
+            self.assertEqual(row['est_mem_bytes'], 666)
+        with patch('subprocess.run', side_effect=fake_solver), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bench.main(args), 1)  # Missing CUDA memory and device fields.
+
+    def test_benchmark_repeat(self):
+        cases = bench.suite_cases('quick', self.work)
+        data = [dict(name='demo', binary='odw2d_gpu', status='PASS', n_cells=20, steps=10,
+                     wall_time_s=t+.5, loop_s=t, ms_per_step=100*t, mcups=1/t, solver={})
+                for t in (99, 5, 1, 3)]
+        with patch.object(bench, 'run_case', side_effect=data) as call:
+            result = bench.measure(cases[0], 1, 3)
+            self.assertEqual(len({str(x.args[3]) for x in call.call_args_list}), 4)
+        self.assertEqual(result['ms_per_step'], 300.)
+        self.assertEqual(len(result['samples']), 3)
+        self.assertEqual(result['mcups'], 1./3)
+        data[-1]['steps'] = 9
+        with patch.object(bench, 'run_case', side_effect=data):
+            self.assertEqual(bench.measure(cases[0], 1, 3)['status'], 'FAILED')
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            bench.main(['--bin-dir', str(self.work), '--plan', '--out', str(cases[0][1])])
+
+    @patch.object(bench, 'query_gpu_telemetry', new=lambda: {})
     def test_benchmark_metrics(self):
-        binary = self.work / 'odw2d_cpu'
+        binary = self.work / 'odw2d_gpu'
         binary.touch()
         with patch('subprocess.run', side_effect=fake_solver):
             result = bench.run_case('test', binary, ['--dx', '100e-6'], self.work)

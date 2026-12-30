@@ -48,6 +48,9 @@ class Sod(unittest.TestCase):
 
     def test_case_expansion(self):
         with tempfile.TemporaryDirectory() as d:
+            default = Path(d)/'default.json'
+            self.assertEqual(sod.main(['case', '--out', str(default)]), 0)
+            self.assertEqual(odw_case.load_spec(default)['solver'], 'odw2d_gpu')
             for exe in sod.SOLVERS:
                 file = Path(d) / (exe + '.json')
                 self.assertEqual(sod.main(['case', '--nx', '32', '--solver', exe, '--out', str(file)]), 0)

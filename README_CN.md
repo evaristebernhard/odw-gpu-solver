@@ -70,7 +70,14 @@ python3 tools/odw_case.py run examples/h2_sweep.json --recover-from runs/first -
 - 恢复时核对原命令、扫描顺序，以及程序和输入文件的路径、字节数和 SHA-256 摘要。保持同一套编译结果和算例设置，可调整停止条件和检查点频率。旧清单没有文件摘要时仍可用 `--resume-from`。待执行的任务会先预检，包括检查点兼容性检查。
 - 汇总表 `summary.csv` 的 `result_dir` 指向实际结果目录。`reused` 行沿用原文件，避免复制大体积流场。再次恢复或延长计算时请保留前几批的目录。
 
-`python3 tools/hfoam_bench.py --suite quick` 会实际运行基准测试。网格数、步数、循环耗时和 MCUPS 来自求解器写出的性能报告，进程总耗时另计。显卡遥测在进程退出后采集，不能代表峰值显存。
+两套基准只调用 CUDA 求解器。`--plan` 列出命令，无需显卡或已编译的程序。`--preflight` 让每个 CUDA 程序报告网格数和显存估计，全程零步。若使用独立构建目录，加 `--bin-dir build/h2`。
+
+```bash
+python3 tools/hfoam_bench.py --suite quick --plan
+python3 tools/hfoam_bench.py --suite standard --preflight --out memory.json
+```
+
+省略这两个选项会实际计时。可用 `--warmup 1 --repeat 3 --out times.json --md-out times.md` 在每个配置预热一次后，汇总三次独立进程的中位数。JSON 保留每次正式测量。网格数、步数、循环耗时和 MCUPS 来自求解器，进程总耗时另计。显卡遥测在进程退出后采集，不能代表峰值显存。多卡时省略无法对应到当前设备的遥测。
 
 ## 网格质量预检
 

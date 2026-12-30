@@ -226,7 +226,7 @@ def main(argv=None):
             cmd.add_argument('--tau', type=float, default=.2,
                              help='time in units of domain length / sqrt(p_left / rho_left)')
         if action == 'case':
-            cmd.add_argument('--solver', choices=SOLVERS, default='odw2d_cpu')
+            cmd.add_argument('--solver', choices=SOLVERS, default='odw2d_gpu')
     args = parser.parse_args(argv)
     try:
         if args.action == 'compare':
