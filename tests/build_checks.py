@@ -40,6 +40,23 @@ class IsolatedBuild(unittest.TestCase):
                                f'NVCC={compiler}', *args], cwd=self.dir, env=env,
                               text=True, capture_output=True, timeout=30)
         self.assertEqual(proc.returncode == 0, success, proc.stdout + proc.stderr)
+        return proc.stdout
+
+    def test_check_scopes(self):
+        (self.dir / 'tests').mkdir()
+        for name in ('odw3d_checks.cpp', 'eq_checks.cu', 'fick_checks.cpp'):
+            (self.dir / 'tests' / name).touch()
+        (self.dir / 'tools/odw_inspect.cpp').touch()
+        for target in ('check-build', 'check-gpu-build', 'check-quick', 'check-quick-gpu', 'check', 'check-gpu'):
+            plan = self.make('-n', target)
+            gpu = 'gpu' in target
+            self.assertIn('mesh_quality_checks.py', plan)
+            self.assertEqual('main_gpu_v4.cu' in plan, gpu)
+            self.assertEqual('tests/motion_checks.py' in plan, 'build' not in target)
+            self.assertEqual('tests/reactor_checks.py' in plan, target in ('check', 'check-gpu'))
+            if 'build' not in target:
+                self.assertEqual('for backend in cpu gpu;' in plan, gpu)
+            self.make('-n', target, 'MECH=air.yaml', success=False)
 
     def test_directories(self):
         self.make('all', 'odw0d_cpu')

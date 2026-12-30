@@ -98,7 +98,7 @@ clean:
 # These tests assume the built-in H2 mechanism. The mechanism generator has
 # separate tests that build custom targets in temporary directories.
 ifneq ($(strip $(MECH)),)
-ifneq ($(filter check check-gpu check-build check-gpu-build check-reference odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks,$(MAKECMDGOALS)),)
+ifneq ($(filter check check-gpu check-quick check-quick-gpu check-build check-gpu-build check-reference odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks,$(MAKECMDGOALS)),)
 $(error Unset MECH for the built-in H2 checks)
 endif
 endif
@@ -139,30 +139,30 @@ check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks eq_checks_cpu fick_check
 	$(PYTHON) tools/odw_case.py check examples/h2_sweep.json --backend cpu --bin-dir "$(BUILD_DIR)"
 	$(BUILD_DIR)/odw3d_cpu --nx 12 --ny 6 --nz 2 --mode neq --inflow_csv examples/thermal_inlet.csv --dry_run 1
 
-check check-gpu: check-build
+# Bounded cold-flow regressions, no chemistry and at most 12 steps per process.
+.PHONY: check-quick check-quick-gpu
+check-quick: check-build
+check-quick-gpu: check-gpu-build
+check-quick check-quick-gpu:
+	@set -e; for backend in cpu $(if $(filter check-quick-gpu,$@),gpu); do \
+	    echo "Short inert checks ($$backend)"; \
+	    $(PYTHON) tests/point_checks.py --advance --backend $$backend; \
+	    $(PYTHON) tests/motion_checks.py --backend $$backend; \
+	    $(PYTHON) tests/peak_checks.py --backend $$backend; \
+	    $(PYTHON) tests/inlet_table_checks.py --advance --backend $$backend; \
+	    $(PYTHON) tests/control_checks.py --advance --backend $$backend; \
+	    $(PYTHON) tests/batch_checks.py --backend $$backend; \
+	    $(PYTHON) tests/surface_checks.py --advance --backend $$backend; \
+	    $(PYTHON) tests/fick_solver_checks.py --backend $$backend; \
+	    $(PYTHON) tests/transport_checks.py --backend $$backend; \
+	done
+
+check: check-quick
+check-gpu: check-quick-gpu
+check check-gpu:
 	$(PYTHON) tests/reactor_checks.py
 	$(PYTHON) tests/restart_checks.py $(if $(filter check-gpu,$@),--gpu)
 	$(PYTHON) tests/history_checks.py $(if $(filter check-gpu,$@),--gpu)
-	$(PYTHON) tests/point_checks.py --advance
-	$(if $(filter check-gpu,$@),$(PYTHON) tests/point_checks.py --advance --backend gpu)
-	$(PYTHON) tests/motion_checks.py
-	$(if $(filter check-gpu,$@),$(PYTHON) tests/motion_checks.py --backend gpu)
-	$(PYTHON) tests/peak_checks.py
-	$(if $(filter check-gpu,$@),$(PYTHON) tests/peak_checks.py --backend gpu)
-	$(PYTHON) tests/inlet_table_checks.py --advance
-	$(if $(filter check-gpu,$@),$(PYTHON) tests/inlet_table_checks.py --advance --backend gpu)
-	$(PYTHON) tests/control_checks.py --advance
-	$(if $(filter check-gpu,$@),$(PYTHON) tests/control_checks.py --advance --backend gpu)
-	$(PYTHON) tests/batch_checks.py
-	$(if $(filter check-gpu,$@),$(PYTHON) tests/batch_checks.py --backend gpu)
-	$(PYTHON) tests/surface_checks.py --advance
-	$(if $(filter check-gpu,$@),$(PYTHON) tests/surface_checks.py --advance --backend gpu)
-	$(PYTHON) tests/fick_solver_checks.py
-	$(if $(filter check-gpu,$@),$(PYTHON) tests/fick_solver_checks.py --backend gpu)
-	$(PYTHON) tests/transport_checks.py
-	$(if $(filter check-gpu,$@),$(PYTHON) tests/transport_checks.py --backend gpu)
-
-check-gpu: check-gpu-build
 
 .PHONY: check-gpu-build
 check-gpu-build: odw2d_gpu odw3d_gpu eq_checks_gpu check-build

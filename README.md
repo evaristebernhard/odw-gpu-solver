@@ -45,9 +45,11 @@ The default build writes to the source directory. Use a separate `BUILD_DIR` for
 
 | Target | Scope with the built-in H₂ mechanism |
 | --- | --- |
-| `make check-tools` | Python unit tests for the case runner, build rules and Sod reference |
+| `make check-tools` | Python unit tests for the case runner, offline reports, build rules and Sod reference |
 | `make check-build` | CPU compilation, C++ unit tests and case preflight without a flow time loop |
 | `make check-gpu-build` | Also build and preflight CUDA executables on a machine with a GPU |
+| `make check-quick` | CPU setup checks plus inert flow tests of up to 12 steps each |
+| `make check-quick-gpu` | CPU and GPU setup checks plus the same short inert flow tests on both backends |
 | `make check` | Also run small CPU reactor, restart and history tests |
 | `make check-gpu` | Include 2D and 3D CUDA runs in the small tests |
 | `make check-reference` | Optional 0D comparison using Cantera, NumPy, SciPy and PyYAML |

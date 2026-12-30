@@ -28,9 +28,11 @@ done
 
 | 命令 | 内置氢气机理的检查范围 |
 | --- | --- |
-| `make check-tools` | 算例工具、编译规则和 Sod 参考解的 Python 单元测试 |
+| `make check-tools` | 算例工具、离线报告、编译规则和 Sod 参考解的 Python 单元测试 |
 | `make check-build` | 编译 CPU 程序、检查 C++ 核心函数、预检算例，不进入流场时间循环 |
 | `make check-gpu-build` | 在有显卡的机器上追加 CUDA 编译和预检 |
+| `make check-quick` | CPU 编译和预检，加上每次最多 12 步、关闭反应的短回归 |
+| `make check-quick-gpu` | CPU 和 GPU 的编译、预检及上述短回归 |
 | `make check` | 追加小规模 CPU 反应器、续算和历史记录测试 |
 | `make check-gpu` | 在小规模测试中加入二维和三维 CUDA 运行 |
 | `make check-reference` | 可选的零维对照，需要 Cantera、NumPy、SciPy 和 PyYAML |
