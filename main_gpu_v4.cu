@@ -480,7 +480,7 @@ void chem_tier2_stiff_kernel(
 __global__ __launch_bounds__(256)
 void cfl_and_smokefoil_kernel(
     std::size_t n, bool is_neq, bool use_diff, double le_override,
-    double cfl, double dt_max, double dx_uniform, double wy_mesh,
+    double cfl, double dt_max, double dx_uniform, double wy_mesh, float speed_bound,
     const double* __restrict__ d_hmin_opt, const fick::Metric* __restrict__ diffusion,
     const double* __restrict__ U,
     double* __restrict__ Tv_hint,
@@ -529,7 +529,7 @@ void cfl_and_smokefoil_kernel(
         const float a = sqrtf((1.0f + R_mix / cv_sound) * R_mix * T);
         if (static_cast<double>(p) > p_max[idx]) p_max[idx] = static_cast<double>(p);
         const float h = static_cast<float>(d_hmin_opt ? d_hmin_opt[idx] : dx_uniform);
-        float spd = fabsf(u) + fabsf(v - static_cast<float>(wy_mesh)) + 2.0f * a;
+        float spd = fabsf(u) + fabsf(v - static_cast<float>(wy_mesh)) + speed_bound + 2.0f * a;
         if (use_diff) {
             const float bound = diffusion ? fmaxf(4.f / h, h * float(diffusion[idx].stiffness)) : 4.f / h;
             float d_spd = bound * static_cast<float>(max_species_diffusivity(rho, T, le_override));
@@ -698,9 +698,9 @@ int main(int argc, char** argv) try {
     tcfg.i_wedge = wedge_start(nx, cfg.dx, curv_host, cfg.wedge_x);
     tcfg.top_outflow = cfg.top_outflow;
     double inv_dx = 1.0 / cfg.dx;
-    bool moving = (std::fabs(cfg.move_vy) > 0.0 || std::fabs(cfg.move_amp) > 0.0);
-    bool harmonic_moving = (std::fabs(cfg.move_amp) > 0.0);
-    if (harmonic_moving) use_graph = false; // harmonic wy(t) varies per batch
+    const bool harmonic_moving = cfg.harmonic_motion();
+    const bool moving = cfg.move_vy != 0. || harmonic_moving;
+    if (harmonic_moving) use_graph = false; // speed now varies every step
     if (cfg.max_steps > 0 && sync_batch > cfg.max_steps) sync_batch = cfg.max_steps;
     if (harmonic_moving && sync_batch > 20) sync_batch = 20;
 
@@ -942,9 +942,10 @@ int main(int argc, char** argv) try {
     status.step = step;
     CK(cudaMemcpy(failure, &status, sizeof(status), cudaMemcpyHostToDevice));
     if (history && !step) transfer(cp.previous, false, history);
-    auto update_cfl = [&](double wy) {
+    auto update_cfl = [&]() {
         cfl_and_smokefoil_kernel<<<cfl_blocks, 256, 0, stream>>>(
-            n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dt_max, cfg.dx, wy,
+            n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dt_max, cfg.dx,
+            cfg.move_vy, float(cfg.oscillatory_speed_bound()),
             use_curv ? curv_dev.d_hmin : nullptr, diffusion,
             d_U, d_Tv, d_pmax, d_dt_cell, d_bdt, d_bT, d_bdT);
         update_dt_device_kernel<<<1, 256, 0, stream>>>(cfl_blocks, d_bdt, d_bT, d_bdT, d_dt, d_stats3);
@@ -1033,8 +1034,9 @@ int main(int argc, char** argv) try {
     };
 
     // Enqueues 1 full timestep with ZERO-COPY pointer swaps!
-    // 一个完整时间步包含对流、可选输运、网格交换和源项，每十步重算 CFL。
+    // 一个完整时间步包含对流、可选输运、网格交换和源项。
     auto enqueue_one_step = [&](float wy_f) {
+        tcfg.set_wall_velocity(wy_f);
         clip_step();
         // Replay reads the actual device clock even inside a ten-step graph.
         // 非定常入口每步刷新一次，两次 RK 计算共用同一组面值。
@@ -1109,6 +1111,7 @@ int main(int argc, char** argv) try {
         // 每个子步开始前由背景填前景边缘，全部子步完成后回填背景。
         if (cfg.use_overset) {
             int fg_blocks = static_cast<int>((ov.fg_size() + 255) / 256);
+            ov.vy_fg = wy_f;
             scale_dt_kernel<<<1, 1, 0, stream>>>(d_dt, 1.0 / ov_substeps, d_dt_fg);
             for (int sub = 0; sub < ov_substeps; ++sub) {
                 overset_interp_bg_to_fg_kernel<<<fg_blocks, 256, 0, stream>>>(
@@ -1122,6 +1125,7 @@ int main(int argc, char** argv) try {
                     const int fx = ov.fg_nx, fy = ov.fg_ny;
                     const dim3 blocks((fx+BX-1)/BX, (fy+BY-1)/BY);
                     const TransportFrame frame{ov.d_fg_iblank, float(ov.cos_a), float(ov.sin_a)};
+                    fg_tcfg.set_wall_velocity(wy_f, frame);
                     sst_step_cartesian_tiled_kernel<<<blocks, blk_conv, 0, stream>>>(
                         fx, fy, 1.0/ov.fg_dx, cfg.is_neq, fg_tcfg, false, d_dt_fg, nullptr,
                         d_mp_dev, ov.d_U_fg, fg_sst.d_ywall, fg_sst.k_in, fg_sst.omega_in,
@@ -1237,15 +1241,13 @@ int main(int argc, char** argv) try {
         cp.save(cfg.run.save);
     };
 
-    // The CFL step is constant for ten updates. Read the new reduction before
-    // replay, so an increase in dt cannot leave extra steps in the graph.
+    // Recompute CFL every harmonic step or every ten fixed-speed steps.
     while (control.running()) {
-        double wy_now = moving ? eval_mesh_vy(cfg, h_time) : 0.0;
         if (history && step) {
             if (cfg.use_lts) check_state();
             if (!status.clipped) transfer(cp.previous, false, history);
         }
-        update_cfl(wy_now);
+        update_cfl();
         CK(cudaMemcpyAsync(h_stats3, d_stats3, sizeof(h_stats3), cudaMemcpyDeviceToHost, stream));
         check_state();
         double dt = h_stats3[0];
@@ -1255,7 +1257,8 @@ int main(int argc, char** argv) try {
         // double additions, including the shortened last step. A partial
         // graph would change ping-pong parity, so submit its tail directly.
         const double prev_time = h_time;
-        const int limit = std::min(10, (cfg.max_steps ? cfg.max_steps : INT_MAX) - step);
+        const int limit = std::min(harmonic_moving ? 1 : 10,
+                                   (cfg.max_steps ? cfg.max_steps : INT_MAX) - step);
         int batch = 0;
         double last_dt = dt;
         while (batch < limit && h_time < cfg.t_end) {
@@ -1270,19 +1273,20 @@ int main(int argc, char** argv) try {
             // an interior event need individual launches and a partial readback.
             double time = prev_time;
             for (int b = 1; b <= batch; ++b) {
-                enqueue_one_step(static_cast<float>(wy_now));
-                time += std::min(dt, cfg.t_end - time);
+                const double accepted_dt = std::min(dt, cfg.t_end - time);
+                enqueue_one_step(static_cast<float>(mean_mesh_vy(cfg, time, accepted_dt)));
+                time += accepted_dt;
                 if (b < batch && (cp.due(cfg.run, step + b) || cfg.run.sample_due(step + b))) {
                     check_state();
                     if (cfg.run.sample_due(step + b))
-                        sample(step + b, time, y_wall + wy_now * (time - prev_time), false);
+                        sample(step + b, time, mesh_displacement(cfg, time), false);
                     if (cp.due(cfg.run, step + b))
-                        checkpoint(step + b, time, y_wall + wy_now * (time - prev_time));
+                        checkpoint(step + b, time, mesh_displacement(cfg, time));
                 }
             }
         }
         step += batch;
-        y_wall += wy_now * (h_time - prev_time);
+        y_wall = mesh_displacement(cfg, h_time);
         control.accepted(step, h_time, wall0);
         if (control.running() && (cp.due(cfg.run, step) || cfg.run.sample_due(step))) {
             check_state();

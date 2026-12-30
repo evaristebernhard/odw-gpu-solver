@@ -164,6 +164,7 @@ inline Options parse(int argc, char** argv) {
             throw std::invalid_argument("unknown option or invalid value: " + key + " " + value);
     }
     s.validate_inflow();
+    s.validate_motion();
     bool gmsh = o.kind == "gmsh";
     if (gmsh != !o.mesh_file.empty() || (gmsh && (!o.foam.empty() || !o.msh.empty())))
         throw std::invalid_argument("use --mesh_type gmsh with --mesh_file <path.msh> only");
@@ -173,7 +174,7 @@ inline Options parse(int argc, char** argv) {
     }
     if (s.Ma1 < 0 || s.p1 <= 0 || (o.kind != "hex" && o.kind != "tet" && o.kind != "gmsh") || (!o.msh.empty() && !o.foam.empty()) ||
         (o.order != 1 && o.order != 2) || (o.turb != 0 && o.turb != 2) || s.cfl <= 0 || s.cfl > 1 ||
-        s.t_end <= 0 || s.snap_interval < 0 || s.move_freq < 0 || o.pasr.C_mix < 0 ||
+        s.t_end <= 0 || s.snap_interval < 0 || o.pasr.C_mix < 0 ||
         !std::isfinite(o.pasr.C_mix) || s.out_prefix.empty())
         throw std::invalid_argument("invalid mesh, scheme, time or output parameters");
     return o;
@@ -584,8 +585,7 @@ inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, 
         for (int i = 0; i < n; ++i)
             data.rows[i][output::Schlieren] = schlieren(m, i, data);
     data.check();
-    double freq = 6.28318530717958647692 * s.move_freq;
-    double dy = s.move_vy * time + (freq > 0 ? s.move_amp * (1. - cos(freq * time)) / freq : 0.);
+    const double dy = mesh_displacement(s, time);
     if (s.vtk) write_vtk_unstructured_3d(stem + ".vtk", m, data, dy);
     if (s.tecplot)
         dat.unstructured(foreground ? "Foreground_Overset" : "Background", TecplotMesh(m), dy, data);

@@ -4,10 +4,7 @@
 #include "surface_integral_3d.hpp"
 
 namespace odw3d {
-inline double mesh_displacement(const SimConfig& s, double time) {
-    const double freq = 6.28318530717958647692 * s.move_freq;
-    return s.move_vy * time + (freq > 0 ? s.move_amp * (1. - cos(freq * time)) / freq : 0.);
-}
+using odw2d::mesh_displacement;
 
 struct PlaneProbe {
     string name;

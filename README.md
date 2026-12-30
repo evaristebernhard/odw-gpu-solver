@@ -142,6 +142,12 @@ Use `name:x,y,z` in 3D. Coordinates and the optional maximum distance are in met
 
 The first and last states are always included. The default interval is 100 accepted background steps, independent of the history and checkpoint intervals. Replayed steps are skipped. The case runner accepts a `point_probe` list and generates `points.csv`. See the [2D](examples/initial_regions.json) and [3D](examples/thermal_inlet.yaml) examples.
 
+### Moving grids and walls
+
+`--move_vy V --move_amp A --move_freq f` translates both grids along y with velocity `V + A sin(2π f t)`. V and A are velocities in m/s. The frequency f is in Hz. Zero frequency leaves only V. Probes follow the selected cell. Both 2D and 3D field coordinates and probes use the analytic displacement at the reported time.
+
+2D ALE fluxes use the mean grid velocity over each accepted step. Harmonic motion updates CFL every step with an upper bound that includes the amplitude and disables ten-step CUDA Graph replay. Constant speeds still support graph replay. No-slip stresses use relative velocities and the energy update includes wall work. Use `--dt_max` to control phase resolution and global time stepping for unsteady results. Local time stepping targets steady convergence. Checkpoints made with the old 2D harmonic integrator are incompatible.
+
 ## 3D boundary and section histories
 
 ```bash

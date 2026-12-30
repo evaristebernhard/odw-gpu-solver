@@ -134,6 +134,8 @@ check check-gpu: check-build
 	$(PYTHON) tests/history_checks.py $(if $(filter check-gpu,$@),--gpu)
 	$(PYTHON) tests/point_checks.py --advance
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/point_checks.py --advance --backend gpu)
+	$(PYTHON) tests/motion_checks.py
+	$(if $(filter check-gpu,$@),$(PYTHON) tests/motion_checks.py --backend gpu)
 	$(PYTHON) tests/control_checks.py --advance
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/control_checks.py --advance --backend gpu)
 	$(PYTHON) tests/batch_checks.py

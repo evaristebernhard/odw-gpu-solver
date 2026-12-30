@@ -82,6 +82,7 @@ inline Options2D parse_options_2d(int argc, char** argv) {
         else throw std::invalid_argument("Unknown option " + arg);
     }
     cfg.validate_inflow();
+    cfg.validate_motion();
     if (cfg.use_overset && !cfg.grid_file.empty())
         throw std::invalid_argument("--overset requires a Cartesian background and cannot be combined with --grid");
     if (mode > 2 || cfg.snap_interval < 0 || !std::isfinite(pasr.C_mix)

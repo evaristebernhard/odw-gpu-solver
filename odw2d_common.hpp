@@ -247,6 +247,16 @@ struct SimConfig {
     double move_vy = 0.0;       // --move_vy <m/s> constant y-normal mesh velocity
     double move_amp = 0.0;      // --move_amp <m/s> harmonic wall velocity amplitude
     double move_freq = 0.0;     // --move_freq <Hz> harmonic frequency
+    bool harmonic_motion() const { return move_amp != 0. && move_freq != 0.; }
+    double oscillatory_speed_bound() const { return harmonic_motion() ? std::abs(move_amp) : 0.; }
+    void validate_motion() const {
+        if (!(move_freq >= 0.) || !std::isfinite(6.28318530717958647692 * move_freq) ||
+            !std::isfinite(6.28318530717958647692 * move_freq * t_end))
+            throw std::invalid_argument("invalid --move_freq or oscillation phase");
+        const double peak = std::abs(move_vy) + oscillatory_speed_bound();
+        if (!(peak <= std::numeric_limits<float>::max()) || !std::isfinite(peak * t_end))
+            throw std::invalid_argument("invalid --move_vy or --move_amp");
+    }
     // Pointwise Plot3D structured curvilinear grid import
     std::string grid_file = ""; // --grid <file.xyz>
     // 2D Structured Overset (Chimera) foreground subgrid
@@ -269,6 +279,20 @@ struct SimConfig {
 inline double eval_mesh_vy(const SimConfig& cfg, double t) {
     constexpr double TWO_PI = 6.28318530717958647692;
     return cfg.move_vy + cfg.move_amp * std::sin(TWO_PI * cfg.move_freq * t);
+}
+
+// Use the integrated velocity over an accepted step for 2D ALE fluxes.
+// This form avoids subtracting two nearly equal cosines near t=0.
+inline double mean_mesh_vy(const SimConfig& cfg, double t, double dt) {
+    if (!cfg.harmonic_motion()) return cfg.move_vy;
+    const double omega = 6.28318530717958647692 * cfg.move_freq;
+    const double half = (0.5 * omega) * dt;
+    const double sinc = half == 0. ? 1. : std::sin(half) / half;
+    return cfg.move_vy + cfg.move_amp * std::sin(omega * t + half) * sinc;
+}
+
+inline double mesh_displacement(const SimConfig& cfg, double time) {
+    return time * mean_mesh_vy(cfg, 0., time);
 }
 
 // 基准混合物的当量比为 1，剖面和时变扰动在此基础上施加。

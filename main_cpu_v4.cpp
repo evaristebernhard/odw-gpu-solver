@@ -298,13 +298,13 @@ struct Cell {
 };
 
 static inline Gradient gradient(const std::vector<Cell>& cells, const Neighbors& nb,
-                                float sx, float sy, bool wall, bool noslip, float wy) {
+                                float sx, float sy, bool wall, bool noslip, const GpuTurbConfig& cfg) {
     const auto& l=cells[nb.l].q;
     const auto& r=cells[nb.r].q;
     const auto& b=cells[nb.b].q;
     const auto& t=cells[nb.t].q;
-    return {(r.u-l.u)*sx, (t.u-(wall && noslip ? -b.u:b.u))*sy,
-            (r.v-l.v)*sx, (t.v-(wall ? 2*wy-b.v:b.v))*sy,
+    return {(r.u-l.u)*sx, (t.u-(wall && noslip ? 2*cfg.wall_u-b.u:b.u))*sy,
+            (r.v-l.v)*sx, (t.v-(wall ? 2*cfg.wall_v-b.v:b.v))*sy,
             (r.rho-l.rho)*sx, (t.rho-b.rho)*sy};
 }
 
@@ -358,7 +358,7 @@ struct SST {
     // Match the two tiled GPU discretizations. Curved grids use shared,
     // bounded face diffusion. Cartesian grids use the local five-point stencil.
     template<bool Curved>
-    void advance(const Mesh& m, std::vector<Cell>& cells, const GpuTurbConfig& cfg, float wy) {
+    void advance(const Mesh& m, std::vector<Cell>& cells, const GpuTurbConfig& cfg) {
         const int nx=m.nx, ny=m.ny;
         #pragma omp parallel for schedule(static)
         for (int j=0; j<ny; ++j) {
@@ -368,7 +368,7 @@ struct SST {
                 const Neighbors b(p,i,j,nx,ny);
                 float sx=(Curved && (!i || i==nx-1) ? 1.f:0.5f)/c.h;
                 float sy=(Curved && (!j || j==ny-1) ? 1.f:0.5f)/c.h;
-                const auto g=gradient(cells,b,sx,!j ? 0.5f/c.h:sy,!j,cfg.noslip_at(i),wy);
+                const auto g=gradient(cells,b,sx,!j ? 0.5f/c.h:sy,!j,cfg.noslip_at(i),cfg);
                 auto& a=local[p];
                 const float k=k_arr[p], w=w_arr[p], rho=c.q.rho, y=std::max(c.y,1e-9f);
                 a.S=g.strain();
@@ -478,8 +478,9 @@ static inline float limited_flux(float f, float mass, float heat, float mu, floa
 // 先恢复单元状态并更新涡黏度，再逐面累加应力、热流和组分通量。
 template<bool Curved>
 static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParams& mp,
-                           bool neq, const GpuTurbConfig& cfg, SST& sst, std::vector<Cell>& cells,
+                           bool neq, GpuTurbConfig cfg, SST& sst, std::vector<Cell>& cells,
                            const Plane& Tv, const Plane& U, Plane& out) {
+    cfg.set_wall_velocity(wy,m.frame);
     const int nx=m.nx, ny=m.ny;
     const size_t n=m.n;
     const bool use_sst=!sst.k_arr.empty();
@@ -493,7 +494,7 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
         c.h=m.h(p);
         c.y=m.wall(p);
     }
-    if (use_sst) sst.advance<Curved>(m,cells,cfg,wy);
+    if (use_sst) sst.advance<Curved>(m,cells,cfg);
 
     const float invPr=1.f/float(cfg.Pr_t), invSc=1.f/float(cfg.Sc_t);
     #pragma omp parallel for schedule(static)
@@ -507,13 +508,13 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
                 const float area=m.grid.area[p];
                 const float di=(i && i+1<nx ? 0.5f:1.f)/area;
                 const float dj=((j || wall) && j+1<ny ? 0.5f:1.f)/area;
-                const auto g=gradient(cells,nb,di,dj,wall,cfg.noslip_at(i),wy);
+                const auto g=gradient(cells,nb,di,dj,wall,cfg.noslip_at(i),cfg);
                 const auto a=mean_face(m,p,false), b=mean_face(m,p,true);
                 c.grad={a.x*g.ux+b.x*g.uy,a.y*g.ux+b.y*g.uy,
                         a.x*g.vx+b.x*g.vy,a.y*g.vx+b.y*g.vy,
                         a.x*g.rx+b.x*g.ry,a.y*g.rx+b.y*g.ry};
             } else {
-                c.grad=gradient(cells,nb,0.5f/c.h,0.5f/c.h,!j,cfg.noslip_at(i),wy);
+                c.grad=gradient(cells,nb,0.5f/c.h,0.5f/c.h,!j,cfg.noslip_at(i),cfg);
             }
             if (!use_sst)
                 c.mut=algebraic(c.q.rho,c.lam,c.h,c.y,c.grad,c.q.a,cfg);
@@ -550,10 +551,11 @@ static void turbulent_step(const Mesh& m, TimeStep dt, float wy, const MechParam
                 float coeff=mu/c.y;
                 if constexpr (Curved)
                     coeff=mu*limited_flux(c.dt*f.len/c.y,mass,mass*c.q.cv,mu,K,c.D);
-                const float un=(u*f.x+(v-wy)*f.y)/3.f;
-                mx-=coeff*(u+un*f.x);
-                my-=coeff*(v-wy+un*f.y);
-                E+=wy*my;
+                const float du=u-cfg.wall_u, dv=v-cfg.wall_v;
+                const float un=(du*f.x+dv*f.y)/3.f;
+                mx-=coeff*(du+un*f.x);
+                my-=coeff*(dv+un*f.y);
+                E+=cfg.wall_u*mx+cfg.wall_v*my;
             }
 
             const Neighbors nb(p,i,j,nx,ny);
@@ -649,7 +651,7 @@ static void species_diffusion_cpu(fick::Grid grid, double dt, const double* loca
 }
 
 // 按局部网格尺度和相对速度求稳定步长，同时记录压力峰值。
-static double cfl_step(const Mesh& m, const SimConfig& cfg, const MechParams& mp, double wy,
+static double cfl_step(const Mesh& m, const SimConfig& cfg, const MechParams& mp,
                        const Plane& U, Plane& Tv, Plane& pmax, Plane& local) {
     double dt=std::numeric_limits<double>::max();
     #pragma omp parallel for schedule(static) reduction(min:dt)
@@ -658,7 +660,7 @@ static double cfl_step(const Mesh& m, const SimConfig& cfg, const MechParams& mp
         if (!cfg.is_neq) Tv[p]=q.T;
         pmax[p]=std::max(pmax[p],q.rho*q.R*q.T);
         const double h=m.h(p);
-        double speed=std::abs(q.u)+std::abs(q.v-wy)+2*q.a;
+        double speed=std::abs(q.u)+std::abs(q.v-cfg.move_vy)+cfg.oscillatory_speed_bound()+2*q.a;
         if (cfg.use_diffusion) {
             const double bound = m.curved() ? std::max(4./h, h*m.diffusion[p].stiffness) : 4./h;
             speed=std::max(speed, bound*max_species_diffusivity(q.rho,q.T,cfg.lewis_num));
@@ -1220,11 +1222,11 @@ int main(int argc, char** argv) try {
     // A local step can hit tend before the global minimum does.
     bool clipped = false;
     while (control.running()) {
-        if (!cfg.run.save.empty() && !clipped && step % 10 == 0) transfer(cp.previous, false);
-        const double wy=eval_mesh_vy(cfg,t);
         // Use the GPU's ten-step CFL cadence except when mesh speed varies.
-        if (step%10==0 || cfg.move_amp!=0)
-            cfl_dt=cfl_step(mesh,cfg,mp,wy,U,Tv,pmax,local);
+        if (step%10==0 || cfg.harmonic_motion()) {
+            if (!cfg.run.save.empty() && !clipped) transfer(cp.previous, false);
+            cfl_dt=cfl_step(mesh,cfg,mp,U,Tv,pmax,local);
+        }
         const double remaining=cfg.t_end-t;
         const double global=std::min(cfl_dt,remaining);
         if (cfg.use_lts)
@@ -1234,6 +1236,7 @@ int main(int argc, char** argv) try {
             }
         if (!(global>0 && std::isfinite(global) && t+global>t))
             throw std::runtime_error("Invalid CFL time step");
+        const double wy=mean_mesh_vy(cfg,t,global);
         const TimeStep dt{global,cfg.use_lts ? local.data():nullptr};
         // 定常剖面只在首步采样，非定常剖面每步更新一次。
         if (profile.active() && (step == first || profile.unsteady())) {
@@ -1272,7 +1275,7 @@ int main(int argc, char** argv) try {
             sources.advance(mp,vt,cfg.is_neq,dt,U,Tv,tau_m,pasr.kappa_min,step+1,t);
         }
         t=global>=remaining ? cfg.t_end:t+global;
-        y_wall+=wy*global;
+        y_wall=mesh_displacement(cfg,t);
         ++step;
         validate(U, Tv, sst);
         if (nf) validate(ov.U, ov.Tv, ov.sst);

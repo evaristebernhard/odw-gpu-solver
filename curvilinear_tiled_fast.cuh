@@ -287,7 +287,7 @@ __global__ __launch_bounds__(CTBX * CTBY) void sst_step_curvilinear_tiled_kernel
         const float sy_vel = !j && ny > 1 ? 0.5f/h : sy;
         const float ux = (q.u[nb.r]-q.u[nb.l])*sx, vx = (q.v[nb.r]-q.v[nb.l])*sx;
         const float uy = (q.u[nb.t] - (!j && tcfg.noslip_at(i) ? -q.u[nb.b] : q.u[nb.b]))*sy_vel;
-        const float vy = (q.v[nb.t] - (!j ? -q.v[nb.b] : q.v[nb.b]))*sy_vel;
+        const float vy = (q.v[nb.t] - (!j ? 2.f*tcfg.wall_v-q.v[nb.b] : q.v[nb.b]))*sy_vel;
         const float rho = q.rho[p], k = fmaxf(sk[p], 1e-12f), w = fmaxf(sw[p], 1e-6f);
         local.S = sqrtf(2.0f*(ux*ux+vy*vy) + (uy+vx)*(uy+vx));
         local.W = fabsf(vx-uy);
@@ -510,7 +510,7 @@ __global__ __launch_bounds__(CTBX * CTBY) void turbulent_viscous_curvilinear_til
         const float dj = ((j || wall) && j+1 < ny ? 0.5f : 1.0f)/s.area[c];
         const float ui = di*(q.u[nb.r]-q.u[nb.l]), vi = di*(q.v[nb.r]-q.v[nb.l]);
         const float uj = dj*(q.u[nb.t]-(wall ? -q.u[nb.b] : q.u[nb.b]));
-        const float vj = dj*(q.v[nb.t]-(wall ? -q.v[nb.b] : q.v[nb.b]));
+        const float vj = dj*(q.v[nb.t]-(wall ? 2.f*tcfg.wall_v-q.v[nb.b] : q.v[nb.b]));
         const float ux = si.x*ui + sj.x*uj, uy = si.y*ui + sj.y*uj;
         const float vx = si.x*vi + sj.x*vj, vy = si.y*vi + sj.y*vj;
         const float R = s.ux[c], cv = s.cv[c], lam = s.lam[c];
@@ -553,9 +553,12 @@ __global__ __launch_bounds__(CTBX * CTBY) void turbulent_viscous_curvilinear_til
         // 无滑移底壁按法向壁距估算应力，绝热条件下不加导热项。
         if (nj < 0) {
             const float f = limit_q(s.dt[c]*len/wall_h, mass, mass*s.cv[c], mu, kappa[c], D);
-            const float un = (u*ax+v*ay)/3.0f;
+            const float dv = v - tcfg.wall_v;
+            const float un = (u*ax+dv*ay)/3.0f;
+            const double fy = -double(f*mu*(dv+un*ay));
             mx -= double(f*mu*(u+un*ax));
-            my -= double(f*mu*(v+un*ay));
+            my += fy;
+            E += tcfg.wall_v * fy;
             continue;
         }
         const int b = c + dir*(jf ? inner : 1), bp = p + dir*(jf ? wide : 1);

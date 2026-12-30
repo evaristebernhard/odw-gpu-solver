@@ -39,6 +39,12 @@ struct GpuTurbConfig {
     bool noslip_wall = false;
     bool top_outflow = false;
     int i_wedge = 0;
+    float wall_u = 0.f, wall_v = 0.f;  // velocity in the stencil's local axes
+    void set_wall_velocity(float wy, TransportFrame frame = {}) {
+        wall_u = 0.f;
+        wall_v = wy;
+        frame.local(wall_u, wall_v);
+    }
 
     ODW_HD bool noslip_at(int i) const { return noslip_wall && i >= i_wedge; }
     ODW_HD bool sst_inlet(int i, int j, int ny) const {

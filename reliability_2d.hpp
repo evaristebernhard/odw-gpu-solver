@@ -94,6 +94,9 @@ inline restart::Layout layout2d(const Options2D& o, int nx, int ny, int fx, int 
         // Older executables silently omitted diffusion on Plot3D and the
         // foreground grid and used a different Cartesian face update.
         if (c.use_diffusion) inputs.model.fields(uint32_t(2));
+        // Older harmonic runs froze ALE speed for a GPU batch and integrated
+        // wall position with the initial velocity of each interval.
+        if (c.harmonic_motion()) inputs.model.fields(uint32_t(0x414c4502));
         if (g.area.empty()) hash.add(&c.dx, sizeof(double));
         hash.array(g.x_node);
         hash.array(g.y_node);

@@ -155,8 +155,8 @@ void turbulent_viscous_step_tiled_kernel(
         T = fminf(fmaxf(T, 100.0f), 30000.0f);
         // 底壁虚单元按无滑移或滑移条件反射速度。
         if (wall_ghost) {
-            if (tcfg.noslip_at(ci)) u = -u;
-            v = -v;
+            if (tcfg.noslip_at(ci)) u = 2.f * tcfg.wall_u - u;
+            v = 2.f * tcfg.wall_v - v;
         }
         s_rho[ly][lx] = rho;
         s_u  [ly][lx] = u;
@@ -288,9 +288,9 @@ void turbulent_viscous_step_tiled_kernel(
         float dvdy_f = (dj[dir] != 0) ? ((vN - vC) * ny_f * inv_dx_f) : (0.5f * (s_dvdy[gy][gx] + s_dvdy[ngy][ngx]));
 
         if (is_wall) {
-            u_f = 0.0f; v_f = 0.0f;
-            dudy_f = uC * (2.0f * inv_dx_f);
-            dvdy_f = vC * (2.0f * inv_dx_f);
+            u_f = tcfg.wall_u; v_f = tcfg.wall_v;
+            dudy_f = (uC - u_f) * (2.0f * inv_dx_f);
+            dvdy_f = (vC - v_f) * (2.0f * inv_dx_f);
             dudx_f = 0.0f; dvdx_f = 0.0f;
         }
 
@@ -421,8 +421,8 @@ void sst_step_cartesian_tiled_kernel(
         const float a = sqrtf((1.0f + R_mix / cv_sound) * R_mix * T);
         // 壁外速度只用于近壁梯度，取值与壁面滑移选项一致。
         if (gj < 0) {
-            if (tcfg.noslip_at(ci)) u = -u;
-            v = -v;
+            if (tcfg.noslip_at(ci)) u = 2.f * tcfg.wall_u - u;
+            v = 2.f * tcfg.wall_v - v;
         }
         s_rho[ly][lx] = rho;
         s_u  [ly][lx] = u;
