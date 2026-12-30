@@ -70,6 +70,26 @@ python3 tools/odw_case.py run examples/h2_sweep.json --recover-from runs/first -
 
 `python3 tools/hfoam_bench.py --suite quick` 会实际运行基准测试。网格数、步数、循环耗时和 MCUPS 来自求解器写出的性能报告，进程总耗时另计。显卡遥测在进程退出后采集，不能代表峰值显存。
 
+## 网格质量预检
+
+```bash
+python3 gen_plot3d_sample.py channel.xyz --nx 60 --ny 30
+./odw2d_cpu --grid channel.xyz --mesh_quality 1 --dry_run 1
+./odw3d_cpu --msh tests/odw3d_mixed.msh --max_cell_ratio 3 --max_nonorth_deg 15 --dry_run 1
+python3 tools/odw_case.py init examples/overset_preview.json --out-dir runs/grid
+python3 tools/odw_report.py runs/grid -o grid.html --view quality
+```
+
+四个求解器均支持 `--mesh_quality 1`。预检只输出每个网格块的 `mesh_quality={...}`。初始化或求解时，若指定了 `--perf_json`，文件里还会有 `mesh_quality` 数组。批次工具将同样的结构保存在各任务的清单内。重叠网格分开统计背景和前景，含洞区。两块的总面积或总体积不能相加当作物理域大小。
+
+| 可选阈值 | 定义 |
+|---|---|
+| `--min_cell_h` | 最小允许尺度，单位 m。二维用面积除以最长边，三维用体积除以最大面面积 |
+| `--max_nonorth_deg` | 内面法向与从 owner 到 neighbour 的单元中心连线之间的最大允许夹角，范围 0 到 180 度 |
+| `--max_cell_ratio` | 共用内面的两单元中较大的面积或体积除以较小值，允许上限至少为 1 |
+
+默认不设额外阈值。指定任一阈值会自动开启报告，超限时在输出场文件前退出并给出单元编号。长度与比值的判断允许约 `1e-12` 相对舍入误差，角度允许 `1e-10` 度。闭合误差为各单元外向面矢量之和的模除以周长或表面积。各块编号从 0 开始，二维按 `j*nx+i` 编号，三维用读入后的内部编号。无内面时单元对记为 `-1`，角度与比值的占位值分别为 0 和 1。上述示例的阈值仅用于演示。
+
 ## 零步预览与局部初场
 
 ```bash

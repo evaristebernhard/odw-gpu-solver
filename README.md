@@ -87,6 +87,26 @@ python3 tools/odw_case.py run examples/h2_sweep.json --recover-from runs/first -
 
 For timings, `python3 tools/hfoam_bench.py --suite quick` starts real runs. MCUPS, loop time, cell and step counts come from each solver's performance JSON. Process time includes startup and output. Device telemetry is sampled after exit and cannot measure peak VRAM.
 
+## Mesh quality before time integration
+
+```bash
+python3 gen_plot3d_sample.py channel.xyz --nx 60 --ny 30
+./odw2d_cpu --grid channel.xyz --mesh_quality 1 --dry_run 1
+./odw3d_cpu --msh tests/odw3d_mixed.msh --max_cell_ratio 3 --max_nonorth_deg 15 --dry_run 1
+python3 tools/odw_case.py init examples/overset_preview.json --out-dir runs/grid
+python3 tools/odw_report.py runs/grid -o grid.html --view quality
+```
+
+All four solvers can emit one `mesh_quality={...}` line per block. A dry run only prints the data. A preview or run also records the array under `mesh_quality` in the optional performance JSON and the batch manifest. Each block includes holes. Overlap areas or volumes are counted in each block, so the sum cannot be used as the physical domain measure.
+
+Optional limits enable diagnostics and reject the grid before field output. Examples above illustrate usage. No extra thresholds apply by default.
+
+* `--min_cell_h` sets the minimum length in metres, computed as area over longest edge in 2D or volume over largest face in 3D.
+* `--max_nonorth_deg` bounds the angle from the owner-outward face normal to the owner-to-neighbour centre vector on interior faces, in [0, 180] degrees.
+* `--max_cell_ratio` bounds the larger-to-smaller adjacent cell area or volume ratio. The limit must be at least 1.
+
+Comparisons allow relative roundoff of about `1e-12` in lengths and ratios and `1e-10` degrees in angles. Relative closure is the norm of the sum of outward face vectors divided by perimeter or surface area. IDs are zero-based per block, using `j*nx+i` in 2D and internal cell order in 3D. With no interior faces both pairs are `-1` and angle and ratio use 0 and 1 as placeholders.
+
 ## Inspect initial regions without taking a time step
 
 ```bash

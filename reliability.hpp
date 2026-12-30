@@ -1,5 +1,6 @@
 #pragma once
 #include "mech_data.cuh"
+#include "mesh_quality.hpp"
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -19,6 +20,7 @@
 
 namespace reliability {
 struct Options {
+    mesh_quality::Limits quality;
     std::string save, load, perf, history, point_csv, stop_file, surface_csv;
     std::vector<std::string> inputs, point_specs;
     bool dry = false, init_only = false, conservation = false;
@@ -118,6 +120,7 @@ struct Options {
     }
 
     bool parse(const std::string& key, const std::string& value) {
+        if (quality.parse(key, value)) return true;
         if (key == "--grid" || key == "--inflow_csv" || key == "--mesh_file" ||
             key == "--msh" || key == "--bc_file")
             inputs.push_back(value);
@@ -226,6 +229,7 @@ struct RunControl {
 };
 
 struct Performance {
+    mesh_quality::Reports meshes;
     const char* binary;
     size_t cells, bytes;
     static constexpr double MB = 1.e6;
@@ -271,11 +275,12 @@ struct Performance {
             << ",\n  \"wall_s\": " << seconds
             << ",\n  \"ms_per_step\": " << (steps ? seconds * 1000 / steps : 0.)
             << ",\n  \"mcups\": " << (seconds > 0 ? updates / seconds / 1.e6 : 0.)
-            << ",\n  \"est_mem_mb\": " << bytes / MB
+            << ",\n  \"est_mem_mb\": " << bytes / MB;
 #ifdef __CUDACC__
-            << ",\n  \"gpu_name\": " << std::quoted(device.name) << ",\n  \"vram_total_mb\": " << total / MB
+        out << ",\n  \"gpu_name\": " << std::quoted(device.name) << ",\n  \"vram_total_mb\": " << total / MB;
 #endif
-            << "\n}\n";
+        if (!meshes.entries.empty()) out << ",\n  \"mesh_quality\": [" << meshes.entries << "]";
+        out << "\n}\n";
         out.close();
         if (!out) throw std::runtime_error("cannot write performance JSON " + path);
     }

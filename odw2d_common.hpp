@@ -102,6 +102,7 @@ inline int print_help(const char* program, bool three_d) {
                  "  --stop_file 文件 --wall_limit_s 秒    检测到标志文件或达到运行时长则正常收尾\n"
                  "  --history_csv 文件 --history_every N   运行历史，默认每 100 步采样\n"
                  "  --dry_run 0|1 --perf_json 文件\n"
+                 "  --mesh_quality 0|1 [--max_nonorth_deg 角度] [--max_cell_ratio 比值] [--min_cell_h 米]\n"
                  "  --init_only 0|1        仅导出初始或读入状态，不推进时间\n"
                  "  --point_probe 名称:x,y[,z] --point_csv 文件   最近的有效单元，可重复\n"
                  "  --point_every N --point_max_dist M   采样间隔步数和可选最大距离（米）\n"

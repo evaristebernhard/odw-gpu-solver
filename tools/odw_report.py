@@ -165,6 +165,41 @@ def safe_file(folder, name):
     return item if item.is_file() else None
 
 
+def mesh_quality(blocks, where, cell_count):
+    """Validate solver metrics and zero-based IDs before embedding a report."""
+    if not isinstance(blocks, list) or len(blocks) not in (1, 2):
+        raise ValueError(f'{where}: expected one or two mesh blocks')
+    results = []
+    for name, block in zip(('bg', 'fg'), blocks):
+        if not isinstance(block, dict) or block.get('grid') != name or block.get('dimension') not in (2, 3):
+            raise ValueError(f'{where}: invalid mesh block {name}')
+        out = {'grid': name, 'dimension': block['dimension']}
+        for key in ('cells', 'boundary_faces', 'interior_faces', 'min_h_cell', 'max_closure_cell',
+                    'max_nonorth_owner', 'max_nonorth_neighbour', 'max_ratio_owner', 'max_ratio_neighbour'):
+            if type(block.get(key)) is not int:
+                raise ValueError(f'{where}: invalid integer {key}')
+            out[key] = block[key]
+        if out['cells'] < 1 or out['boundary_faces'] < 0 or out['interior_faces'] < 0:
+            raise ValueError(f'{where}: invalid mesh counts')
+        for key in ('min_h_cell', 'max_closure_cell', 'max_nonorth_owner', 'max_nonorth_neighbour',
+                    'max_ratio_owner', 'max_ratio_neighbour'):
+            absent = not out['interior_faces'] and not key.endswith('_cell')
+            if not (out[key] == -1 if absent else 0 <= out[key] < out['cells']):
+                raise ValueError(f'{where}: invalid cell index {key}')
+        for key in ('total_measure', 'min_measure', 'max_measure', 'min_h_m', 'max_closure_rel',
+                    'max_nonorth_deg', 'max_cell_ratio'):
+            out[key] = number(block.get(key), where)
+        if not (0 < out['min_measure'] <= out['max_measure'] <= out['total_measure']
+                and out['min_h_m'] > 0 and out['max_closure_rel'] >= 0
+                and 0 <= out['max_nonorth_deg'] <= 180 and out['max_cell_ratio'] >= 1):
+            raise ValueError(f'{where}: invalid mesh quality')
+        results.append(out)
+    if len({b['dimension'] for b in results}) != 1 or (
+            cell_count is not None and sum(b['cells'] for b in results) != cell_count):
+        raise ValueError(f'{where}: inconsistent mesh blocks')
+    return results
+
+
 def read_results(folder, entry, points, cells):
     perf = safe_file(folder, 'perf.json')
     if perf:
@@ -173,6 +208,8 @@ def read_results(folder, entry, points, cells):
             raise ValueError(f'{perf}: invalid metrics')
         entry['solver'] = Path(str(data.get('binary', ''))).name
         set_metrics(entry, data, perf)
+        if 'mesh_quality' in data:
+            entry['quality'] = mesh_quality(data['mesh_quality'], perf, entry.get('n_cells'))
     for key, filename in LOGS.items():
         path = safe_file(folder, filename)
         if path:
@@ -284,6 +321,11 @@ def select_view(data, view, field):
     if not view:
         return
     jobs = data['cases']
+    if view == 'quality':
+        if field or not jobs[0].get('quality'):
+            raise ValueError('--view quality requires mesh diagnostics and takes no --field')
+        data['view'] = view
+        return
     if view == 'cases':
         keys = {'n_cells', 'final_step', 'final_time', 'wall_s', 'ms_per_step', 'mcups', 'est_mem_mb'}
         available = {k for k in keys if len(jobs) > 1 and any(k in job for job in jobs)}
@@ -303,7 +345,7 @@ def main(argv=None):
     parser.add_argument('folder', type=Path, help='batch directory or one solver output directory')
     parser.add_argument('-o', '--output', type=Path, required=True, help='new .html or .json file')
     parser.add_argument('--title', help='display title (defaults to the input directory name)')
-    parser.add_argument('--view', choices=('zones', 'points', 'surfaces', 'history', 'cases'),
+    parser.add_argument('--view', choices=('zones', 'points', 'surfaces', 'history', 'quality', 'cases'),
                         help='initial tab for the first case')
     parser.add_argument('--field', help='initial variable in --view, e.g. p_Pa for points')
     parser.add_argument('--max-points', type=int, default=512, help='sample limit per signal, including extrema')

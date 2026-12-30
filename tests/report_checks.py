@@ -20,6 +20,25 @@ class TestReport(unittest.TestCase):
         self.root = self.base / 'batch'
         self.root.mkdir()
 
+    def test_quality_counts_ids_and_preview(self):
+        block = dict(grid='bg', dimension=2, cells=2, interior_faces=1, boundary_faces=6,
+                     total_measure=3, min_measure=1, max_measure=2, min_h_m=.5, min_h_cell=0,
+                     max_closure_rel=0, max_closure_cell=0, max_nonorth_deg=45, max_nonorth_owner=0,
+                     max_nonorth_neighbour=1, max_cell_ratio=2, max_ratio_owner=0, max_ratio_neighbour=1)
+        path = self.root / 'perf.json'
+        path.write_text(json.dumps(dict(mesh_quality=[block], n_cells=2)))
+        data = report.collect(self.root)
+        report.select_view(data, 'quality', None)
+        self.assertEqual(data['cases'][0]['quality'], [block])
+        self.assertIn('"view":"quality"', report.render(data, True))
+        with self.assertRaises(ValueError):
+            report.select_view(data, 'quality', 'total_measure')
+        for edit in (dict(min_h_cell=2), dict(cells=3), dict(max_nonorth_deg=-1),
+                     dict(max_ratio_neighbour=-1), dict(grid='fg'), dict(min_h_m=float('nan'))):
+            path.write_text(json.dumps(dict(mesh_quality=[{**block, **edit}], n_cells=2)))
+            with self.assertRaises(ValueError):
+                report.collect(self.root)
+
     def test_envelope_preserves_observations(self):
         for bound in (6, 7, 10, 11, 128, 513):
             series = report.Envelope(bound)

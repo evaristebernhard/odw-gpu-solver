@@ -52,7 +52,7 @@ $(B).odw-nvcc: FORCE | $(B)
 	@printf '%s\n' "$(NVCC) $(NVCCFLAGS) $(ODW3D_GPU_FLAGS)" | cmp -s - "$@" || printf '%s\n' "$(NVCC) $(NVCCFLAGS) $(ODW3D_GPU_FLAGS)" > "$@"
 
 COMMON := mech_data.cuh thermo_vt.cuh chem_step_v4.cuh pasr_tci.cuh odw2d_common.hpp \
-          initial_conditions.hpp inflow_profile.cuh reliability.hpp $(MECH_HEADER) $(B).odw-mech
+          initial_conditions.hpp inflow_profile.cuh reliability.hpp mesh_quality.hpp $(MECH_HEADER) $(B).odw-mech
 FLOW_HEADERS := tecplot_writer.hpp checkpoint_format.hpp restart_io.hpp pressure_history.hpp run_history.hpp point_probe.hpp
 ODW2D_HEADERS := $(COMMON) $(FLOW_HEADERS) snapshot_2d.hpp options_2d.hpp reliability_2d.hpp \
                  flux_hllc_fast.cuh diffusion_fick.cuh fick_transport_2d.cuh curvilinear_grid.cuh \
@@ -129,6 +129,7 @@ check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks eq_checks_cpu fick_check
 	$(BUILD_DIR)/eq_checks_cpu
 	$(BUILD_DIR)/fick_checks
 	$(PYTHON) tests/preflight_checks.py
+	$(PYTHON) tests/mesh_quality_checks.py
 	$(PYTHON) tests/control_checks.py
 	$(PYTHON) tests/initial_checks.py
 	$(PYTHON) tests/point_checks.py
@@ -168,6 +169,7 @@ check-gpu-build: odw2d_gpu odw3d_gpu eq_checks_gpu check-build
 	$(PYTHON) tests/inspect_checks.py --backend gpu
 	$(BUILD_DIR)/eq_checks_gpu
 	$(PYTHON) tests/preflight_checks.py --backend gpu
+	$(PYTHON) tests/mesh_quality_checks.py --backend gpu
 	$(PYTHON) tests/control_checks.py --backend gpu
 	$(PYTHON) tests/initial_checks.py --backend gpu
 	$(PYTHON) tests/point_checks.py --backend gpu

@@ -1048,6 +1048,10 @@ int main(int argc, char** argv) try {
     sst.kin = options.kin;
     sst.win = options.win;
     const Mesh mesh(cfg);
+    mesh_quality::Reports meshes;
+    const auto& limits = cfg.run.quality;
+    if (limits.enabled())
+        meshes.add("bg", mesh_quality::structured(mesh.grid, mesh.nx, mesh.ny, cfg.dx), limits);
     tcfg.i_wedge=wedge_start(mesh.nx, cfg.dx, mesh.grid, cfg.wedge_x);
     tcfg.top_outflow=cfg.top_outflow;
     const size_t n=mesh.n;
@@ -1065,6 +1069,8 @@ int main(int argc, char** argv) try {
     if (mode == 2 && !cfg.run.dry) sst.init(n);
     if (cfg.use_overset) ov.init(mesh,cfg,initial,sst,tcfg,pasr);
     const size_t nf = size_t(ov.grid.nx) * ov.grid.ny;
+    if (nf && limits.enabled())
+        meshes.add("fg", mesh_quality::uniform(ov.grid.nx, ov.grid.ny, ov.dx), limits);
     auto grid_bytes = [](const CurvilinearGridHost& g) {
         return (2 * g.x_node.size() + 5 * g.area.size() + 3 * (g.Sxi.size() + g.Sxj.size())) * sizeof(double);
     };
@@ -1086,6 +1092,7 @@ int main(int argc, char** argv) try {
     reliability::PointLog points(cfg.run, 2);
     reliability::Performance perf("odw2d_cpu", n + nf,
                                   bytes + points.bytes() + reliability::History::bytes(cfg.run, n));
+    perf.meshes = std::move(meshes);
     cp.initialize(cfg);
     auto fg_centre = [&](size_t i, double& x, double& y) { x = ov.grid.xc[i]; y = ov.grid.yc[i]; };
     locate_points_2d(points, cfg, mesh.grid, mesh.nx, n, nf, fg_centre, [&](size_t i, bool fg) {

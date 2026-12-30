@@ -778,6 +778,11 @@ inline int solve(const Options& o) {
     std::cout << "cells=" << m.ncells << " faces=" << m.nfaces
               << " boundary=" << std::count(m.neighbour.begin(), m.neighbour.end(), -1)
               << " volume=" << std::accumulate(m.V.begin(), m.V.end(), 0.) << std::endl;
+    mesh_quality::Reports meshes;
+    if (s.run.quality.enabled()) {
+        meshes.add("bg", mesh_quality::unstructured(m), s.run.quality);
+        if (o.ov.enabled) meshes.add("fg", mesh_quality::unstructured(ov.fg), s.run.quality);
+    }
     PatchLayout layout(m, o.patches, s.inflow.profile.active());
     Storage mem;
     mem.plan = s.run.dry;
@@ -924,6 +929,7 @@ inline int solve(const Options& o) {
                                   bytes + points.bytes() + reliability::History::bytes(s.run, m.ncells));
     std::cout << "OpenMP threads=" << omp_get_max_threads() << std::endl;
 #endif
+    perf.meshes = std::move(meshes);
     if (mem.plan) {
         perf.preflight();
         return 0;

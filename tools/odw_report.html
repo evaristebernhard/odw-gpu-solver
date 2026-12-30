@@ -42,6 +42,11 @@ aside strong{font-size:16px}.reading{font-size:25px;font-weight:640;margin:8px 0
 .tbl{overflow:auto;margin-top:12px}table{border-collapse:collapse;width:100%;font-size:14px;text-align:left}
 th{background:#eff4f7;font-weight:550;color:#475f76;font-size:13px}td,th{padding:11px;border-bottom:1px solid #e4ebef;white-space:nowrap}
 td.num,th.num{text-align:right;font-family:var(--mono)}
+.mesh td:not(:first-child),.mesh th:not(:first-child){text-align:right}
+@media(max-width:600px){
+  .tbl.mesh td,.tbl.mesh th{font-size:12px;padding:9px 4px}
+  .mesh td:first-child,.mesh th{white-space:normal;overflow-wrap:anywhere}
+}
 tbody tr:hover{background:#f4f9fb}td button{border:0;padding:4px 7px;min-height:24px;font-family:var(--mono);color:var(--teal)}
 .bars{display:grid;gap:11px;margin:20px 0 24px}
 .bar-row{display:grid;grid-template-columns:minmax(85px,17%) 1fr minmax(95px,17%);gap:12px;align-items:center;font:14px var(--mono)}
@@ -100,7 +105,7 @@ function dropdown(root,label,entries,value,change){
 }
 function tabNames(){
   return {zones:t('二维场','2D fields'),points:t('测点','Points'),surfaces:t('边界与截面','Surfaces'),
-    history:t('全域历史','History'),cases:t('批次对比','Batch')};
+    history:t('全域历史','History'),quality:t('网格质量','Mesh quality'),cases:t('批次对比','Batch')};
 }
 function status(j){
   if(j.reason==='init_only')return t('初场预览','Initial state');
@@ -153,6 +158,7 @@ function render(){
   const heading=el('h2'),meta=el('p','muted');head.append(heading,meta);tools.append(head,controls);view.append(tools);
   const ui={view,heading,meta,controls};
   if(state.tab==='zones')fieldView(ui);
+  else if(state.tab==='quality')qualityView(ui);
   else if(state.tab==='cases')batchView(ui);
   else if(state.tab)signalView(ui);
   else{
@@ -291,6 +297,35 @@ function table(root,labels,rows){
     body.append(row);
   }
   tbl.append(body);wrap.append(tbl);root.append(wrap);
+}
+function qualityView(ui){
+  const blocks=job().quality,volume=blocks[0].dimension===3,unit=volume?'m³':'m²';
+  ui.heading.textContent=t('网格几何检查','Grid geometry');
+  ui.meta.textContent=t('单元编号从 0 开始。相邻单元对按面法向从 owner 指向 neighbour。',
+    'Cell indices start at zero. Each interior pair follows its face normal from owner to neighbour.');
+  const labels=blocks.map(q=>q.grid==='bg'?t('背景网格','Background'):t('前景网格','Foreground'));
+  const pair=(q,key)=>q.interior_faces?q[key+'_owner']+' → '+q[key+'_neighbour']:'—';
+  const rows=[
+    [t('单元数','Cells'),q=>integer(q.cells)],
+    [t('内面数','Interior faces'),q=>integer(q.interior_faces)],
+    [t('边界面数','Boundary faces'),q=>integer(q.boundary_faces)],
+    [t(volume?'总体积':'总面积',volume?'Total volume':'Total area')+' / '+unit,q=>q.total_measure],
+    [t(volume?'最小体积':'最小面积',volume?'Min. volume':'Min. area')+' / '+unit,q=>q.min_measure],
+    [t(volume?'最大体积':'最大面积',volume?'Max. volume':'Max. area')+' / '+unit,q=>q.max_measure],
+    [t('最小尺度 h / m','Min. h / m'),q=>q.min_h_m],
+    [t('最小尺度单元','Cell with min. h'),q=>String(q.min_h_cell)],
+    [t('最大非正交角 / °','Max. non-orthogonality / °'),q=>q.interior_faces?q.max_nonorth_deg:null],
+    [t('最大角度单元对','Pair at max. angle'),q=>pair(q,'max_nonorth')],
+    [t(volume?'最大相邻体积比':'最大相邻面积比',volume?'Max. volume ratio':'Max. area ratio'),q=>q.interior_faces?q.max_cell_ratio:null],
+    [t('最大比值单元对','Pair at max. ratio'),q=>pair(q,'max_ratio')],
+    [t('最大相对闭合误差','Max. relative closure error'),q=>q.max_closure_rel],
+    [t('最大闭合误差单元','Cell at max. closure error'),q=>String(q.max_closure_cell)]];
+  table(ui.view,[t('指标','Metric'),...labels],rows.map(([k,f])=>[k,...blocks.map(f)]));
+  ui.view.querySelector('.tbl').classList.add('mesh');
+  ui.view.append(el('p','hint',t('h 为面积除以最长边，或体积除以最大面面积。非正交角取内面法向与相邻单元中心连线的夹角。',
+    'h uses area divided by longest edge or volume divided by largest face. The angle compares the face normal with the line between cell centres.')));
+  if(blocks.length>1)ui.view.append(el('p','hint',t('每块网格包含洞区。重叠区域分别计入两块网格，不能直接求和得到物理域大小。',
+    'Each block includes holes. Overlapping regions appear in both blocks, so totals cannot be added to measure the physical domain.')));
 }
 function summaryTable(root,jobs){
   const paramKeys=[...new Set(jobs.flatMap(j=>Object.keys(j.params)))];

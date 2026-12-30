@@ -1,0 +1,24 @@
+{
+  "solver": "odw3d_cpu",
+  "options": {
+    "mesh_type": "tet",
+    "nx": 30,
+    "ny": 15,
+    "nz": 2,
+    "overset": true,
+    "ov_dx": 0.00008,
+    "ov_alpha": 15,
+    "mesh_quality": true,
+    "mode": "neq",
+    "chem": false,
+    "T1": 600,
+    "Tv1": 450,
+    "Ma1": 0,
+    "theta": 0,
+    "point_probe": ["upstream:0.0003,0.0015,0.0002", "middle:0.003,0.001,0.0002"],
+    "history_every": 1,
+    "max_steps": 1,
+    "snap": 0,
+    "out_fmt": "vtk"
+  }
+}

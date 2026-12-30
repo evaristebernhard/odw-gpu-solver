@@ -1,6 +1,7 @@
 solver: odw3d_cpu
 options:
   mesh_type: hex
+  mesh_quality: true
   nx: 12
   ny: 6
   nz: 2

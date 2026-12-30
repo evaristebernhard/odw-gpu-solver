@@ -729,6 +729,12 @@ int main(int argc, char** argv) try {
         CK(ov.allocate(nx, ny, cfg.dx, ov_cfg, true));
     }
     const size_t nf = ov.fg_size();
+    mesh_quality::Reports meshes;
+    const auto& limits = cfg.run.quality;
+    if (limits.enabled()) {
+        meshes.add("bg", mesh_quality::structured(curv_host, nx, ny, cfg.dx), limits);
+        if (nf) meshes.add("fg", mesh_quality::uniform(ov.fg_nx, ov.fg_ny, ov.fg_dx), limits);
+    }
     restart::Checkpoint cp(layout2d(options, nx, ny, ov.fg_nx, ov.fg_ny, curv_host, mp));
     cp.initialize(cfg);
     auto fg_centre = [&](size_t i, double& x, double& y) {
@@ -746,6 +752,7 @@ int main(int argc, char** argv) try {
                                   history_bytes + diffusion_bytes + points.bytes() +
                                   reliability::History::bytes(cfg.run, n) +
                                   device_bytes2d(options, nx, ny, nf, vt.bytes(), curv_host));
+    perf.meshes = std::move(meshes);
     if (cfg.run.dry) {
         initial_2d(cfg, mp, curv_host, nx, n, nf, fg_centre);
         perf.preflight();
