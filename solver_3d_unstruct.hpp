@@ -793,13 +793,10 @@ inline int solve(const Options& o) {
     for (const auto& item : o.patches.specs) independent_tv |= item.second.tv > 0;
     if (independent_tv && (!s.is_neq || !mp.n_total_modes))
         throw std::invalid_argument("inlet tv requires --mode neq with vibrational modes");
-#ifdef __CUDACC__
-    d.independent_tv = independent_tv;
-#endif
     WuVtTableHost vt;
     if (s.chem) vt.build(mp);
 #ifdef __CUDACC__
-    if (!mem.plan) gpu::set_constants(mp, vt.meta, s.is_neq);
+    if (!mem.plan) gpu::set_constants(mp, vt.meta);
 #else
     d.mp = mem.allocate(1, &mp);
     d.vt = mem.allocate(1, &vt.meta);
@@ -807,7 +804,7 @@ inline int solve(const Options& o) {
     if (s.chem) d.table = mem.copy(vt.table);
     d.neq = s.is_neq;
     d.sst = o.turb == 2;
-    d.cmix = s.chem && o.pasr.enabled ? o.pasr.C_mix : 0.f;
+    d.cmix = s.reactions() && o.pasr.enabled ? o.pasr.C_mix : 0.f;
     d.kmin = o.pasr.kappa_min;
     double inlet2[NVAR];
     compute_inflow_conserved(mp, s, inlet2);

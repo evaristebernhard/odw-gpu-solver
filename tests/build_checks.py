@@ -47,15 +47,26 @@ class IsolatedBuild(unittest.TestCase):
         for name in ('odw3d_checks.cpp', 'eq_checks.cu', 'fick_checks.cpp'):
             (self.dir / 'tests' / name).touch()
         (self.dir / 'tools/odw_inspect.cpp').touch()
+        for goal in ([], ['gpu']):
+            build = self.make('-n', *goal)
+            self.assertIn('main_gpu_v4.cu', build)
+            self.assertIn('main_3d_unstruct_gpu.cu', build)
+            self.assertNotIn('_cpu', build)
         for target in ('check-build', 'check-gpu-build', 'check-quick', 'check-quick-gpu', 'check', 'check-gpu'):
             plan = self.make('-n', target)
             gpu = 'gpu' in target
             self.assertIn('mesh_quality_checks.py', plan)
             self.assertEqual('main_gpu_v4.cu' in plan, gpu)
             self.assertEqual('tests/motion_checks.py' in plan, 'build' not in target)
-            self.assertEqual('tests/reactor_checks.py' in plan, target in ('check', 'check-gpu'))
+            self.assertEqual('tests/reactor_checks.py' in plan, target == 'check')
+            if gpu:
+                self.assertNotIn('_cpu', plan)
+                self.assertNotIn('--backend cpu', plan)
+                self.assertNotIn('odw3d_checks.cpp', plan)
+                if target == 'check-gpu':
+                    self.assertIn('tests/history_checks.py --gpu-only', plan)
             if 'build' not in target:
-                self.assertEqual('for backend in cpu gpu;' in plan, gpu)
+                self.assertIn('backend=' + ('gpu' if gpu else 'cpu') + ';', plan)
             self.make('-n', target, 'MECH=air.yaml', success=False)
 
     def test_directories(self):

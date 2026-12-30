@@ -1,5 +1,5 @@
 {
-  "solver": "odw2d_cpu",
+  "solver": "odw2d_gpu",
   "options": {
     "dx": 0.0001,
     "mesh_quality": true,

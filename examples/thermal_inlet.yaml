@@ -1,4 +1,4 @@
-solver: odw3d_cpu
+solver: odw3d_gpu
 options:
   mesh_type: hex
   mesh_quality: true

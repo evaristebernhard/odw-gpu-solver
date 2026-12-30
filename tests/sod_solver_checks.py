@@ -36,10 +36,15 @@ def check(folder, binary_dir, exe):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bin-dir', type=Path, default=ROOT / 'build/air')
-    parser.add_argument('--gpu', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--gpu', action='store_true')
+    mode.add_argument('--gpu-only', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         for prefix in ('odw2d_', 'odw3d_'):
+            if args.gpu_only:
+                check(Path(tmp), args.bin_dir.resolve(), prefix + 'gpu')
+                continue
             cpu = check(Path(tmp), args.bin_dir.resolve(), prefix + 'cpu')
             if args.gpu:
                 gpu = check(Path(tmp), args.bin_dir.resolve(), prefix + 'gpu')

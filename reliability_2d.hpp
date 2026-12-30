@@ -195,7 +195,9 @@ inline size_t device_bytes2d(const Options2D& o, int nx, int ny, size_t fg, size
     size_t n = size_t(nx) * ny;
     if (n > INT_MAX || fg > INT_MAX) throw std::invalid_argument("grid exceeds CUDA index range");
     // Two conserved arrays, Tv, peak, CFL, reductions and scalar/probe buffers.
-    size_t doubles = (2 * NVAR + 3) * n + 3 * ((n + 255) / 256) + NVAR + 6 + 2 * output::probe_width;
+    size_t blocks = (n + 255) / 256;
+    size_t doubles = (2 * NVAR + 3) * n + blocks + 2 * std::min<size_t>(blocks, 1024)
+                     + NVAR + 3 + 2 * output::probe_width;
     if (fg) doubles += (2 * NVAR + 2) * fg;
     if (!grid.area.empty()) doubles += 3 * n + 2 * (grid.Sxi.size() + grid.Sxj.size());
     if (o.mode == 2) doubles += 6 * (n + fg);
@@ -204,7 +206,8 @@ inline size_t device_bytes2d(const Options2D& o, int nx, int ny, size_t fg, size
                    c.inflow.table.size() * sizeof(InflowPoint);
     if (fg) bytes += (fg + n) * sizeof(int);
     if (o.pasr.enabled) bytes += (n + fg) * sizeof(float);
-    if (c.chem) bytes += table + 2 * sizeof(int) + (n + fg) * (2 * sizeof(int) + sizeof(double));
+    if (c.chem) bytes += table;
+    if (c.reactions()) bytes += 2 * sizeof(int) + (n + fg) * (2 * sizeof(int) + sizeof(double));
     return bytes;
 }
 #endif

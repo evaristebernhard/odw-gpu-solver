@@ -86,9 +86,11 @@ def periodic(tmp, exe, dim):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--gpu', action='store_true', help='also check both CUDA binaries')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--gpu', action='store_true', help='also check both CUDA binaries')
+    mode.add_argument('--gpu-only', action='store_true')
     args = parser.parse_args()
-    for backend in (['cpu', 'gpu'] if args.gpu else ['cpu']):
+    for backend in (['cpu', 'gpu'] if args.gpu else ['gpu'] if args.gpu_only else ['cpu']):
         for dim in BACKGROUNDS:
             with tempfile.TemporaryDirectory() as tmp:
                 exe = f'odw{dim}d_{backend}'

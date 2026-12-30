@@ -1,5 +1,5 @@
 {
-  "solver": "odw3d_cpu",
+  "solver": "odw3d_gpu",
   "options": {
     "mesh_type": "tet",
     "nx": 30,

@@ -1,6 +1,6 @@
 # 二维与三维氢气/空气反应流求解器
 
-在本目录用 Bash 执行 `make all`，生成 `odw2d_gpu`、`odw2d_cpu`、`odw3d_gpu` 和 `odw3d_cpu`。四个程序均支持 `--help` 和 `-h`。CPU 版使用 C++17 和 OpenMP，GPU 版默认使用 `CUDA_ARCH=-arch=native` 自动匹配本机显卡架构（也可通过 `make CUDA_ARCH=-arch=sm_89` 等参数显式指定），并默认调用 `PATH` 中的 `nvcc`（可通过 `NVCC=/path/to/nvcc` 覆盖）。
+在本目录用 Bash 执行 `make -j2` 或 `make -j2 gpu`，默认只构建 `odw2d_gpu` 和 `odw3d_gpu`。使用 CUDA Toolkit 的 `nvcc` 和兼容的 C++17 主机编译器，无需 OpenFOAM。默认 `CUDA_ARCH=-arch=native`，可通过 `make CUDA_ARCH=-arch=sm_89` 指定架构，也可用 `NVCC=/path/to/nvcc` 指定编译器。示例文件默认选 GPU。保留显式 `make all` 用于同时构建 OpenMP 版本。各程序都支持 `--help` 和 `-h`。
 
 ## 来流倾角与二维斜坡
 
@@ -24,20 +24,21 @@ done
 
 单温模式由能量方程求共同温度，包含各振动模态的简并度，缓存温度只作初值。平衡声速和热容计入振动贡献，双温模式用冻结振动能的声速。`check-build` 和 `check-gpu-build` 会检查 390 组不同配比、温度和反演初值，包括 100 K 和 30000 K 两个边界。数值边界不代表机理和输运模型在整个区间都适用。
 
-默认在源码目录生成可执行文件。可以给不同机理或编译参数指定独立目录。例如，`make -j2 BUILD_DIR=build/h2 check-build` 会把 CPU 程序和单元测试放在 `build/h2/`，使用算例工具时传入 `--bin-dir build/h2`。运行 `make BUILD_DIR=build/h2 clean` 只清理该目录的程序和生成文件。目录名中不要带空格，并发编译时请为每套配置使用不同目录。
+默认在源码目录生成可执行文件。可以给不同机理或编译参数指定独立目录。例如，`make -j2 BUILD_DIR=build/h2 check-gpu-build` 会把 CUDA 程序和测试放在 `build/h2/`，使用算例工具时传入 `--bin-dir build/h2`。运行 `make BUILD_DIR=build/h2 clean` 只清理该目录的程序和生成文件。目录名中不要带空格，并发编译时请为每套配置使用不同目录。
 
 | 命令 | 内置氢气机理的检查范围 |
 | --- | --- |
 | `make check-tools` | 算例工具、离线报告、编译规则和 Sod 参考解的 Python 单元测试 |
 | `make check-build` | 编译 CPU 程序、检查 C++ 核心函数、预检算例，不进入流场时间循环 |
-| `make check-gpu-build` | 在有显卡的机器上追加 CUDA 编译和预检 |
+| `make check-gpu-build` | 只构建 CUDA 程序，运行 GPU 单元检查、预检和零步初场 |
 | `make check-quick` | CPU 编译和预检，加上每次最多 12 步、关闭反应的短回归 |
-| `make check-quick-gpu` | CPU 和 GPU 的编译、预检及上述短回归 |
+| `make check-quick-gpu` | GPU 预检，加上每次最多 12 步的无反应短回归，含 V-T 弛豫 |
 | `make check` | 追加小规模 CPU 反应器、续算和历史记录测试 |
-| `make check-gpu` | 在小规模测试中加入二维和三维 CUDA 运行 |
+| `make check-gpu` | 仅 CUDA，追加有反应的断点和历史记录测试 |
+| `make check-gpu-inspect` | 单独编译离线检查工具并读取 CUDA 零步断点 |
 | `make check-reference` | 可选的零维对照，需要 Cantera、NumPy、SciPy 和 PyYAML |
 
-只想检查代码时可执行 `make -j2 all check-build`，同时编译 CPU 和 CUDA 程序。可用 `PYTHON` 指定解释器。大型回归算例和性能基准仍需单独调用。
+只编译 GPU 程序可执行 `make -j2`。加上 `check-gpu-build` 可验证代码和初场，流场步数为零。可用 `PYTHON` 指定解释器。大型回归算例和性能基准仍需单独调用。
 
 ## 先检查算例，再按需计算
 
@@ -222,6 +223,10 @@ python3 tools/odw_case.py init examples/thermal_inlet.yaml --out-dir runs/inlet-
 
 ## 独立振动温度
 
+二维和三维 CUDA 求解器支持 `--mode neq --chem 1 --vt_only 1`。该模式只做振动与平动转动能量交换，关闭化学反应和 PaSR 源项。源项保持组分、动量和总能量不变。输运、扩散和边界通量仍可改变单元状态。若也要关闭弛豫，请用 `--chem 0` 并去掉 `--vt_only 1`。必须使用含振动模态的机理。
+
+GPU 双温模式按更新后的状态判断是否发生弛豫。即使入口处 `T=Tv`，输运后的低温单元也可能需要弛豫。内置机理原有的 `T < 350 K` 且 `|T-Tv| < 1 K` 弛豫跳过条件和低于 450 K 的化学反应截断仍保留。二维终端的 `maxT` 与有符号的 `max(T-Tv)` 来自已接受的背景场。历史文件另存最大绝对温差。使用新筛选方式的内置机理双温 CUDA 断点与旧版默认同温入口的反应断点不兼容。仅弛豫和完整化学模式的断点也不可互换。
+
 双温模式可用 `--mode neq --T1 1200 --Tv1 800` 分别设置平动转动温度和振动温度。未指定 Tv 时，默认跟随入口当地的 T。`--inflow_Tv_y0` 和 `--inflow_Tv_y1` 成对设置空间剖面，`--inflow_Tv_amp` 给出相对扰动幅值。入口 CSV 可在最后增加一列 `Tv_K`。三维总压和流量入口还可指定 `tv=800`。详见 [入口约定](INFLOW_OUTPUT.md)。
 
 ### 来流同时随高度和时间变化
@@ -325,7 +330,7 @@ python3 tools/sod_check.py compare runs/sod/case-0001/points.csv --tau 0.2 --out
 
 四个流场程序均可选，`--nx` 取偶数。左右无量纲状态 (ρ,u,p) 分别为 (1,0,1) 和 (0.125,0,0.1)。密度、速度、压力和长度尺度分别取左侧密度、√(pₗ/ρₗ)、左侧压力和 6 mm。无量纲时间 τ = t√(pₗ/ρₗ)/L 必须早于激波抵达出口的时刻。剖面 CSV 使用国际单位，JSON 给出测点线上三个无量纲变量各自的平均绝对误差。给 `compare` 指定 `--tau` 可以防止误用提前停止的结果，设置 `--max-l1` 后任一误差超限会返回状态码 1。
 
-`make -j2 check-sod` 和 `make -j2 check-sod-gpu` 在 `build/air` 下编译空气版，用 32 列网格、最多 12 步做短回归。GPU 目标还会比较 CPU 和 CUDA 的剖面。要研究收敛性，需要固定 τ 逐次加密网格。
+`make -j2 check-sod-gpu` 在 `build/air` 下只编译空气版 CUDA 程序，用 32 列网格、最多 12 步分别将二维和三维结果与精确解比较。要研究收敛性，需要固定 τ 逐次加密网格。
 
 ## 八组短算例
 

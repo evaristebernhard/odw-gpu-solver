@@ -130,13 +130,16 @@ def hot_start(tmp, exe, dim):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--gpu', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--gpu', action='store_true')
+    mode.add_argument('--gpu-only', action='store_true')
     args = parser.parse_args()
-    for backend in (['cpu', 'gpu'] if args.gpu else ['cpu']):
+    for backend in (['cpu', 'gpu'] if args.gpu else ['gpu'] if args.gpu_only else ['cpu']):
         for dim in BACKGROUNDS:
             with tempfile.TemporaryDirectory() as tmp:
                 binary = f'odw{dim}d_{backend}'
                 uniform(Path(tmp), binary, dim)
                 transient(Path(tmp), binary, dim)
                 capped(Path(tmp), binary, dim)
-                hot_start(Path(tmp), binary, dim)
+                if not args.gpu_only:
+                    hot_start(Path(tmp), binary, dim)

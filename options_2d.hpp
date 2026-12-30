@@ -89,7 +89,7 @@ inline Options2D parse_options_2d(int argc, char** argv) {
         || !(pasr.C_mix >= 0 && pasr.kappa_min >= 0 && pasr.kappa_min <= 1))
         throw std::invalid_argument("Invalid simulation parameters");
     tcfg.enabled = mode != 0;
-    pasr.enabled = pasr.enabled && tcfg.enabled && cfg.chem;
+    pasr.enabled = pasr.enabled && tcfg.enabled && cfg.reactions();
     return options;
 }
 } // namespace odw2d

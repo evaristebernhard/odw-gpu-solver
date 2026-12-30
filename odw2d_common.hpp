@@ -70,6 +70,9 @@ inline int print_help(const char* program, bool three_d) {
 #endif
                  "  --theta DEG           来流倾角（°），从 +x 向 -y 为正，默认 33.0\n"
                  "  --chem 0|1            化学和 V-T 弛豫（有反应时默认开启）\n"
+#ifdef __CUDACC__
+                 "  --vt_only 0|1         仅 V-T 弛豫，需 --mode neq --chem 1\n"
+#endif
                  "  --mode eq|neq         EQ 单温，NEQ 双温非平衡（默认）\n"
                  "  --noslip 0|1          0 滑移壁，1 无滑移壁\n"
                  "  --pasr 0|1 --pasr_cmix C   湍流下启用 PaSR，混合系数默认 0.1\n"
@@ -118,6 +121,8 @@ struct SimConfig {
     InflowOptions inflow;
     std::vector<InitialBox> initial_boxes;
     bool chem = NR > 0;
+    bool vt_only = false;
+    bool reactions() const { return chem && !vt_only; }
     double phi = 1.;
     double Tv1 = 0.;
     double initial_tv() const { return Tv1 > 0 ? Tv1 : T1; }
@@ -144,6 +149,10 @@ struct SimConfig {
 #else
         auto mp = build_default_wu_case1_mech();
 #endif
+        if (vt_only && !is_neq) throw std::invalid_argument("--vt_only requires --mode neq");
+        if (vt_only && !chem) throw std::invalid_argument("--vt_only needs --chem 1");
+        if (vt_only && !mp.n_total_modes)
+            throw std::invalid_argument("mechanism has no vibrational modes for --vt_only");
         if (independent_tv() && !is_neq)
             throw std::invalid_argument("independent Tv requires --mode neq");
         if (independent_tv() && !mp.n_total_modes)
@@ -175,6 +184,11 @@ struct SimConfig {
         if (run.parse(key, value)) return true;
         if (key == "--init_box") {
             initial_boxes.emplace_back(value);
+#ifdef __CUDACC__
+        } else if (key == "--vt_only") {
+            if (value != "0" && value != "1") throw std::invalid_argument("--vt_only expects 0 or 1");
+            vt_only = value == "1";
+#endif
         } else if (key == "--chem") {
             if (value != "0" && value != "1") throw std::invalid_argument("--chem expects 0 or 1");
             chem = value == "1";

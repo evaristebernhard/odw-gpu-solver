@@ -24,17 +24,17 @@ Zero external CFD framework dependencies — builds directly with `nvcc` and `g+
 
 ## Build
 
-Requires a C++17 compiler with OpenMP (`g++`) and NVIDIA CUDA Toolkit (`nvcc`) for GPU targets.
+The default build and all example case files target CUDA. Use the NVIDIA CUDA Toolkit (`nvcc`) and a supported C++17 host compiler. OpenMP is only needed for the optional CPU solvers.
 
 ```bash
-# Build all four executables: odw2d_gpu, odw2d_cpu, odw3d_gpu, odw3d_cpu
-make all
+# Build odw2d_gpu and odw3d_gpu
+make -j2
 
 # Or specify CUDA architecture / compiler explicitly
-make all CUDA_ARCH=-arch=sm_89 NVCC=/usr/local/cuda/bin/nvcc
+make gpu CUDA_ARCH=-arch=sm_89 NVCC=/usr/local/cuda/bin/nvcc
 
-# Build CPU-only targets
-make odw2d_cpu odw3d_cpu
+# Optional legacy build of both flow backends
+make all
 ```
 
 All four executables support `--help` / `-h`.
@@ -47,14 +47,15 @@ The default build writes to the source directory. Use a separate `BUILD_DIR` for
 | --- | --- |
 | `make check-tools` | Python unit tests for the case runner, offline reports, build rules and Sod reference |
 | `make check-build` | CPU compilation, C++ unit tests and case preflight without a flow time loop |
-| `make check-gpu-build` | Also build and preflight CUDA executables on a machine with a GPU |
+| `make check-gpu-build` | CUDA-only compilation, GPU unit checks, preflight and zero-step previews |
 | `make check-quick` | CPU setup checks plus inert flow tests of up to 12 steps each |
-| `make check-quick-gpu` | CPU and GPU setup checks plus the same short inert flow tests on both backends |
+| `make check-quick-gpu` | GPU setup plus nonreacting tests of at most 12 steps each, including V-T relaxation |
 | `make check` | Also run small CPU reactor, restart and history tests |
-| `make check-gpu` | Include 2D and 3D CUDA runs in the small tests |
+| `make check-gpu` | GPU-only suite including reactive restart and history checks |
+| `make check-gpu-inspect` | Separately build the offline reader and inspect CUDA zero-step checkpoints |
 | `make check-reference` | Optional 0D comparison using Cantera, NumPy, SciPy and PyYAML |
 
-Use `make -j2 all check-build` to compile CPU and CUDA code and check the setup without running CFD. Set `PYTHON` to select a Python interpreter. The fast targets leave the larger regression and benchmark suites to explicit invocations.
+Use `make -j2` to compile just the GPU flow solvers. Add `check-gpu-build` to check the setup without entering the flow time loop. Set `PYTHON` to select a Python interpreter. The fast targets leave the larger regression and benchmark suites to explicit invocations.
 
 ## Plan and check cases without advancing the flow
 
@@ -231,6 +232,12 @@ The CSV contains the starting state, multiples of `--history_every` (default 100
 
 `rho_rel_l2` and `p_rel_l2` are volume-weighted relative L² changes from the preceding sample, zero for the first row. They depend on sample spacing and do not measure the discrete equation residual. Local time stepping uses pseudo-time. CUDA keeps two previous values per cell and reduces statistics on device. Without `--history_csv` these buffers and reductions are disabled.
 
+### CUDA relaxation without reaction
+
+Use `--mode neq --chem 1 --vt_only 1` with a mechanism containing vibrational modes. Both CUDA solvers exchange translational/rotational and vibrational energy without applying chemical or PaSR sources. Only vibrational energy and its inversion hint change in this source step. Transport, diffusion and boundaries can still affect the solution. Use `--chem 0` without `--vt_only 1` to disable both processes.
+
+CUDA now evaluates non-equilibrium relaxation using the state after transport even for cold inlets with equal initial temperatures. The reduced mechanism still skips relaxation at T < 350 K when |T−Tv| < 1 K and chemistry at T < 450 K. In 2D the terminal prints accepted background maxima for T and the signed T−Tv. History records the largest absolute difference. The new reduced NEQ source selection invalidates older reactive CUDA restarts with the default equal-temperature inlet. V-T-only and full-chemistry restarts have distinct fingerprints.
+
 ### Time-dependent spatial inlet profiles
 
 ```bash
@@ -329,7 +336,7 @@ python3 tools/sod_check.py compare runs/sod/case-0001/points.csv --tau 0.2 --out
 
 Choose any of the four solvers and an even `--nx`. The left and right (ρ,u,p) states are (1,0,1) and (0.125,0,0.1). The unit scales are the left density, √(pₗ/ρₗ), left pressure and 6 mm length. Time τ = t√(pₗ/ρₗ)/L must precede shock arrival at the outlet. Profile CSVs use SI units. The JSON report gives mean absolute errors in these dimensionless variables along the probe line. `compare --tau` rejects an unintended stop time. `--max-l1` sets an optional error limit and returns status 1 on a miss.
 
-`make -j2 check-sod` and `make -j2 check-sod-gpu` exercise the pipeline on 32 columns with a 12-step cap, using `build/air` by default. The GPU target also compares CPU and CUDA profiles. These are short regression checks. Use a sequence of finer grids at the same τ to study convergence.
+`make -j2 check-sod-gpu` builds the air mechanism for CUDA in `build/air` and compares both GPU profiles with the exact solution on 32 columns with a 12-step cap. These are short regression checks. Use a sequence of finer grids at the same τ to study convergence.
 
 ## Quick Start
 

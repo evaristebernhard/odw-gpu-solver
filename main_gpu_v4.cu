@@ -4,6 +4,7 @@
 // 筛选高温单元后处理振动弛豫及化学反应，刚性单元另行补步。
 // 设备端累计时间，主机按批次读取统计量、探针和可视化快照。
 #include "chem_step_v4.cuh"
+#include "cuda_sources.cuh"
 #include "flux_hllc_fast.cuh"
 #include "diffusion_fick.cuh"
 #include "curvilinear_grid.cuh"
@@ -233,35 +234,17 @@ __global__ void reset_counters_kernel(int* active_cnt, int* stiff_cnt) {
     }
 }
 
-// 只筛选计算区的高温单元，每个线程束合并申请活动列表的位置。
+// 双温模式让 V-T 更新自行检查当前 T 和 Tv，单温模式才预筛低温单元。
 __global__ __launch_bounds__(256)
 void build_active_list_kernel(
-    std::size_t n, bool is_neq, bool independent_tv,
+    std::size_t n, bool is_neq,
     const double* __restrict__ U,
     const int* __restrict__ iblank_opt,
     int* __restrict__ active_idx,
     int* __restrict__ active_count) {
-    std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    bool is_hot = false;
-    if (idx < n && (!iblank_opt || iblank_opt[idx] == 1)) {
-        float rho = 0.0f, cv_tr_r = 0.0f, hf0_r = 0.0f;
-        #pragma unroll
-        for (int s = 0; s < NS; ++s) {
-            float rs = static_cast<float>(U[static_cast<std::size_t>(s) * n + idx]);
-            if (rs < 0.0f) rs = 0.0f;
-            rho     += rs;
-            cv_tr_r += rs * static_cast<float>(d_mp.sp[s].cv_tr);
-            hf0_r   += rs * static_cast<float>(d_mp.sp[s].hf0);
-        }
-        float inv_rho = 1.0f / fmaxf(rho, 1e-12f);
-        float ru = static_cast<float>(U[IDX_RHOU * n + idx]);
-        float rv = static_cast<float>(U[IDX_RHOV * n + idx]);
-        float ke_r = 0.5f * (ru * ru + rv * rv) * inv_rho;
-        float ev_r = is_neq ? static_cast<float>(U[IDX_RHOEV * n + idx]) : 0.0f;
-        float T_est = (static_cast<float>(U[IDX_RHOE * n + idx]) - ke_r - ev_r - hf0_r) / fmaxf(cv_tr_r, 1e-12f);
-        // A cold translational state can still carry excess vibrational energy.
-        is_hot = independent_tv || !ODW_USE_REDUCED_H2_SOLVER || T_est >= 430.0f;
-    }
+    const std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const bool is_hot = idx < n && (!iblank_opt || iblank_opt[idx] == 1) &&
+                        needs_cuda_source<false>(d_mp, is_neq, U + idx, n);
 
     unsigned mask = __ballot_sync(0xFFFFFFFFu, is_hot);
     if (mask == 0) return;
@@ -273,31 +256,17 @@ void build_active_list_kernel(
     if (is_hot) active_idx[base + __popc(mask & ((1u << lane) - 1u))] = static_cast<int>(idx);
 }
 
-// 独立的 V-T 更新核按活动列表遍历，主循环也可在首个化学子步中完成弛豫。
+// Relaxation-only runs do not need compaction, PaSR, or a stiff work list.
 __global__ __launch_bounds__(256)
-void vt_active_gridstride_kernel(
-    std::size_t n, double dt_scale, bool use_lts,
-    const double* __restrict__ d_dt,
-    const double* __restrict__ d_dt_cell,
-    const int* __restrict__ d_active_cnt,
-    const int* __restrict__ active_idx,
-    const double* __restrict__ d_vt_table,
-    double* __restrict__ U,
-    double* __restrict__ Tv_hint) {
-    int n_active = *d_active_cnt;
-    double dt_g = (*d_dt) * dt_scale;
-    int stride = gridDim.x * blockDim.x;
-    for (int a = blockIdx.x * blockDim.x + threadIdx.x; a < n_active; a += stride) {
-        std::size_t idx = static_cast<std::size_t>(active_idx[a]);
-        double dt = use_lts ? (d_dt_cell[idx] * dt_scale) : dt_g;
-        double Uc[NVAR];
-        #pragma unroll
-        for (int k = 0; k < NVAR; ++k) Uc[k] = U[static_cast<std::size_t>(k) * n + idx];
-        double tv = Tv_hint[idx];
-        advance_vt_cell_v4(d_mp, d_vt_meta, d_vt_table, Uc, dt, tv);
-        Tv_hint[idx] = tv;
-        U[IDX_RHOEV * n + idx] = Uc[IDX_RHOEV];
-    }
+void vt_only_kernel(std::size_t n, double dt_scale, const double* dt, const double* local,
+                    const int* iblank, const double* table, double* U, double* hint) {
+    const std::size_t i = static_cast<std::size_t>(blockIdx.x)*blockDim.x + threadIdx.x;
+    if (i >= n || (iblank && iblank[i] != 1)) return;
+    double row[NVAR];
+    #pragma unroll
+    for (int k = 0; k < NVAR; ++k) row[k] = U[static_cast<std::size_t>(k)*n+i];
+    advance_vt_cell_v4(d_mp, d_vt_meta, table, row, (local ? local[i] : *dt)*dt_scale, hint[i]);
+    U[IDX_RHOEV*n+i] = row[IDX_RHOEV];
 }
 
 
@@ -483,7 +452,7 @@ void chem_tier2_stiff_kernel(
 // The CFL reduction updates temperature hints. Pressure history is recorded
 // separately on each accepted global step, after transport and chemistry.
 // In NEQ mode, T/p/a are exact closed-form (ZERO exp() Newton iterations on Tv!).
-// 同时求局部 CFL 步长、压力峰值和块内温度极值，供后续归约。
+// 这里只估计下一步的 CFL 限制，温度日志使用推进后的守恒量。
 __global__ __launch_bounds__(256)
 void cfl_kernel(
     std::size_t n, bool is_neq, bool use_diff, double le_override,
@@ -492,14 +461,12 @@ void cfl_kernel(
     const double* __restrict__ U,
     double* __restrict__ Tv_hint,
     double* __restrict__ d_dt_cell,
-    double* __restrict__ block_min_dt,
-    double* __restrict__ block_max_T,
-    double* __restrict__ block_max_dT) {
-    __shared__ float s_dt[256], s_T[256], s_dT[256];
+    double* __restrict__ block_min_dt) {
+    __shared__ float s_dt[256];
     int tid = threadIdx.x;
     std::size_t idx = static_cast<std::size_t>(blockIdx.x) * blockDim.x + tid;
 
-    float my_dt = 1e30f, my_T = 0.0f, my_dT = 0.0f;
+    float my_dt = 1e30f;
     if (idx < n) {
         float rho = 0.0f, R_r = 0.0f, cv_r = 0.0f, hf0_r = 0.0f;
         float rs_loc[NS];
@@ -528,7 +495,6 @@ void cfl_kernel(
             T = fminf(fmaxf((e_int - ev - hf0) / cv_tr, 100.0f), 30000.0f);
         } else {
             T = solve_T_eq_f32(&d_mp, rs_loc, inv_rho, cv_tr, hf0, e_int, Tv, &cv_sound);
-            Tv = T;
             Tv_hint[idx] = static_cast<double>(T);
         }
         const float a = sqrtf((1.0f + R_mix / cv_sound) * R_mix * T);
@@ -541,57 +507,57 @@ void cfl_kernel(
         }
         my_dt = static_cast<float>(cfl) * h / fmaxf(spd, 1.0f);
         if (d_dt_cell) d_dt_cell[idx] = fmin(static_cast<double>(my_dt), dt_max);
-        my_T = T; my_dT = T - Tv;
     }
-    s_dt[tid] = my_dt; s_T[tid] = my_T; s_dT[tid] = my_dT;
+    s_dt[tid] = my_dt;
     __syncthreads();
     for (int off = 128; off > 0; off >>= 1) {
-        if (tid < off) {
-            if (s_dt[tid + off] < s_dt[tid]) s_dt[tid] = s_dt[tid + off];
-            if (s_T[tid + off]  > s_T[tid])  s_T[tid]  = s_T[tid + off];
-            if (s_dT[tid + off] > s_dT[tid]) s_dT[tid] = s_dT[tid + off];
-        }
+        if (tid < off) s_dt[tid] = fminf(s_dt[tid], s_dt[tid + off]);
         __syncthreads();
     }
-    if (tid == 0) {
-        block_min_dt[blockIdx.x] = fmin(static_cast<double>(s_dt[0]), dt_max);
-        block_max_T[blockIdx.x]  = static_cast<double>(s_T[0]);
-        block_max_dT[blockIdx.x] = static_cast<double>(s_dT[0]);
-    }
+    if (!tid) block_min_dt[blockIdx.x] = fmin(static_cast<double>(s_dt[0]), dt_max);
 }
 
-// 把各块的最小步长和温度极值归并到设备统计数组。
-__global__ void update_dt_device_kernel(
-    int num_blocks,
-    const double* __restrict__ b_dt,
-    const double* __restrict__ b_T,
-    const double* __restrict__ b_dT,
-    double* __restrict__ d_dt,
-    double* __restrict__ d_stats3) {
-    __shared__ double s0[256], s1[256], s2[256];
-    int tid = threadIdx.x;
-    double m0 = 1e30, m1 = 0.0, m2 = 0.0;
-    for (int i = tid; i < num_blocks; i += 256) {
-        if (b_dt[i] < m0) m0 = b_dt[i];
-        if (b_T[i]  > m1) m1 = b_T[i];
-        if (b_dT[i] > m2) m2 = b_dT[i];
+__global__ void update_dt_device_kernel(int blocks, const double* values, double* dt) {
+    __shared__ double data[256];
+    const int tid = threadIdx.x;
+    double local = 1e30;
+    for (int i = tid; i < blocks; i += 256) local = fmin(local, values[i]);
+    data[tid] = local;
+    __syncthreads();
+    for (int off = 128; off > 0; off >>= 1) {
+        if (tid < off) data[tid] = fmin(data[tid], data[tid + off]);
+        __syncthreads();
     }
-    s0[tid] = m0; s1[tid] = m1; s2[tid] = m2;
+    if (!tid) *dt = data[0];
+}
+
+// Decode the accepted state only at log points, including fresh Tv from
+// vibrational energy. The second launch reduces the partials in-place.
+template<bool Final>
+__global__ void temperature_extrema_kernel(History2D field, size_t count, double2* result) {
+    __shared__ double2 data[256];
+    const int tid = threadIdx.x;
+    double2 best = make_double2(-DBL_MAX, -DBL_MAX);
+    for (size_t i = blockIdx.x * blockDim.x + tid; i < count; i += blockDim.x * gridDim.x) {
+        if constexpr (Final) {
+            best.x = fmax(best.x, result[i].x);
+            best.y = fmax(best.y, result[i].y);
+        } else {
+            const auto q = field(i);
+            best.x = fmax(best.x, q.t);
+            best.y = fmax(best.y, q.t - q.tv);
+        }
+    }
+    data[tid] = best;
     __syncthreads();
     for (int off = 128; off > 0; off >>= 1) {
         if (tid < off) {
-            if (s0[tid + off] < s0[tid]) s0[tid] = s0[tid + off];
-            if (s1[tid + off] > s1[tid]) s1[tid] = s1[tid + off];
-            if (s2[tid + off] > s2[tid]) s2[tid] = s2[tid + off];
+            data[tid].x = fmax(data[tid].x, data[tid+off].x);
+            data[tid].y = fmax(data[tid].y, data[tid+off].y);
         }
         __syncthreads();
     }
-    if (tid == 0) {
-        *d_dt = s0[0];
-        d_stats3[0] = *d_dt;
-        d_stats3[1] = s1[0];
-        d_stats3[2] = s2[0];
-    }
+    if (!tid) result[blockIdx.x] = data[0];
 }
 
 // 将背景步长等分给前景子步。
@@ -797,14 +763,14 @@ int main(int argc, char** argv) try {
 
     double *d_U = nullptr, *d_U1 = nullptr, *d_Tv = nullptr, *d_pmax = nullptr, *d_vt_table = nullptr;
     double *d_stiff_trem = nullptr, *d_dt = nullptr, *d_dt_fg = nullptr, *d_dt_cell = nullptr;
-    double *d_time = nullptr, *d_stats3 = nullptr, *d_probe = nullptr;
+    double *d_time = nullptr, *d_probe = nullptr;
     int    *d_active_idx = nullptr, *d_active_cnt = nullptr, *d_stiff_idx = nullptr, *d_stiff_cnt = nullptr;
     CK(cudaMalloc(&d_U,          n * NVAR * sizeof(double)));
     CK(cudaMalloc(&d_U1,         n * NVAR * sizeof(double)));
     CK(cudaMalloc(&d_Tv,         n * sizeof(double)));
     CK(cudaMalloc(&d_pmax,       n * sizeof(double)));
-    if (cfg.chem) {
-        CK(cudaMalloc(&d_vt_table,   vt.bytes()));
+    if (cfg.chem) CK(cudaMalloc(&d_vt_table, vt.bytes()));
+    if (cfg.reactions()) {
         CK(cudaMalloc(&d_active_idx, n * sizeof(int)));
         CK(cudaMalloc(&d_active_cnt, sizeof(int)));
         CK(cudaMalloc(&d_stiff_idx,  n * sizeof(int)));
@@ -815,15 +781,15 @@ int main(int argc, char** argv) try {
     CK(cudaMalloc(&d_dt_fg,      sizeof(double)));
     CK(cudaMalloc(&d_dt_cell,    n * sizeof(double)));
     CK(cudaMalloc(&d_time,       sizeof(double)));
-    CK(cudaMalloc(&d_stats3,     3 * sizeof(double)));
     CK(cudaMalloc(&d_probe,      2 * output::probe_width * sizeof(double)));
     if (cfg.chem) CK(cudaMemcpy(d_vt_table, vt.table.data(), vt.bytes(), cudaMemcpyHostToDevice));
 
     int cfl_blocks = static_cast<int>((n + 255) / 256);
-    double *d_bdt = nullptr, *d_bT = nullptr, *d_bdT = nullptr;
+    const int stats_blocks = std::min(cfl_blocks, 1024);
+    double *d_bdt = nullptr;
+    double2 *d_extrema = nullptr;
     CK(cudaMalloc(&d_bdt, cfl_blocks * sizeof(double)));
-    CK(cudaMalloc(&d_bT,  cfl_blocks * sizeof(double)));
-    CK(cudaMalloc(&d_bdT, cfl_blocks * sizeof(double)));
+    CK(cudaMalloc(&d_extrema, stats_blocks * sizeof(double2)));
 
     // Optional 2-equation kOmegaSST device state (--turb 2)
     SSTDevice sst;
@@ -864,7 +830,7 @@ int main(int argc, char** argv) try {
             CK(cudaMemset(d_fg_taum, 0, ov.fg_size() * sizeof(float)));
         }
         ov_substeps = std::max(1, static_cast<int>(std::ceil(cfg.dx / ov.fg_dx)));
-        if (cfg.chem) {
+        if (cfg.reactions()) {
             CK(cudaMalloc(&d_fg_act_idx,    ov.fg_size() * sizeof(int)));
             CK(cudaMalloc(&d_fg_stiff_idx,  ov.fg_size() * sizeof(int)));
             CK(cudaMalloc(&d_fg_stiff_trem, ov.fg_size() * sizeof(double)));
@@ -966,8 +932,8 @@ int main(int argc, char** argv) try {
             n, cfg.is_neq, cfg.use_diffusion, cfg.lewis_num, cfg.cfl, cfg.dt_max, cfg.dx,
             cfg.move_vy, float(cfg.oscillatory_speed_bound()),
             use_curv ? curv_dev.d_hmin : nullptr, diffusion,
-            d_U, d_Tv, d_dt_cell, d_bdt, d_bT, d_bdT);
-        update_dt_device_kernel<<<1, 256, 0, stream>>>(cfl_blocks, d_bdt, d_bT, d_bdT, d_dt, d_stats3);
+            d_U, d_Tv, d_dt_cell, d_bdt);
+        update_dt_device_kernel<<<1, 256, 0, stream>>>(cfl_blocks, d_bdt, d_dt);
     };
     auto clip_step = [&]() {
         clip_step_kernel<<<cfg.use_lts ? cfl_blocks : 1, 256, 0, stream>>>(
@@ -985,6 +951,7 @@ int main(int argc, char** argv) try {
     double vram_mb = perf.bytes / 1048576.;
     std::cout << "GPU: " << prop.name << " (SM " << prop.major << "." << prop.minor << ", " << prop.multiProcessorCount << " SMs)\n"
               << "ODW2D GPU V4-OPT (" << (cfg.is_neq ? "NEQ" : "EQ")
+              << (cfg.vt_only ? ", V-T only" : "")
               << (cfg.use_diffusion ? ", Fick-Diff" : "")
               << (turb_mode == 0 ? (tcfg.noslip_wall ? ", Laminar no-slip" : ", Inviscid") : "")
               << (cfg.use_lts ? ", LTS" : "")
@@ -1026,9 +993,14 @@ int main(int argc, char** argv) try {
                               bool foreground = false) {
         if (!cfg.chem) return;
         int blks = static_cast<int>((n_cells + 255) / 256);
+        if (cfg.vt_only) {
+            vt_only_kernel<<<blks, 256, 0, stream>>>(n_cells, dt_scale, dt_ptr, use_lts_loc ? dt_cell_ptr : nullptr,
+                                                     iblank_ptr, d_vt_table, U_ptr, Tv_ptr);
+            return;
+        }
         reset_counters_kernel<<<1, 1, 0, stream>>>(d_active_cnt, d_stiff_cnt);
         build_active_list_kernel<<<blks, 256, 0, stream>>>(
-            n_cells, cfg.is_neq, cfg.independent_tv(), U_ptr, iblank_ptr, act_idx, d_active_cnt);
+            n_cells, cfg.is_neq, U_ptr, iblank_ptr, act_idx, d_active_cnt);
         if (taum_ptr) {
             const SSTDevice& model = foreground ? fg_sst : sst;
             compute_pasr_taum_kernel<<<persistent_blocks, 256, 0, stream>>>(
@@ -1198,7 +1170,7 @@ int main(int argc, char** argv) try {
 
     double next_snap =
         cfg.snap_interval > 0 ? (std::floor(h_time / cfg.snap_interval) + 1) * cfg.snap_interval : cfg.t_end;
-    double h_stats3[3]{}, h_probe[2 * output::probe_width]{};
+    double h_probe[2 * output::probe_width]{};
     int h_act = 0, h_stiff = 0, snap_id = 0;
     auto write_snapshot = [&](const std::string& suffix) {
         const auto prefix = cfg.out_prefix + (cfg.is_neq ? "_neq" : "_eq");
@@ -1269,9 +1241,9 @@ int main(int argc, char** argv) try {
             if (!status.clipped) transfer(cp.previous, false, history);
         }
         update_cfl();
-        CK(cudaMemcpyAsync(h_stats3, d_stats3, sizeof(h_stats3), cudaMemcpyDeviceToHost, stream));
+        double dt;
+        CK(cudaMemcpyAsync(&dt, d_dt, sizeof(dt), cudaMemcpyDeviceToHost, stream));
         check_state();
-        double dt = h_stats3[0];
         if (!(std::isfinite(dt) && h_time + dt > h_time))
             throw std::runtime_error("Invalid CFL time step");
         // Count only the steps that fit. Match the stream's sequence of
@@ -1321,8 +1293,13 @@ int main(int argc, char** argv) try {
             probe_row_kernel<<<1, 1, 0, stream>>>(nx, ny, row2, 0.5 * inv_dx, cfg.is_neq, d_U, d_Tv, d_probe + output::probe_width);
             CK(cudaMemcpyAsync(h_probe, d_probe, 2 * output::probe_width * sizeof(double), cudaMemcpyDeviceToHost, stream));
         }
+        double2 extrema;
+        History2D field{d_mp_dev, d_U, d_Tv, curv_dev.d_area, n, cfg.dx, cfg.is_neq};
+        temperature_extrema_kernel<false><<<stats_blocks, 256, 0, stream>>>(field, n, d_extrema);
+        temperature_extrema_kernel<true><<<1, 256, 0, stream>>>(field, stats_blocks, d_extrema);
+        CK(cudaMemcpyAsync(&extrema, d_extrema, sizeof(extrema), cudaMemcpyDeviceToHost, stream));
         CK(cudaMemcpyAsync(&h_time, d_time, sizeof(double), cudaMemcpyDeviceToHost, stream));
-        if (cfg.chem) {
+        if (cfg.reactions()) {
             CK(cudaMemcpyAsync(&h_act,   d_active_cnt, sizeof(int),        cudaMemcpyDeviceToHost, stream));
             CK(cudaMemcpyAsync(&h_stiff, d_stiff_cnt,  sizeof(int),        cudaMemcpyDeviceToHost, stream));
         }
@@ -1337,8 +1314,8 @@ int main(int argc, char** argv) try {
         double ms_step = elapsed * 1e3 / (step - first);
         std::cout << "step=" << step << " t=" << std::defaultfloat << std::setprecision(12) << h_time * 1e6
                   << " us dt_min=" << std::fixed << std::setprecision(3) << last_dt * 1e9 << " ns active=" << (100.0 * h_act / n)
-                  << "% stiff=" << (100.0 * h_stiff / n) << "% maxT=" << std::setprecision(1) << h_stats3[1]
-                  << " K max(T-Tv)=" << h_stats3[2] << " K"
+                  << "% stiff=" << (100.0 * h_stiff / n) << "% maxT=" << std::setprecision(1) << extrema.x
+                  << " K max(T-Tv)=" << extrema.y << " K"
                   << (moving ? (" y_wall=" + std::to_string(y_wall * 1e6) + "um") : "")
                   << " | " << std::setprecision(2) << ms_step << " ms/step\n";
 
@@ -1383,8 +1360,8 @@ int main(int argc, char** argv) try {
     if (d_taum) cudaFree(d_taum);
     cudaFree(d_U); cudaFree(d_U1); cudaFree(d_Tv); cudaFree(d_pmax); cudaFree(d_vt_table);
     cudaFree(d_active_idx); cudaFree(d_active_cnt); cudaFree(d_stiff_idx); cudaFree(d_stiff_trem); cudaFree(d_stiff_cnt);
-    cudaFree(d_dt); cudaFree(d_dt_fg); cudaFree(d_dt_cell); cudaFree(d_time); cudaFree(d_stats3); cudaFree(d_probe);
-    cudaFree(d_bdt); cudaFree(d_bT); cudaFree(d_bdT);
+    cudaFree(d_dt); cudaFree(d_dt_fg); cudaFree(d_dt_cell); cudaFree(d_time); cudaFree(d_probe);
+    cudaFree(d_bdt); cudaFree(d_extrema);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "GPU solver error: " << e.what() << '\n';

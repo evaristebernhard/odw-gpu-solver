@@ -5,7 +5,7 @@ CXXFLAGS  ?= -O3 -march=native -fopenmp -std=c++17 -Wall -Wextra
 CUDA_ARCH ?= -arch=native
 NVCCFLAGS ?= -O3 -std=c++17 $(CUDA_ARCH) --fmad=true -use_fast_math -Xcompiler -O3
 
-.DEFAULT_GOAL := all
+.DEFAULT_GOAL := gpu
 # Keep the traditional in-tree targets by default. BUILD_DIR isolates
 # binaries, generated mechanisms and compiler settings for parallel builds.
 BUILD_DIR ?= .
@@ -23,7 +23,7 @@ PROGRAMS := $(FLOW) odw0d_cpu odw_inspect odw3d_checks eq_checks_cpu eq_checks_g
 .PHONY: all cpu gpu clean mech FORCE
 all: $(FLOW)
 cpu: odw2d_cpu
-gpu: odw2d_gpu
+gpu: odw2d_gpu odw3d_gpu
 
 ifneq ($(B),)
 .PHONY: $(PROGRAMS)
@@ -71,10 +71,10 @@ $(B)odw0d_cpu $(B)odw2d_cpu $(B)odw3d_cpu:
 $(B)odw_inspect: tools/odw_inspect.cpp checkpoint_format.hpp $(B).odw-cxx
 	$(CXX) $(CXXFLAGS) $< -o "$@"
 
-$(B)odw2d_gpu: main_gpu_v4.cu $(ODW2D_HEADERS) curvilinear_tiled_fast.cuh overset_2d.cuh turb_tiled_fast.cuh $(B).odw-nvcc
+$(B)odw2d_gpu: main_gpu_v4.cu cuda_sources.cuh $(ODW2D_HEADERS) curvilinear_tiled_fast.cuh overset_2d.cuh turb_tiled_fast.cuh $(B).odw-nvcc
 	$(NVCC) $(MECH_FLAGS) $(NVCCFLAGS) $< -o "$@"
 
-$(B)odw3d_gpu: main_3d_unstruct_gpu.cu solver_3d_gpu.cuh flux_3d_gpu.cuh $(ODW3D_HEADERS) $(B).odw-nvcc
+$(B)odw3d_gpu: main_3d_unstruct_gpu.cu cuda_sources.cuh solver_3d_gpu.cuh flux_3d_gpu.cuh $(ODW3D_HEADERS) $(B).odw-nvcc
 	$(NVCC) $(MECH_FLAGS) $(NVCCFLAGS) $(ODW3D_GPU_FLAGS) $< -o "$@"
 
 $(B)odw3d_checks: tests/odw3d_checks.cpp $(ODW3D_HEADERS) $(B).odw-cxx
@@ -119,8 +119,8 @@ SOD_BUILD_DIR ?= build/air
 .PHONY: check-sod check-sod-gpu
 check-sod check-sod-gpu:
 	$(MAKE) BUILD_DIR="$(SOD_BUILD_DIR)" MECH=mechanisms/air_1sp.yaml MECH_ARGS= \
-	    odw2d_cpu odw3d_cpu $(if $(filter check-sod-gpu,$@),odw2d_gpu odw3d_gpu)
-	$(PYTHON) tests/sod_solver_checks.py --bin-dir "$(SOD_BUILD_DIR)" $(if $(filter check-sod-gpu,$@),--gpu)
+	    $(if $(filter check-sod-gpu,$@),odw2d_gpu odw3d_gpu,odw2d_cpu odw3d_cpu)
+	$(PYTHON) tests/sod_solver_checks.py --bin-dir "$(SOD_BUILD_DIR)" $(if $(filter check-sod-gpu,$@),--gpu-only)
 
 # Compile and validate the setup without starting a flow time loop.
 check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks eq_checks_cpu fick_checks check-tools check-inspect
@@ -144,7 +144,7 @@ check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks eq_checks_cpu fick_check
 check-quick: check-build
 check-quick-gpu: check-gpu-build
 check-quick check-quick-gpu:
-	@set -e; for backend in cpu $(if $(filter check-quick-gpu,$@),gpu); do \
+	@set -e; backend=$(if $(filter check-quick-gpu,$@),gpu,cpu); \
 	    echo "Short inert checks ($$backend)"; \
 	    $(PYTHON) tests/point_checks.py --advance --backend $$backend; \
 	    $(PYTHON) tests/motion_checks.py --backend $$backend; \
@@ -154,19 +154,24 @@ check-quick check-quick-gpu:
 	    $(PYTHON) tests/batch_checks.py --backend $$backend; \
 	    $(PYTHON) tests/surface_checks.py --advance --backend $$backend; \
 	    $(PYTHON) tests/fick_solver_checks.py --backend $$backend; \
-	    $(PYTHON) tests/transport_checks.py --backend $$backend; \
-	done
+	    $(PYTHON) tests/transport_checks.py --backend $$backend
+	$(if $(filter check-quick-gpu,$@),$(PYTHON) tests/vt_gpu_checks.py --advance)
 
 check: check-quick
-check-gpu: check-quick-gpu
-check check-gpu:
 	$(PYTHON) tests/reactor_checks.py
-	$(PYTHON) tests/restart_checks.py $(if $(filter check-gpu,$@),--gpu)
-	$(PYTHON) tests/history_checks.py $(if $(filter check-gpu,$@),--gpu)
+	$(PYTHON) tests/restart_checks.py
+	$(PYTHON) tests/history_checks.py
 
-.PHONY: check-gpu-build
-check-gpu-build: odw2d_gpu odw3d_gpu eq_checks_gpu check-build
+check-gpu: check-quick-gpu
+	$(PYTHON) tests/restart_checks.py --gpu-only
+	$(PYTHON) tests/history_checks.py --gpu-only
+
+.PHONY: check-gpu-build check-gpu-inspect
+check-gpu-inspect: gpu odw_inspect
 	$(PYTHON) tests/inspect_checks.py --backend gpu
+
+# No OpenMP solver, host reactor or host checker in this dependency tree.
+check-gpu-build: gpu eq_checks_gpu
 	$(BUILD_DIR)/eq_checks_gpu
 	$(PYTHON) tests/preflight_checks.py --backend gpu
 	$(PYTHON) tests/mesh_quality_checks.py --backend gpu
@@ -176,6 +181,8 @@ check-gpu-build: odw2d_gpu odw3d_gpu eq_checks_gpu check-build
 	$(PYTHON) tests/transport_checks.py --init-only --backend gpu
 	$(PYTHON) tests/inlet_table_checks.py --backend gpu
 	$(PYTHON) tests/surface_checks.py --backend gpu
+	$(PYTHON) tests/vt_gpu_checks.py
+	$(PYTHON) tools/odw_case.py check examples/h2_sweep.json --backend gpu --bin-dir "$(BUILD_DIR)"
 
 check-reference: odw0d_cpu
 	$(PYTHON) tests/cantera_checks.py

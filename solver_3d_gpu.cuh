@@ -4,22 +4,15 @@
 // 设备端判断本步是否有效，管理缩步重试和前景子步同步。
 // 主机按批读取进度，在输出时刻取得最新流场和统计量。
 #pragma once
+#include "cuda_sources.cuh"
 // CUDA implementation included by solver_3d_unstruct.hpp after the shared state helpers.
 namespace odw3d {
 namespace gpu {
 ODW_MECH_STORAGE MechParams mech{};
 ODW_MECH_STORAGE WuVtTableMeta vt_meta;
-__constant__ double cold_energy[NS];
-// 上传机理、弛豫表索引和 380 K 时各组分的能量阈值。
-inline void set_constants(const MechParams& mp, const WuVtTableMeta& vt, bool neq) {
-    double cutoff[NS];
-    for (int s = 0; s < NS; ++s) {
-        const auto& sp = mp.sp[s];
-        cutoff[s] = sp.hf0 + 380. * sp.cv_tr + (neq ? 0. : species_ev(sp, 380.));
-    }
+inline void set_constants(const MechParams& mp, const WuVtTableMeta& vt) {
     checked(cudaMemcpyToSymbol(mech, &mp, sizeof(mp)));
     checked(cudaMemcpyToSymbol(vt_meta, &vt, sizeof(vt)));
-    checked(cudaMemcpyToSymbol(cold_energy, cutoff, sizeof(cutoff)));
 }
 
 // Store four flux components per vector, padding the final vector.
@@ -55,7 +48,7 @@ struct Step {
     gpu::Coeff* tr;
     int *hot, *stiff;
     const int* iblank;
-    bool neq, sst, independent_tv;
+    bool neq, sst;
     float cmix, kmin;
     FaceInlets faces;
     PatchView patches;
@@ -121,7 +114,7 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
     d.grad = mem.allocate<float4>(size_t(d.stride) * NQ);
     d.tr = mem.allocate<gpu::Coeff>(n);
     d.flux = mem.allocate<float4>(size_t(nf) * (gpu::FLUX_SIZE / 4));
-    if (s.chem) {
+    if (s.reactions()) {
         d.taum = mem.allocate<float>(n);
         d.remaining = mem.allocate<double>(n);
         d.stiff = mem.allocate<int>(n);
@@ -295,21 +288,31 @@ __global__ void gather_3d_kernel(Control* c, bool stage) {
     if (!stage || !d.hot)
         return;
 
-    // 校正后按能量筛选需推进源项的单元，避免使用预测阶段的旧温度。
-    // Test the corrected state's thermal energy against its value at 380 K.
-    // This avoids both a stale predictor temperature and packing cold states.
-    double rho = 0, threshold = 0;
-#pragma unroll
-    for (int s = 0; s < NS; ++s) {
-        rho += result.u[s];
-        threshold += result.u[s] * cold_energy[s];
+    if (!needs_cuda_source<true>(mech, d.neq, result.u, 1)) return;
+    float tau = 0;
+    if (d.sst && d.cmix > 0) {
+        double rho = 0;
+        #pragma unroll
+        for (int s = 0; s < NS; ++s) rho += result.u[s];
+        tau = mixing_time(kw.w / rho, d.cmix);
     }
-    Vec mom{result.u[IDX3_RHOU], result.u[IDX3_RHOV], result.u[IDX3_RHOW]};
-    double thermal = result.u[IDX3_RHOE] - 0.5 * odw3d::dot(mom, mom) / rho - (d.neq ? result.u[IDX3_RHOEV] : 0.);
-    if (ODW_USE_REDUCED_H2_SOLVER && !d.independent_tv && thermal < threshold)
-        return;
-    d.taum[i] = d.sst && d.cmix > 0 ? mixing_time(kw.w / rho, d.cmix) : 0.f;
+    d.taum[i] = tau;
     d.hot[atomicAdd(&c->hot, 1)] = i;
+}
+
+// A successful corrector is required before relaxing the selected grid.
+// Only vibrational energy and the inversion hint may change here.
+__global__ void vt_only_3d_kernel(Control* c) {
+    const int i = blockIdx.x*blockDim.x + threadIdx.x;
+    const Step& d = c->current();
+    if (c->p.done || c->bad_rk || i >= d.n || !d.active(i)) return;
+    State state = d.next.u[i];
+    double u[NVAR], tv = d.tv[i];
+    pack_chem(state.u, u);
+    advance_vt_cell_v4(mech, vt_meta, d.table, u, c->dt, tv);
+    state.u[IDX3_RHOEV] = d.next.u[i].u[IDX3_RHOEV] = u[IDX_RHOEV];
+    d.tv[i] = tv;
+    if (!valid(state, mech, true) || !isfinite(tv)) mark_bad(&c->bad_chem, i);
 }
 
 // 第一轮处理高温单元，第二轮只补算尚有剩余时间的刚性单元。
@@ -478,7 +481,9 @@ struct Runner {
                 face_flux_3d_kernel<false><<<faces, block, 0, stream>>>(device, stage);
             gather_3d_kernel<<<cells, block, 0, stream>>>(device, stage);
         }
-        if (s.chem) {
+        if (s.vt_only) {
+            vt_only_3d_kernel<<<cells, block, 0, stream>>>(device);
+        } else if (s.reactions()) {
             if (a.neq) {
                 chemistry_3d_kernel<false, true><<<cells, block, 0, stream>>>(device);
                 chemistry_3d_kernel<true, true><<<cells * 2, block / 2, 0, stream>>>(device);
