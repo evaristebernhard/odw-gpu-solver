@@ -109,6 +109,7 @@ check-sod check-sod-gpu:
 check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks check-tools
 	OMP_NUM_THREADS=2 $(BUILD_DIR)/odw3d_checks
 	$(PYTHON) tests/preflight_checks.py
+	$(PYTHON) tests/control_checks.py
 	$(PYTHON) tests/initial_checks.py
 	$(PYTHON) tests/point_checks.py
 	$(PYTHON) tools/odw_case.py check examples/h2_sweep.json --backend cpu --bin-dir "$(BUILD_DIR)"
@@ -120,12 +121,15 @@ check check-gpu: check-build
 	$(PYTHON) tests/history_checks.py $(if $(filter check-gpu,$@),--gpu)
 	$(PYTHON) tests/point_checks.py --advance
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/point_checks.py --advance --backend gpu)
+	$(PYTHON) tests/control_checks.py --advance
+	$(if $(filter check-gpu,$@),$(PYTHON) tests/control_checks.py --advance --backend gpu)
 
 check-gpu: check-gpu-build
 
 .PHONY: check-gpu-build
 check-gpu-build: odw2d_gpu odw3d_gpu check-build
 	$(PYTHON) tests/preflight_checks.py --backend gpu
+	$(PYTHON) tests/control_checks.py --backend gpu
 	$(PYTHON) tests/initial_checks.py --backend gpu
 	$(PYTHON) tests/point_checks.py --backend gpu
 

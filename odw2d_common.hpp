@@ -98,6 +98,7 @@ inline int print_help(const char* program, bool three_d) {
                  "\n结果输出\n"
                  "  --restart_load 文件 --restart_save 文件 --check_conservation 0|1\n"
                  "  --restart_every N     每 N 个累计步原子替换检查点，结束时也保存\n"
+                 "  --stop_file 文件 --wall_limit_s 秒    检测到标志文件或达到运行时长则正常收尾\n"
                  "  --history_csv 文件 --history_every N   运行历史，默认每 100 步采样\n"
                  "  --dry_run 0|1 --perf_json 文件\n"
                  "  --init_only 0|1        仅导出初始或读入状态，不推进时间\n"

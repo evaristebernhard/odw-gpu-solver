@@ -20,6 +20,8 @@ FILES = {'grid', 'inflow_csv', 'msh', 'mesh_file', 'polymesh', 'bc_file', 'resta
 REPEAT = {'bc', 'bc_file', 'plane_probe', 'point_probe', 'init_box'}
 MANAGED = {'out', 'perf_json', 'history_csv', 'point_csv', 'restart_save', 'dry_run', 'init_only', 'help'}
 METRICS = ('n_cells', 'steps', 'final_time', 'wall_s', 'ms_per_step', 'mcups', 'est_mem_mb')
+PROGRESS = ('loaded_step', 'final_step', 'stop_reason')
+PAUSE_REASONS = {'stop_file', 'wall_limit_s'}
 
 
 def unique_mapping(pairs):
@@ -79,7 +81,9 @@ def arguments(options, base):
             raise ValueError(f'{key} may not be an empty list')
         for item in items:
             token = scalar(item)
-            if key in FILES:
+            if key == 'stop_file':
+                token = str((base / token).resolve())
+            elif key in FILES:
                 path = (base / token).resolve()
                 exists = path.is_dir() if key == 'polymesh' else path.is_file()
                 if not exists:
@@ -135,7 +139,7 @@ def expand(spec, case, binaries, overrides=(), backend=None, previous=None):
             argv += ['--history_csv', 'history.csv']
         if 'point_probe' in params:
             argv += ['--point_csv', 'points.csv']
-        if 'restart_every' in params:
+        if {'restart_every', 'stop_file', 'wall_limit_s'} & params.keys():
             argv += ['--restart_save', 'state.odwrst']
         jobs.append({'id': name, 'sweep': varied, 'argv': argv})
     if previous:
@@ -175,7 +179,7 @@ def run_batch(jobs, target, case, keep_going):
     failed = False
     axes = ['param_' + key for key in jobs[0]['sweep']]
     with (target / 'summary.csv').open('x', encoding='utf-8', newline='') as out:
-        writer = csv.DictWriter(out, fieldnames=['id', 'status', *axes, *METRICS, 'process_s', 'error'])
+        writer = csv.DictWriter(out, fieldnames=['id', 'status', *axes, *METRICS, *PROGRESS, 'process_s', 'error'])
         writer.writeheader()
         out.flush()
         for job in jobs:
@@ -197,7 +201,12 @@ def run_batch(jobs, target, case, keep_going):
                     if not math.isfinite(perf[key]) or perf[key] < 0:
                         raise ValueError(f'invalid metric {key}')
                     row[key] = perf[key]
-                row['status'] = 'ok'
+                for key in PROGRESS:
+                    if key in perf:
+                        row[key] = perf[key]
+                if '--restart_save' in job['argv'] and not (folder / 'state.odwrst').is_file():
+                    raise ValueError('solver did not write the requested checkpoint')
+                row['status'] = 'paused' if perf.get('stop_reason') in PAUSE_REASONS else 'ok'
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 row.update(status='failed', error=str(exc))
                 failed = True
@@ -205,6 +214,10 @@ def run_batch(jobs, target, case, keep_going):
             writer.writerow(row)
             out.flush()
             print(row['id'], row['status'], row.get('error', ''), flush=True)
+            if row['status'] == 'paused':
+                # A user stop or a time budget is a request to yield the
+                # machine. Do not launch the remaining jobs even with --keep-going.
+                return 1 if failed else 3
             if failed and not keep_going:
                 break
     return int(failed)

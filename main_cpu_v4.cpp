@@ -1215,7 +1215,8 @@ int main(int argc, char** argv) try {
     };
     sample();
     if (cfg.run.conservation) totals2d("initial", U.data(), n, cfg.dx, mesh.grid);
-    if (!cfg.run.init_only && !cfg.run.load.empty() && cp.resume(cfg.t_end, cfg.max_steps)) transfer(cp.previous, true);
+    reliability::RunControl control(cfg.run, cfg.t_end, cfg.max_steps, step, t);
+    if (control.running() && !cfg.run.load.empty()) transfer(cp.previous, true);
     if (cfg.snap_interval > 0) next_snap = (std::floor(t / cfg.snap_interval) + 1) * cfg.snap_interval;
     const int first = step;
     auto checkpoint = [&] {
@@ -1246,11 +1247,10 @@ int main(int argc, char** argv) try {
     };
     if (cfg.run.init_only && cfg.write_fields()) write_snapshot("_init");
     const auto start=std::chrono::steady_clock::now();
-    auto running=[&] { return !cfg.run.init_only && t<cfg.t_end && (!cfg.max_steps || step<cfg.max_steps); };
     // 每步先确定网格速度和步长，再推进输运、网格交换和化学源项。
     // A local step can hit tend before the global minimum does.
     bool clipped = false;
-    while (running()) {
+    while (control.running()) {
         if (!cfg.run.save.empty() && !clipped && step % 10 == 0) transfer(cp.previous, false);
         const double wy=eval_mesh_vy(cfg,t);
         // Use the GPU's ten-step CFL cadence except when mesh speed varies.
@@ -1304,7 +1304,8 @@ int main(int argc, char** argv) try {
         ++step;
         validate(U, Tv, sst);
         if (nf) validate(ov.U, ov.Tv, ov.sst);
-        const bool done=!running(), output=done || t>=next_snap;
+        control.accepted(step, t, start);
+        const bool done=!control.running(), output=done || t>=next_snap;
         // 只在写快照前补齐背景洞区，避免输出被遮盖的旧状态。
         if (output && cfg.use_overset) ov.exchange(ov.holes,ov.U,ov.Tv,U,Tv,ov.sst,sst);
         if (done || cfg.run.sample_due(step)) sample(done);
@@ -1322,9 +1323,10 @@ int main(int argc, char** argv) try {
         if (!done && cp.due(cfg.run, step)) checkpoint();
     }
     const double seconds = std::chrono::duration<double>(reliability::Clock::now() - start).count();
-    perf.write(cfg.run.perf, step - first, t, seconds, double(step - first) * (n + nf * ov.substeps));
     if (cfg.run.conservation) totals2d("final", U.data(), n, cfg.dx, mesh.grid);
     if (!cfg.run.save.empty()) checkpoint();
+    perf.write(cfg.run.perf, step - first, t, seconds, double(step - first) * (n + nf * ov.substeps),
+               control, step);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "CPU solver error: " << e.what() << '\n';

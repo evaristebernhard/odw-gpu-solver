@@ -148,6 +148,32 @@ class Cases(unittest.TestCase):
             self.assertEqual([r['status'] for r in rows], expected)
             self.assertIn('exit 9', rows[1]['error'])
 
+    def test_cooperative_pause(self):
+        self.spec.write_text(json.dumps({'solver': 'odw2d_cpu',
+                                         'options': {'stop_file': 'STOP', 'wall_limit_s': 60},
+                                         'sweep': {'phi': [.7, .8]}}))
+        def pause(cmd, cwd, **kwargs):
+            p = fake_solver(cmd, cwd, **kwargs)
+            if '--dry_run' not in cmd:
+                report = Path(cwd) / 'perf.json'
+                data = json.loads(report.read_text())
+                data.update(stop_reason='stop_file', final_step=13, loaded_step=0)
+                report.write_text(json.dumps(data))
+            return p
+        with patch('subprocess.run', side_effect=pause) as run, contextlib.redirect_stdout(io.StringIO()):
+            code = case.main(['run', str(self.spec), '--out-dir', str(self.out), '--keep-going'])
+        self.assertEqual(code, 3)
+        self.assertEqual(run.call_count, 3)
+        cmd = run.call_args.args[0]
+        self.assertEqual(Path(cmd[cmd.index('--stop_file') + 1]), self.work / 'STOP')
+        self.assertTrue((self.out / 'case-0001/state.odwrst').is_file())
+        self.assertFalse((self.out / 'case-0002').exists())
+        with (self.out / 'summary.csv').open(newline='') as f:
+            row, = csv.DictReader(f)
+        self.assertEqual(row['status'], 'paused')
+        self.assertEqual(row['stop_reason'], 'stop_file')
+        self.assertEqual(row['final_step'], '13')
+
     def test_benchmark_metrics(self):
         binary = self.work / 'odw2d_cpu'
         binary.touch()

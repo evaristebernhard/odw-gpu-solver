@@ -894,13 +894,14 @@ inline int solve(const Options& o) {
     auto transfer = [&](restart::Frame& f, bool load, bool history = false) {
         transfer3d(f, cp.layout.count(), load, history, d, fg, m, ov, time, step);
     };
+    reliability::RunControl control(s.run, s.t_end, s.max_steps, cp.current.step, cp.current.time);
     if (!mem.plan) {
         if (!s.run.load.empty()) {
             transfer(cp.current, true);
         }
         if (!s.run.load.empty() || s.run.conservation) diagnostics3d(o, m, mp, mem, d, step, time, false);
         sample();
-        if (!s.run.init_only && !s.run.load.empty() && cp.resume(s.t_end, s.max_steps)) transfer(cp.previous, true);
+        if (control.running() && !s.run.load.empty()) transfer(cp.previous, true);
     }
     const int first = step;
     size_t cells = size_t(m.ncells) + ov.fg.ncells;
@@ -953,11 +954,12 @@ inline int solve(const Options& o) {
     long long ov_substeps = 0;
     const bool show_patches = m.named || o.patch_stats || !o.patches.specs.empty() || s.run.conservation;
     // 终止时间和步数上限先到即停，单步不越过下一快照时刻。
-    while (!s.run.init_only && time < s.t_end && (!s.max_steps || step < s.max_steps)) {
+    while (control.running()) {
         auto begin = Clock::now();
         double stop = std::min(next_snap, s.t_end);
 #ifdef __CUDACC__
         int stop_step = std::min(s.max_steps ? s.max_steps : INT_MAX, s.run.next_event(step));
+        if (control.controlled()) stop_step = step + std::min(runner.batch, stop_step - step);
         auto progress = runner.advance(stop, stop_step);
         step = progress.steps;
         time = progress.time;
@@ -977,7 +979,8 @@ inline int solve(const Options& o) {
         ++step;
 #endif
         ms += std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
-        bool final_step = time >= s.t_end || step == s.max_steps;
+        control.accepted(step, time, wall_start);
+        bool final_step = !control.running();
         if (final_step || s.run.sample_due(step)) sample(final_step);
         if (!final_step && cp.due(s.run, step)) checkpoint();
         // 背景与前景共用同一快照时间，VTK 分开写，Tecplot 追加区域。
@@ -1001,7 +1004,7 @@ inline int solve(const Options& o) {
         diagnostics3d(o, m, mp, mem, d, step, time, true);
     if (!s.run.save.empty()) checkpoint();
     perf.write(s.run.perf, step - first, time, wall_s,
-               double(step - first) * m.ncells + double(ov_substeps) * ov.fg.ncells);
+               double(step - first) * m.ncells + double(ov_substeps) * ov.fg.ncells, control, step);
     std::cout << std::setprecision(10) << "steps=" << step << " retries=" << retries
               << " ms/step=" << (step > first ? ms / (step - first) : 0.);
     if (o.ov.enabled)

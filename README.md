@@ -108,6 +108,15 @@ Checkpoint format v2 checks species and reactions, parsed inlet profiles, grid c
 
 Run `python3 tests/v03_reliability_probes_checks.py` after building all four default targets.
 
+### Pause at an accepted step
+
+Add `--stop_file STOP --wall_limit_s 3600 --restart_save state.odwrst --perf_json perf.json` to a flow command. Both limits are optional. Create a regular file named `STOP` in the working directory to request a pause. The solver leaves it untouched. Clear the flag before continuing with `--restart_load state.odwrst`.
+
+- An existing flag pauses at the initial or loaded state, before replay. During a run the solver checks after each CPU step, after up to ten steps on the 2D GPU or after a 3D GPU batch (`--sync_batch`). A restart first passes the loaded step. No partial overset or chemistry update is saved.
+- The positive wall limit measures seconds in the time loop. It is a soft limit. Leave time for a batch and final output. Choose `--restart_every` as well for protection from forced termination.
+- `perf.json` includes `loaded_step`, `final_step` and `stop_reason` (`init_only`, `tend`, `max_steps`, `stop_file` or `wall_limit_s`). A controlled pause returns 0 from the executable after normal finalization.
+- The case runner resolves `stop_file` relative to the case file. Either limit enables a per-job `state.odwrst`. A pause writes `paused` in `summary.csv` and ends the batch even with `--keep-going`. The runner exits with 3 on pause or 1 if any job failed.
+
 ## Time histories at named points
 
 ```bash

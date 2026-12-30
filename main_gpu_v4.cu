@@ -976,7 +976,8 @@ int main(int argc, char** argv) try {
     };
     sample(step, h_time, y_wall);
     if (cfg.run.conservation) totals2d("initial", d_U, n, cfg.dx, curv_host);
-    if (!cfg.run.init_only && !cfg.run.load.empty() && cp.resume(cfg.t_end, cfg.max_steps)) transfer(cp.previous, true);
+    reliability::RunControl control(cfg.run, cfg.t_end, cfg.max_steps, step, h_time);
+    if (control.running() && !cfg.run.load.empty()) transfer(cp.previous, true);
     const int first = step;
     status.step = step;
     CK(cudaMemcpy(failure, &status, sizeof(status), cudaMemcpyHostToDevice));
@@ -1256,9 +1257,6 @@ int main(int argc, char** argv) try {
     if (cfg.run.init_only && cfg.write_fields()) write_snapshot("_init");
     auto wall0 = std::chrono::steady_clock::now();
 
-    auto should_continue = [&]() {
-        return !cfg.run.init_only && h_time < cfg.t_end && (!cfg.max_steps || step < cfg.max_steps);
-    };
     auto checkpoint = [&](int accepted, double time, double wall) {
         transfer(cp.current, false);
         cp.current.step = accepted;
@@ -1273,7 +1271,7 @@ int main(int argc, char** argv) try {
 
     // The CFL step is constant for ten updates. Read the new reduction before
     // replay, so an increase in dt cannot leave extra steps in the graph.
-    while (should_continue()) {
+    while (control.running()) {
         double wy_now = moving ? eval_mesh_vy(cfg, h_time) : 0.0;
         if (history && step) {
             if (cfg.use_lts) check_state();
@@ -1289,7 +1287,7 @@ int main(int argc, char** argv) try {
         // double additions, including the shortened last step. A partial
         // graph would change ping-pong parity, so submit its tail directly.
         const double prev_time = h_time;
-        const int limit = cfg.max_steps ? std::min(10, cfg.max_steps - step) : 10;
+        const int limit = std::min(10, (cfg.max_steps ? cfg.max_steps : INT_MAX) - step);
         int batch = 0;
         double last_dt = dt;
         while (batch < limit && h_time < cfg.t_end) {
@@ -1317,12 +1315,13 @@ int main(int argc, char** argv) try {
         }
         step += batch;
         y_wall += wy_now * (h_time - prev_time);
-        if (should_continue() && (cp.due(cfg.run, step) || cfg.run.sample_due(step))) {
+        control.accepted(step, h_time, wall0);
+        if (control.running() && (cp.due(cfg.run, step) || cfg.run.sample_due(step))) {
             check_state();
             if (cfg.run.sample_due(step)) sample(step, h_time, y_wall, false);
             if (cp.due(cfg.run, step)) checkpoint(step, h_time, y_wall);
         }
-        if (should_continue() && step % sync_batch && h_time < next_snap) continue;
+        if (control.running() && step % sync_batch && h_time < next_snap) continue;
 
         if (!use_curv) {
             probe_row_kernel<<<1, 1, 0, stream>>>(nx, ny, row1, 0.5 * inv_dx, cfg.is_neq, d_U, d_Tv, d_probe);
@@ -1350,7 +1349,7 @@ int main(int argc, char** argv) try {
                   << (moving ? (" y_wall=" + std::to_string(y_wall * 1e6) + "um") : "")
                   << " | " << std::setprecision(2) << ms_step << " ms/step\n";
 
-        bool done = !should_continue();
+        bool done = !control.running();
         // 批末达到快照时间或结束时写出结果，输出前用前景数据补齐背景洞区。
         if (h_time >= next_snap || done) {
             if (cfg.use_overset) {
@@ -1366,12 +1365,13 @@ int main(int argc, char** argv) try {
 
     sample(step, h_time, y_wall);
     const double seconds = std::chrono::duration<double>(reliability::Clock::now() - wall0).count();
-    perf.write(cfg.run.perf, step - first, h_time, seconds, double(step - first) * (n + nf * ov_substeps));
     if (cfg.run.conservation) totals2d("final", d_U, n, cfg.dx, curv_host);
     if (history) {
         checkpoint(step, h_time, y_wall);
         cudaFree(history);
     }
+    perf.write(cfg.run.perf, step - first, h_time, seconds, double(step - first) * (n + nf * ov_substeps),
+               control, step);
     cudaFree(failure);
     if (step10_exec) cudaGraphExecDestroy(step10_exec);
     if (step10_graph) cudaGraphDestroy(step10_graph);

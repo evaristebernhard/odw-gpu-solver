@@ -19,11 +19,11 @@
 
 namespace reliability {
 struct Options {
-    std::string save, load, perf, history, point_csv;
+    std::string save, load, perf, history, point_csv, stop_file;
     std::vector<std::string> inputs, point_specs;
     bool dry = false, init_only = false, conservation = false;
     int restart_every = 0, history_every = 0, point_every = 0;
-    double point_max_dist = 0;
+    double point_max_dist = 0, wall_limit_s = 0;
 
     static int interval(const std::string& key, const std::string& value) {
         int n = 0;
@@ -34,6 +34,14 @@ struct Options {
         return n;
     }
     bool checkpoint_due(int step) const { return restart_every && step % restart_every == 0; }
+    bool stop_requested() const {
+        if (stop_file.empty()) return false;
+        const auto status = std::filesystem::status(stop_file);
+        if (!std::filesystem::exists(status)) return false;
+        if (!std::filesystem::is_regular_file(status))
+            throw std::invalid_argument("--stop_file expects a regular file path");
+        return true;
+    }
     int sample_interval() const { return history.empty() ? 0 : (history_every ? history_every : 100); }
     int point_interval() const { return point_specs.empty() ? 0 : (point_every ? point_every : 100); }
     bool history_due(int step) const { return !history.empty() && step % sample_interval() == 0; }
@@ -56,7 +64,7 @@ struct Options {
             throw std::invalid_argument("conflicting file paths: " + a + " and " + b);
     }
     void separate_output(const std::string& path) const {
-        for (const auto* file : {&load, &save, &perf, &history, &point_csv}) distinct(*file, path);
+        for (const auto* file : {&load, &save, &perf, &history, &point_csv, &stop_file}) distinct(*file, path);
         for (const auto& input : inputs) distinct(input, path);
     }
     // Reserve the numeric series before opening any output. Individual
@@ -75,7 +83,7 @@ struct Options {
                 fs::weakly_canonical(fs::absolute(stem).parent_path()))
                 throw std::invalid_argument("conflicting file paths: " + path + " matches snapshot series");
         };
-        for (const auto* file : {&load, &save, &perf, &history, &point_csv}) check(*file);
+        for (const auto* file : {&load, &save, &perf, &history, &point_csv, &stop_file}) check(*file);
         for (const auto& input : inputs) check(input);
     }
     void validate() const {
@@ -93,6 +101,11 @@ struct Options {
         distinct(history, save);
         distinct(history, perf);
         for (const auto* file : {&load, &save, &perf, &history}) distinct(point_csv, *file);
+        if (!stop_file.empty()) {
+            stop_requested();
+            for (const auto* file : {&load, &save, &perf, &history, &point_csv}) distinct(stop_file, *file);
+            for (const auto& input : inputs) distinct(stop_file, input);
+        }
         for (const auto& input : inputs)
             for (const auto* out : {&save, &perf, &history, &point_csv}) distinct(input, *out);
     }
@@ -110,6 +123,16 @@ struct Options {
             restart_every = interval(key, value);
         else if (key == "--restart_load")
             load = value;
+        else if (key == "--stop_file") {
+            if (value.empty()) throw std::invalid_argument("--stop_file expects a path");
+            stop_file = value;
+        }
+        else if (key == "--wall_limit_s") {
+            size_t used;
+            wall_limit_s = std::stod(value, &used);
+            if (used != value.size() || !std::isfinite(wall_limit_s) || !(wall_limit_s > 0))
+                throw std::invalid_argument("--wall_limit_s expects a positive duration in seconds");
+        }
         else if (key == "--perf_json")
             perf = value;
         else if (key == "--history_csv")
@@ -163,6 +186,38 @@ struct Integrals {
 };
 
 using Clock = std::chrono::steady_clock;
+
+// Optional cooperative stops only take effect on an accepted background
+// state. A restart can replay an earlier CFL interval. Do not publish a
+// checkpoint from that replay before passing the state the user loaded.
+struct RunControl {
+    const Options& options;
+    const double end;
+    const int limit, loaded_step;
+    const char* reason = nullptr;
+
+    RunControl(const Options& opts, double tend, int max_steps, int step, double t)
+        : options(opts), end(tend), limit(max_steps), loaded_step(step) {
+        if (opts.init_only) reason = "init_only";
+        else if (!reached(step, t) && opts.stop_requested()) reason = "stop_file";
+    }
+    bool running() const { return reason == nullptr; }
+    bool controlled() const { return options.wall_limit_s > 0 || !options.stop_file.empty(); }
+    bool reached(int step, double t) {
+        if (t >= end) reason = "tend";
+        else if (limit && step >= limit) reason = "max_steps";
+        else if (step == INT_MAX) throw std::overflow_error("step count exceeds INT_MAX");
+        return !running();
+    }
+    void accepted(int step, double t, Clock::time_point start) {
+        if (reached(step, t) || step <= loaded_step || !controlled()) return;
+        if (options.stop_requested()) reason = "stop_file";
+        else if (options.wall_limit_s > 0 &&
+                 std::chrono::duration<double>(Clock::now() - start).count() >= options.wall_limit_s)
+            reason = "wall_limit_s";
+    }
+};
+
 struct Performance {
     const char* binary;
     size_t cells, bytes;
@@ -195,11 +250,17 @@ struct Performance {
             throw std::runtime_error("estimated GPU buffers exceed 95% of free VRAM");
 #endif
     }
-    void write(const std::string& path, int steps, double time, double seconds, double updates) const {
+    void write(const std::string& path, int steps, double time, double seconds, double updates,
+               const RunControl& control, int final_step) const {
+        if (control.running()) throw std::logic_error("missing stop reason");
+        if (control.controlled())
+            std::cout << "stop_reason=" << control.reason << " final_step=" << final_step << std::endl;
         if (path.empty()) return;
         std::ofstream out(path);
         out << std::setprecision(17) << "{\n  \"binary\": " << std::quoted(binary)
             << ",\n  \"n_cells\": " << cells << ",\n  \"steps\": " << steps << ",\n  \"final_time\": " << time
+            << ",\n  \"stop_reason\": " << std::quoted(control.reason)
+            << ",\n  \"loaded_step\": " << control.loaded_step << ",\n  \"final_step\": " << final_step
             << ",\n  \"wall_s\": " << seconds
             << ",\n  \"ms_per_step\": " << (steps ? seconds * 1000 / steps : 0.)
             << ",\n  \"mcups\": " << (seconds > 0 ? updates / seconds / 1.e6 : 0.)

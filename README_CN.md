@@ -94,6 +94,15 @@ python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/prev
 
 编译四个默认目标后，运行 `python3 tests/v03_reliability_probes_checks.py` 验证。
 
+### 在完整时间步后暂停
+
+运行流场程序时可加 `--stop_file STOP --wall_limit_s 3600 --restart_save state.odwrst --perf_json perf.json`。两种停止条件可以单独使用。在工作目录创建名为 `STOP` 的普通文件即可请求暂停。程序不会删除标志文件，续算前要先移走标志，再加 `--restart_load state.odwrst`。
+
+- 若启动时已有标志文件，直接保留初场或读入的检查点，不重算。运行中，CPU 每步检查一次，二维 GPU 每批最多 10 步，三维 GPU 按 `--sync_batch` 检查。续算重放时先越过载入步，确保检查点不会回退。保存时已完成该步的化学更新和重叠网格交换。
+- `--wall_limit_s` 为时间循环的软时限，单位为秒，必须大于零。使用队列系统时需为当前批次和末次输出预留时间。可同时开启 `--restart_every`，降低进程被强制终止时的进度损失。
+- `perf.json` 新增载入步 `loaded_step`、累计末步 `final_step` 和结束原因 `stop_reason`。原因取 `init_only`、`tend`、`max_steps`、`stop_file` 或 `wall_limit_s`。程序完成正常收尾后返回 0。
+- 算例工具把 `stop_file` 解析为相对算例文件的路径。启用任一停止条件就会为各任务保存 `state.odwrst`。暂停时汇总表记为 `paused`，即使传了 `--keep-going` 也会停止后续任务。此时工具返回 3，若已有任务失败则返回 1。
+
 ## 指定坐标的测点时间序列
 
 ```bash
