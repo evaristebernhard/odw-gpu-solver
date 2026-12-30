@@ -993,8 +993,16 @@ int main(int argc, char** argv) try {
 
     int row1 = std::max(1, std::min(ny - 2, static_cast<int>(std::round(options.py1 / cfg.dx))));
     int row2 = std::max(1, std::min(ny - 2, static_cast<int>(std::round(options.py2 / cfg.dx))));
-    std::ofstream fprobe(cfg.out_prefix + "_" + (cfg.is_neq ? "neq" : "eq") + "_probes.csv");
-    output::probe_header(fprobe);
+    std::ofstream fprobe;
+    if (!use_curv) {
+        auto probes = cfg.out_prefix + (cfg.is_neq ? "_neq" : "_eq") + "_probes.csv";
+        cfg.run.distinct(cfg.run.load, probes);
+        cfg.run.distinct(cfg.run.save, probes);
+        cfg.run.distinct(cfg.run.perf, probes);
+        fprobe.open(probes);
+        if (!fprobe) throw std::runtime_error("Cannot open probe output");
+        output::probe_header(fprobe);
+    }
 
     // 按筛选、混合时间、首个化学子步、刚性补步的顺序提交源项计算。
     auto enqueue_source = [&](double dt_scale, std::size_t n_cells, bool use_lts_loc,
@@ -1175,6 +1183,17 @@ int main(int argc, char** argv) try {
     auto should_continue = [&]() {
         return h_time < cfg.t_end && (!cfg.max_steps || step < cfg.max_steps);
     };
+    auto checkpoint = [&](int accepted, double time, double wall) {
+        transfer(cp.current, false);
+        cp.current.step = accepted;
+        cp.current.time = time;
+        cp.current.wall = wall;
+        if (accepted > first) {
+            cp.previous.data.clear();
+            cp.previous.append(history, cp.layout.count());
+        }
+        cp.save(cfg.run.save);
+    };
 
     // The CFL step is constant for ten updates. Read the new reduction before
     // replay, so an increase in dt cannot leave extra steps in the graph.
@@ -1202,13 +1221,27 @@ int main(int argc, char** argv) try {
             h_time += last_dt;
             ++batch;
         }
-        if (use_graph && batch == 10)
+        if (use_graph && batch == 10 && cfg.run.next_event(step) >= step + batch)
             CK(cudaGraphLaunch(step10_exec, stream));
-        else
-            for (int b = 0; b < batch; ++b)
+        else {
+            // Keep the ten-step CFL cadence and pointer parity. Only batches with
+            // an interior checkpoint need individual launches and a partial readback.
+            double time = prev_time;
+            for (int b = 1; b <= batch; ++b) {
                 enqueue_one_step(static_cast<float>(wy_now));
+                time += std::min(dt, cfg.t_end - time);
+                if (b < batch && cp.due(cfg.run, step + b)) {
+                    check_state();
+                    checkpoint(step + b, time, y_wall + wy_now * (time - prev_time));
+                }
+            }
+        }
         step += batch;
         y_wall += wy_now * (h_time - prev_time);
+        if (should_continue() && cp.due(cfg.run, step)) {
+            check_state();
+            checkpoint(step, h_time, y_wall);
+        }
         if (should_continue() && step % sync_batch && h_time < next_snap) continue;
 
         if (!use_curv) {
@@ -1229,7 +1262,7 @@ int main(int argc, char** argv) try {
         }
 
         double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
-        double ms_step = elapsed * 1e3 / step;
+        double ms_step = elapsed * 1e3 / (step - first);
         std::cout << "step=" << step << " t=" << std::defaultfloat << std::setprecision(12) << h_time * 1e6
                   << " us dt_min=" << std::fixed << std::setprecision(3) << last_dt * 1e9 << " ns active=" << (100.0 * h_act / n)
                   << "% stiff=" << (100.0 * h_stiff / n) << "% maxT=" << std::setprecision(1) << h_stats3[1]
@@ -1299,9 +1332,7 @@ int main(int argc, char** argv) try {
     perf.write(cfg.run.perf, step - first, h_time, seconds, double(step - first) * (n + nf * ov_substeps));
     if (cfg.run.conservation) totals2d("final", d_U, n, cfg.dx, curv_host);
     if (history) {
-        transfer(cp.current, false);
-        if (step > first) cp.previous.append(history, cp.layout.count());
-        cp.save(cfg.run.save);
+        checkpoint(step, h_time, y_wall);
         cudaFree(history);
     }
     cudaFree(failure);

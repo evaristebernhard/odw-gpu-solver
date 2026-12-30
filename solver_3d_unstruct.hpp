@@ -839,6 +839,17 @@ inline int solve(const Options& o) {
         perf.preflight();
         return 0;
     }
+    auto checkpoint = [&] {
+        transfer(cp.current, false);
+#ifdef __CUDACC__
+        if (step > first) {
+            cp.previous.time = runner.last.previous;
+            cp.previous.step = step - 1;
+            transfer(cp.previous, false, true);
+        }
+#endif
+        cp.save(s.run.save);
+    };
     using Clock = std::chrono::steady_clock;
     double next_snap = s.snap_interval > 0 ? s.snap_interval : s.t_end;
     if (s.snap_interval > 0)
@@ -853,7 +864,8 @@ inline int solve(const Options& o) {
         auto begin = Clock::now();
         double stop = std::min(next_snap, s.t_end);
 #ifdef __CUDACC__
-        auto progress = runner.advance(stop);
+        int stop_step = std::min(s.max_steps ? s.max_steps : INT_MAX, s.run.next_event(step));
+        auto progress = runner.advance(stop, stop_step);
         step = progress.steps;
         time = progress.time;
         retries = progress.retries;
@@ -872,6 +884,8 @@ inline int solve(const Options& o) {
         ++step;
 #endif
         ms += std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
+        bool final_step = time >= s.t_end || step == s.max_steps;
+        if (!final_step && cp.due(s.run, step)) checkpoint();
         // 背景与前景共用同一快照时间，VTK 分开写，Tecplot 追加区域。
         if (time >= next_snap || time >= s.t_end || step == s.max_steps) {
             string suffix = o.ov.enabled ? "_snap" + std::to_string(++snap) : "_" + std::to_string(step);
@@ -897,17 +911,7 @@ inline int solve(const Options& o) {
     const double wall_s = std::chrono::duration<double>(Clock::now() - wall_start).count();
     if (s.run.conservation || o.forces || !o.probes.empty())
         diagnostics3d(o, m, mp, mem, d, step, time, true);
-    if (!s.run.save.empty()) {
-        transfer(cp.current, false);
-#ifdef __CUDACC__
-        if (step > first) {
-            cp.previous.time = runner.last.previous;
-            cp.previous.step = step - 1;
-            transfer(cp.previous, false, true);
-        }
-#endif
-        cp.save(s.run.save);
-    }
+    if (!s.run.save.empty()) checkpoint();
     perf.write(s.run.perf, step - first, time, wall_s,
                double(step - first) * m.ncells + double(ov_substeps) * ov.fg.ncells);
     std::cout << std::setprecision(10) << "steps=" << step << " retries=" << retries

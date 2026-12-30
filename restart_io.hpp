@@ -121,6 +121,7 @@ struct Frame {
 struct Checkpoint {
     Layout layout;
     Frame current, previous;
+    int loaded_step = 0;
 
     explicit Checkpoint(Layout l) : layout(l) {}
     void initialize(const odw2d::SimConfig& cfg) {
@@ -128,12 +129,17 @@ struct Checkpoint {
         opts.validate();
         if (!opts.load.empty()) {
             load(opts.load, cfg.t_end);
+            loaded_step = current.step;
             if (cfg.max_steps && cfg.max_steps < current.step)
                 throw std::invalid_argument("--max_steps precedes checkpoint step");
         }
     }
     bool resume(double end, int limit) const {
         return current.time < end && (!limit || current.step < limit);
+    }
+    bool due(const reliability::Options& opts, int step) const {
+        // Never replace a good checkpoint with an older state during replay.
+        return step > loaded_step && opts.checkpoint_due(step);
     }
     void transfer(std::iostream& io, bool reading) {
         Checksum checksum;
@@ -215,6 +221,8 @@ struct Checkpoint {
             out.close();
             if (!out || std::rename(tmp.c_str(), path.c_str()))
                 throw std::runtime_error("cannot write restart checkpoint " + path);
+            std::cout << "checkpoint_step=" << current.step << " time_s=" << std::defaultfloat
+                      << std::setprecision(17) << current.time << " file=" << std::quoted(path) << std::endl;
         } catch (...) {
             std::remove(tmp.c_str());
             throw;

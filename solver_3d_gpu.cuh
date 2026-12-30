@@ -134,7 +134,7 @@ namespace gpu {
 // 主机只需读取进度、重试次数和错误标记即可判断是否继续回放。
 struct Progress {
     double time, stop, previous;
-    int steps, retries, error;
+    int steps, retries, error, stop_step;
     long long substeps;
     bool done;
 };
@@ -144,7 +144,7 @@ struct Control {
     Step grid[2];
     double cfl, vy, amplitude, frequency, dt, end, target;
     float speed[2];
-    int max_steps, attempt, bad_rk, bad_chem, hot, stiff;
+    int attempt, bad_rk, bad_chem, hot, stiff;
     bool second, overset, fg;
     __device__ const Step& current() const { return grid[fg]; }
     __device__ bool limited() const { return second && !attempt; }
@@ -400,7 +400,7 @@ __global__ void finish_kernel(Control* c) {
         c->fg = false;
     }
     ++p.steps;
-    p.done = p.time >= p.stop || p.steps == c->max_steps;
+    p.done = p.time >= p.stop || p.steps >= p.stop_step;
 }
 
 // One graph launch attempts one step on the currently selected grid.
@@ -421,7 +421,6 @@ struct Runner {
         Control init{};
         init.grid[0] = a;
         init.grid[1] = b;
-        init.max_steps = s.max_steps;
         init.cfl = s.cfl;
         init.vy = s.move_vy;
         init.amplitude = s.move_amp;
@@ -500,13 +499,15 @@ struct Runner {
         cudaStreamDestroy(stream);
     }
     // 按批次回放至指定时刻或步数上限，批内多余的核由 done 标志跳过。
-    Progress advance(double stop) {
+    Progress advance(double stop, int stop_step) {
         Progress p = last;
         p.stop = stop;
+        p.stop_step = stop_step;
         p.done = false;
         checked(cudaMemcpyAsync(&device->p, &p, sizeof(p), cudaMemcpyHostToDevice, stream));
         do {
-            for (int k = 0; k < batch; ++k)
+            int launches = std::min(batch, stop_step - p.steps);
+            for (int k = 0; k < launches; ++k)
                 checked(cudaGraphLaunch(exec, stream));
             checked(cudaMemcpyAsync(&p, &device->p, sizeof(p), cudaMemcpyDeviceToHost, stream));
             checked(cudaStreamSynchronize(stream));

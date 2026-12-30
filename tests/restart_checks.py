@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -57,6 +58,31 @@ def compatibility(tmp, exe, dim):
     print(exe, 'checkpoint input checks passed', flush=True)
 
 
+def periodic(tmp, exe, dim):
+    # A failed final snapshot must leave an earlier *complete* checkpoint on disk.
+    # Step 21 lies inside a ten-step CUDA graph, and the interval is not a multiple
+    # of the 3D graph batch length either.
+    base = (BACKGROUNDS[dim] + ' --snap 0 --tend 1e-5 --turb 2 --pasr 1 --noslip 1 '
+            '--inflow_unsteady sin --inflow_p_amp 0.04 --move_vy 2')
+    every = ' --restart_every 7 --restart_save periodic'
+    run(tmp, exe, base + ' --restart_every 7 --dry_run 1', 'requires --restart_save')
+    for bad in ('0', '-1', '2.5', '3x', '2147483648'):
+        run(tmp, exe, base + every + ' --restart_every ' + bad, 'positive integer')
+    run(tmp, exe, base + every + ' --dry_run 1')
+    assert not (tmp / 'periodic').exists()
+    blocked = tmp / ('blocked_neq_snap1.dat' if dim == 2 else 'blocked_27.dat')
+    blocked.mkdir()
+    log = run(tmp, exe, base + every + ' --out blocked --out_fmt tecplot --max_steps 27', 'error' if dim == 2 else 'odw3d:')
+    assert re.findall(r'checkpoint_step=(\d+)', log) == ['7', '14', '21'], log
+    run(tmp, exe, base + ' --restart_load periodic --max_steps 20 --dry_run 1', 'precedes')
+    log = run(tmp, exe, base + every + ' --restart_load periodic --max_steps 43 --out resumed')
+    assert re.findall(r'checkpoint_step=(\d+)', log) == ['28', '35', '42', '43'], log
+    run(tmp, exe, base + ' --max_steps 43 --restart_save direct --out direct')
+    assert (tmp / 'periodic').read_bytes() == (tmp / 'direct').read_bytes(), exe
+    assert not list(tmp.glob('*.tmp.*'))
+    print(exe, 'interruption and periodic restart passed', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--gpu', action='store_true', help='also check both CUDA binaries')
@@ -64,7 +90,9 @@ def main():
     for backend in (['cpu', 'gpu'] if args.gpu else ['cpu']):
         for dim in BACKGROUNDS:
             with tempfile.TemporaryDirectory() as tmp:
-                compatibility(Path(tmp), f'odw{dim}d_{backend}', dim)
+                exe = f'odw{dim}d_{backend}'
+                compatibility(Path(tmp), exe, dim)
+                periodic(Path(tmp), exe, dim)
 
 
 if __name__ == '__main__':

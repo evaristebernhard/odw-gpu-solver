@@ -1,6 +1,9 @@
 #pragma once
 #include "mech_data.cuh"
+#include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +20,23 @@ namespace reliability {
 struct Options {
     std::string save, load, perf;
     bool dry = false, conservation = false;
+    int restart_every = 0;
+
+    static int interval(const std::string& key, const std::string& value) {
+        int n = 0;
+        auto end = value.data() + value.size();
+        auto result = std::from_chars(value.data(), end, n);
+        if (result.ec != std::errc{} || result.ptr != end || n < 1)
+            throw std::invalid_argument(key + " expects a positive integer");
+        return n;
+    }
+    bool checkpoint_due(int step) const { return restart_every && step % restart_every == 0; }
+    // A step boundary can stop a graph batch without modifying the numerical dt.
+    int next_event(int step) const {
+        if (!restart_every) return INT_MAX;
+        int distance = restart_every - step % restart_every;
+        return step + std::min(INT_MAX - step, distance);
+    }
 
     static void distinct(const std::string& a, const std::string& b) {
         if (a.empty() || b.empty()) return;
@@ -27,6 +47,8 @@ struct Options {
             throw std::invalid_argument("conflicting file paths: " + a + " and " + b);
     }
     void validate() const {
+        if (restart_every && save.empty())
+            throw std::invalid_argument("--restart_every requires --restart_save");
         distinct(perf, load);
         distinct(perf, save);
     }
@@ -34,6 +56,8 @@ struct Options {
     bool parse(const std::string& key, const std::string& value) {
         if (key == "--restart_save")
             save = value;
+        else if (key == "--restart_every")
+            restart_every = interval(key, value);
         else if (key == "--restart_load")
             load = value;
         else if (key == "--perf_json")

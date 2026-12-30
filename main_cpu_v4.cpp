@@ -1143,6 +1143,9 @@ int main(int argc, char** argv) try {
     const std::string prefix=cfg.out_prefix+(cfg.is_neq ? "_neq":"_eq");
     std::ofstream probes;
     if (!mesh.curved()) {
+        cfg.run.distinct(cfg.run.load, prefix+"_probes.csv");
+        cfg.run.distinct(cfg.run.save, prefix+"_probes.csv");
+        cfg.run.distinct(cfg.run.perf, prefix+"_probes.csv");
         probes.open(prefix+"_probes.csv");
         if (!probes) throw std::runtime_error("Cannot open probe output");
         output::probe_header(probes);
@@ -1185,6 +1188,10 @@ int main(int argc, char** argv) try {
     if (!cfg.run.load.empty() && cp.resume(cfg.t_end, cfg.max_steps)) transfer(cp.previous, true);
     if (cfg.snap_interval > 0) next_snap = (std::floor(t / cfg.snap_interval) + 1) * cfg.snap_interval;
     const int first = step;
+    auto checkpoint = [&] {
+        transfer(cp.current, false);
+        cp.save(cfg.run.save);
+    };
     const auto start=std::chrono::steady_clock::now();
     auto running=[&] { return t<cfg.t_end && (!cfg.max_steps || step<cfg.max_steps); };
     // 每步先确定网格速度和步长，再推进输运、网格交换和化学源项。
@@ -1280,14 +1287,12 @@ int main(int argc, char** argv) try {
             if (cfg.tecplot) std::cout << "  -> Wrote " << prefix + suffix << ".dat\n";
             if (cfg.snap_interval>0) next_snap=(std::floor(t/cfg.snap_interval)+1)*cfg.snap_interval;
         }
+        if (!done && cp.due(cfg.run, step)) checkpoint();
     }
     const double seconds = std::chrono::duration<double>(reliability::Clock::now() - start).count();
     perf.write(cfg.run.perf, step - first, t, seconds, double(step - first) * (n + nf * ov.substeps));
     if (cfg.run.conservation) totals2d("final", U.data(), n, cfg.dx, mesh.grid);
-    if (!cfg.run.save.empty()) {
-        transfer(cp.current, false);
-        cp.save(cfg.run.save);
-    }
+    if (!cfg.run.save.empty()) checkpoint();
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "CPU solver error: " << e.what() << '\n';

@@ -90,6 +90,7 @@ inline int print_help(const char* program, bool three_d) {
                  "  --inflow_t_step T --inflow_t_width W  阶跃时刻或脉冲中心、脉宽\n"
                  "\n结果输出\n"
                  "  --restart_load 文件 --restart_save 文件 --check_conservation 0|1\n"
+                 "  --restart_every N     每 N 个累计步原子替换检查点，结束时也保存\n"
                  "  --dry_run 0|1 --perf_json 文件\n"
                  "  --out 前缀 --snap S   文件名前缀和快照间隔\n"
                  "  --out_fmt vtk|tecplot|both   VTK（默认）、Tecplot 或两者都写\n"
