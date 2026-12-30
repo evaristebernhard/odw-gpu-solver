@@ -18,6 +18,14 @@ An example is `--init_box 'x=0:0.003,y=0.001:0.002,T=900,Mach=0'`.
 - Use metres and half-open intervals, lower bound included. Omit an axis to
   span it. Only 3D accepts `z`. Selection uses physical cell centres at time
   zero, including Plot3D, imported unstructured and rotated foreground grids.
+- On CUDA, specify `r` and two centre coordinates for a disk in 2D or
+  a cylinder in 3D. For example, `cy=0.001,cz=0.0002,r=0.00015` selects
+  a cylinder along x. Specify all of `cx,cy,cz` for a ball. A cell centre at
+  Euclidean distance d is selected if `rmin <= d < r`, with `rmin` defaulting
+  to zero. All lengths are in metres. Axis intervals intersect the radial
+  region. Use `x=0:0.002` to shorten the cylinder above. Selection uses
+  the original cell coordinates even with periodic faces. No periodic
+  images or partial-cell volume fractions are added.
 - Each region needs at least one state entry. Options include `p` (Pa),
   `T`, `Tv` (100 to 30000 K) and built-in H₂/air `phi`. The `Mach` and
   `theta` (degrees from +x toward −y) settings give an in-plane velocity.

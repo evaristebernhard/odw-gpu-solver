@@ -63,6 +63,11 @@ struct Inputs {
                     inflow.name("initial_velocity");
                     inflow.fields(b.velocity);
                 }
+                if (b.radial.axes) {
+                    inflow.name("initial_radius");
+                    const auto& r = b.radial;
+                    inflow.fields(r.axes, r.x, r.y, r.z, r.inner, r.outer);
+                }
 #endif
             }
         }

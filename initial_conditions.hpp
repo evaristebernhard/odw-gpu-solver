@@ -15,6 +15,33 @@
 
 namespace odw2d {
 
+#ifdef __CUDACC__
+// Two specified centre coordinates select a disk or a cylinder along the
+// omitted axis. All three select a ball. Share the exact comparison order
+// between host preflight and CUDA, including centres on a radial boundary.
+struct RadialRegion {
+    double x = 0., y = 0., z = 0., inner = 0., outer = 0.;
+    unsigned axes = 0;
+
+    void validate() const {
+        if (axes != 3 && axes != 5 && axes != 6 && axes != 7)
+            throw std::invalid_argument("--init_box radial regions require two or three of cx,cy,cz");
+        if (!(inner >= 0. && inner < outer && std::isnormal(outer*outer) &&
+              (inner == 0. || std::isnormal(inner*inner))))
+            throw std::invalid_argument("--init_box requires 0 <= rmin < r with representable squared radii");
+    }
+
+    __host__ __device__ bool contains(double px, double py, double pz) const {
+        if (!axes) return true;
+        const double dx = axes & 1 ? px-x : 0.;
+        const double dy = axes & 2 ? py-y : 0.;
+        const double dz = axes & 4 ? pz-z : 0.;
+        const double d2 = ::fma(dx, dx, ::fma(dy, dy, dz*dz));
+        return d2 >= inner*inner && d2 < outer*outer;
+    }
+};
+#endif
+
 // Physical coordinates in metres at t = 0. Half-open boxes tile a mesh
 // without double ownership at a shared edge, including imported meshes.
 struct InitialBox {
@@ -29,6 +56,7 @@ struct InitialBox {
     std::array<double, NS> composition{};
     bool has_velocity = false, has_w = false;
     std::array<double, 3> velocity{};
+    RadialRegion radial;
 
     void component(const std::string& key, double value) {
         if (basis && basis != key.front())
@@ -59,7 +87,13 @@ struct InitialBox {
 #endif
 
     bool contains(double x, double y, double z) const {
-        return x >= lo[0] && x < hi[0] && y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2];
+        if (!(x >= lo[0] && x < hi[0] && y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2]))
+            return false;
+#ifdef __CUDACC__
+        return radial.contains(x, y, z);
+#else
+        return true;
+#endif
     }
 
     explicit InitialBox(const std::string& text) {
@@ -93,6 +127,15 @@ struct InitialBox {
                 hi[axis] = number(value.substr(colon + 1));
                 if (lo[axis] >= hi[axis]) invalid();
                 if (axis == 2) has_z = true;
+#ifdef __CUDACC__
+            } else if (key == "cx" || key == "cy" || key == "cz" || key == "r" || key == "rmin") {
+                const double v = number(value);
+                if (key == "cx") { radial.x = v; radial.axes |= 1; }
+                else if (key == "cy") { radial.y = v; radial.axes |= 2; }
+                else if (key == "cz") { radial.z = v; radial.axes |= 4; has_z = true; }
+                else if (key == "r") radial.outer = v;
+                else radial.inner = v;
+#endif
             } else {
                 double v = number(value);
                 if (key == "p" && v > 0) p = v;
@@ -117,6 +160,7 @@ struct InitialBox {
         }
         if (!state) invalid();
 #ifdef __CUDACC__
+        if (radial.axes || seen.count("r") || seen.count("rmin")) radial.validate();
         if (has_velocity && (Mach >= 0. || has_theta))
             throw std::invalid_argument("--init_box cannot combine u,v,w with Mach or theta");
         if (basis) {

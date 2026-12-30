@@ -1,0 +1,30 @@
+{
+  "solver": "odw2d_gpu",
+  "options": {
+    "dx": 0.00005,
+    "mode": "eq",
+    "chem": false,
+    "T1": 300,
+    "p1": 101325,
+    "phi": 0,
+    "Ma1": 0,
+    "theta": 0,
+    "init_box": [
+      "cx=0.00225,cy=0.0015,r=0.0006,T=950,u=90,v=-30,X_H2=2,X_O2=1,X_N2=3.76",
+      "cx=0.00225,cy=0.0015,rmin=0.0006,r=0.001,T=650,u=-60,X_O2=1,X_N2=3.76"
+    ],
+    "point_probe": [
+      "centre:0.002275,0.001525",
+      "ring:0.003075,0.001525",
+      "air:0.004025,0.001525"
+    ],
+    "history_species": true,
+    "mesh_quality": true,
+    "point_every": 1,
+    "history_every": 1,
+    "max_steps": 1,
+    "dt_max": 1e-9,
+    "snap": 0,
+    "out_fmt": "both"
+  }
+}

@@ -154,6 +154,8 @@ The 2D and 3D CUDA solvers also accept named species in each box. Use `--init_bo
 
 Set signed Cartesian velocities in m/s with `--init_box 'x=0:0.002,u=120,v=-30'`. In 3D, `--init_box 'w=-250'` starts the entire interior moving along −z. Once a component is given, missing components are zero. Use either velocity components or Mach and theta in each box.
 
+CUDA regions also support [disks and annuli](examples/radial_gpu.json), cylinders, balls and spherical shells. Use `--init_box 'cx=0.003,cy=0.0015,r=0.0008,T=900'` for a disk in 2D or a z-aligned cylinder in 3D. Add `cz` for a ball, `rmin` for a hollow interior, or axis intervals for clipping. See the [selection rules](INFLOW_OUTPUT.md#initial-regions).
+
 ## Offline reports
 
 GPU snapshots recover the requested fields on the device. 2D VTK-only output

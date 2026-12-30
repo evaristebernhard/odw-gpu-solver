@@ -1,4 +1,4 @@
-"""Named GPU region compositions and tiled initialization, no time integration."""
+"""GPU region shapes, composition, velocity and tiling, no time integration."""
 from pathlib import Path
 import re
 import subprocess
@@ -26,10 +26,18 @@ def preflight(tmp, exe, dim):
                         ('u=20,Mach=0', 'cannot combine'), ('theta=0,v=1', 'cannot combine'),
                         ('v=0,v=1', 'invalid --init_box'), ('u=inf', 'invalid --init_box'),
                         ('v=1e300', 'nonphysical --init_box velocity'),
+                        ('cx=0,cy=0,r=1', 'invalid --init_box'),
+                        ('r=1,T=300', 'require two or three'), ('cx=0,r=1,v=0', 'require two or three'),
+                        ('cx=0,cy=0,v=0', 'rmin < r'), ('cx=0,cy=0,r=-1,v=0', 'rmin < r'),
+                        ('cx=0,cy=0,r=1,rmin=1,v=0', 'rmin < r'),
+                        ('cx=0,cy=0,r=1,rmin=-1,v=0', 'rmin < r'),
+                        ('cx=0,cy=0,r=1e-200,v=0', 'representable squared radii'),
+                        ('cx=0,cy=0,r=1e200,v=0', 'representable squared radii'),
                         ('x=1:2,Y_N2=1', 'selects no cell'), ('Y_H2=1 --init_box Y_N2=1', 'selects no cell')]:
         run(tmp, exe, base+spec, error)
     if dim == 2:
         run(tmp, exe, base+'w=0', 'w requires a 3D mesh')
+        run(tmp, exe, base+'cz=0,cy=0,r=1,T=500', 'requires a 3D mesh')
     else:
         run(tmp, exe, base+'w=15,theta=0', 'cannot combine')
     assert not list(tmp.iterdir())
@@ -133,12 +141,62 @@ def velocity(tmp, exe, dim):
     print(exe, 'Cartesian velocity, momentum, kinetic energy and invariant thermochemistry OK', flush=True)
 
 
+def radial(tmp, exe, dim):
+    # Exactly representable 2D cell centres test both radial boundaries.
+    # Avoid exact edges in 3D where centroids are integrated from faces.
+    h = 2.**-11
+    grid = f'--dx {h} ' if dim == 2 else (
+        f'--nx 12 --ny 6 --nz 6 --Lx {12*h} --Ly {6*h} --Lz {6*h} ')
+    outer, inner = (2., 1.) if dim == 2 else (2.1, .9)
+    centre = f'cx={4.5*h},cy={2.5*h}'
+    shell = centre + (f',cz={2.5*h}' if dim == 3 else '')
+    options = (grid+INIT+'--mode eq --chem 0 --out_fmt tecplot --out shape '
+               f'--init_box {centre},r={2.75*h},T=700 '
+               f'--init_box {shell},r={outer*h},rmin={inner*h},T=900,x={4*h}:{9*h} ')
+    if dim == 3:
+        options += (f'--init_box cx={9.5*h},cz={2.5*h},r={1.3*h},T=800 '
+                    f'--init_box cy={2.5*h},cz={4.5*h},r={.8*h},T=600 ')
+    dry = run(tmp, exe, options+'--dry_run 1')
+    log = run(tmp, exe, options+'--restart_save radial')
+    assert re.findall(r'init_box=.*', dry) == re.findall(r'init_box=.*', log)
+    path = tmp/('shape_eq_init.dat' if dim == 2 else 'shape_init.dat')
+    data = read_fields(path, dim)
+    assert len(data) == (72 if dim == 2 else 432)
+    counts = {700: 0, 900: 0}
+    if dim == 3:
+        counts.update({800: 0, 600: 0})
+    for cell, field in enumerate(data):
+        i, j, k = cell % 12, cell // 12 % 6, cell // 72
+        d2 = (i-4)**2 + (j-2)**2
+        T = 700 if d2 < 2.75**2 else 1200
+        if dim == 3:
+            d2 += (k-2)**2
+        if 4 <= i < 9 and inner**2 <= d2 < outer**2:
+            T = 900
+        if dim == 3:
+            if (i-9)**2 + (k-2)**2 < 1.3**2:
+                T = 800
+            if (j-2)**2 + (k-4)**2 < .8**2:
+                T = 600
+        assert abs(field['T']-T) < .001, (cell, field, T)
+        if T in counts:
+            counts[T] += 1
+    assert min(counts.values()) > 0
+    assert list(map(int, re.findall(r'init_box=\d+ bg_cells=(\d+)', log))) == list(counts.values())
+    # Change a radius without changing which cells are selected.
+    changed = options.replace(str(2.75*h), str(2.76*h))
+    run(tmp, exe, changed+'--restart_load radial --dry_run 1', 'checkpoint inflow')
+    run(tmp, exe, options+'--restart_load radial --restart_save again')
+    assert (tmp/'radial').read_bytes() == (tmp/'again').read_bytes()
+    print(exe, 'radial selection, shell edges, clipping, overlap and restart OK', flush=True)
+
+
 def rotated(tmp, exe, dim):
     grid = '--dx 1e-4 ' if dim == 2 else '--nx 30 --ny 15 --nz 2 '
     z = ',0.0001' if dim == 3 else ''
     speed = 'w=-37.5' if dim == 3 else 'v=-37.5'
     opt = (INIT+grid+'--Ma1 0.25 --mode neq --Tv1 680 --overset 1 --ov_dx 8e-5 --ov_alpha 15 --turb 2 '
-           f'--init_box x=0.0016:0.0024,T=1850,X_H2=2,X_O2=1,X_N2=3.76,{speed} '
+           f'--init_box cx=0.002,cy=0.0009,r=0.00044,T=1850,X_H2=2,X_O2=1,X_N2=3.76,{speed} '
            '--init_box x=0.004:0.0061,T=960,Tv=560,Y_H2O=1,Y_N2=3 '
            f'--point_probe centre:0.002,0.0009{z} --point_probe outer:0.005,0.001{z} '
            f'--point_probe inlet:0.0001,0.0001{z} --point_csv points.csv ')
@@ -195,6 +253,20 @@ def example(tmp):
     near(power['heat_release_W'], (160*points['release']+800*points['absorb'])*1.e-8)
     print('Mixed initial field example OK')
 
+    annulus = tmp/'annulus'
+    subprocess.run([sys.executable, ROOT/'tools/odw_case.py', 'init', ROOT/'examples/radial_gpu.json',
+                    '--bin-dir', BIN_DIR, '--out-dir', annulus], cwd=tmp, check=True, timeout=90)
+    case = annulus/'case-0001'
+    field = read_fields(case/'flow_eq_init.dat', 2)
+    assert len(field) == 7200
+    for row in field:
+        distance = (row['X']-.00225)**2 + (row['Y']-.0015)**2
+        core = distance < .0006**2
+        assert (row['Y_H2'] > 0) == core
+        near(row['u'], 90. if core else -60. if distance < .001**2 else 0.)
+    assert [round(float(p['T_K'])) for p in read(case/'points.csv')] == [950, 650, 300]
+    print('Clipped disk and annulus example OK')
+
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as work:
@@ -205,5 +277,6 @@ if __name__ == '__main__':
             preflight(folder, exe, dim)
             mixed(folder, exe, dim)
             velocity(folder, exe, dim)
+            radial(folder, exe, dim)
             rotated(folder, exe, dim)
             tiled(folder, exe, dim)

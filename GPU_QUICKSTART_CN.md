@@ -61,6 +61,15 @@ python3 tools/odw_report.py "$out/field" -o "$out/field.html"
 
 打开 `field.html` 查看温度、压力、组分等初始分布和测点位置。用 ParaView 打开算例目录内的 `*_init.vtk` 查看原始数据。初始预览没有计算输运系数，湍流黏度显示为零。
 
+### 二维圆形和圆环初场
+
+[圆环示例](examples/radial_gpu.json)关闭化学反应，按单元中心分区。查看速度分量 `u`，中心圆应为 90 m/s，圆环为 −60 m/s，外围为零。切换到 `Y_H2` 可以核对圆环内侧的组分边界。
+
+```bash
+python3 tools/odw_case.py init examples/radial_gpu.json --bin-dir build/cuda --out-dir runs/radial
+python3 tools/odw_report.py runs/radial -o radial.html --view zones --field u
+```
+
 ### 三维壁面换热
 
 ```bash

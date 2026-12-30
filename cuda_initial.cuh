@@ -10,10 +10,11 @@ constexpr int threads = 128;
 
 struct Region {
     double lo[3], hi[3];
+    RadialRegion radial;
     InitialState state;
     __device__ bool contains(double3 point) const {
         return point.x >= lo[0] && point.x < hi[0] && point.y >= lo[1] && point.y < hi[1] &&
-               point.z >= lo[2] && point.z < hi[2];
+               point.z >= lo[2] && point.z < hi[2] && radial.contains(point.x, point.y, point.z);
     }
 };
 
@@ -101,6 +102,7 @@ class Regions {
         for (int i = 0; i < nr; ++i) {
             std::copy_n(boxes[i].lo.data(), 3, host[i].lo);
             std::copy_n(boxes[i].hi.data(), 3, host[i].hi);
+            host[i].radial = boxes[i].radial;
             host[i].state = f.region_state(i);
         }
         regions = storage.allocate<Region>(nr);
