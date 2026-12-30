@@ -12,9 +12,10 @@ struct Settings {
     std::string output = "reactor_gpu.csv", conditions;
     std::vector<std::string> ids;
     std::vector<InflowValues> inputs;
+    std::vector<double> fractions; // packed row-major only for per-row mass fractions
     double dt = 1.e-9, rise = 400.;
     int sample = 10, batch = 64, end_step = 0;
-    bool summary = false, separate_tv = false;
+    bool summary = false, separate_tv = false, rates = false;
 
     Settings(int argc, char** argv) {
         gas.T1 = 1500;
@@ -36,9 +37,9 @@ struct Settings {
             else if (key == "--max_steps") gas.max_steps = value == "0" ? 0 : count();
             else if (key == "--dt") dt = SimConfig::finite_number(key, value);
             else if (key == "--ignition_dT") rise = SimConfig::finite_number(key, value);
-            else if (key == "--summary_only") {
+            else if (key == "--summary_only" || key == "--rates") {
                 if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
-                summary = value == "1";
+                (key == "--rates" ? rates : summary) = value == "1";
             } else {
                 const bool state = key == "--T1" || key == "--Tv1" || key == "--p1" || key == "--phi";
                 const bool shared = state || key == "--mode" || key == "--tend" || key == "--chem" ||
@@ -65,6 +66,8 @@ struct Settings {
         }
         if (separate_tv && !gas.is_neq)
             throw std::invalid_argument("Tv_K column requires --mode neq");
+        if (rates && (!gas.reactions() || NR == 0))
+            throw std::invalid_argument("--rates requires enabled reactions and a reacting mechanism");
         gas.run.validate();
         gas.run.separate_output(output);
     }
@@ -88,10 +91,23 @@ struct Settings {
         if (!std::getline(in, line)) throw std::invalid_argument("cannot read conditions CSV " + conditions);
         const auto header = fields(line);
         std::vector<std::string> expected{"id", "p_Pa", "T_K"};
-        if (ODW_USE_REDUCED_H2_SOLVER) expected.emplace_back("phi");
-        if (header.size() == expected.size()+1) {
+        const bool composition = header.size() > 3 &&
+            (header[3].rfind("Y_", 0) == 0 || (header[3] == "Tv_K" && header.size() > 4));
+        if (ODW_USE_REDUCED_H2_SOLVER && !composition) expected.emplace_back("phi");
+        const size_t tv_column = expected.size();
+        if (header.size() > tv_column && header[tv_column] == "Tv_K") {
             separate_tv = true;
             expected.emplace_back("Tv_K");
+        }
+        const size_t first_species = expected.size();
+        if (composition) {
+#ifdef ODW_CUSTOM_MECH
+            if (!gas.inflow.mass_fractions.empty())
+                throw std::invalid_argument("per-row Y columns replace --inflow_Y");
+#endif
+            for (const std::string name : SPECIES_NAMES) expected.emplace_back("Y_" + name);
+            if (header != expected)
+                throw std::invalid_argument("expected id,p_Pa,T_K[,Tv_K] followed by all Y columns in mechanism order");
         }
         if (header != expected)
             throw std::invalid_argument(ODW_USE_REDUCED_H2_SOLVER ?
@@ -109,8 +125,20 @@ struct Settings {
                         != std::string::npos || id.front() == '-' || !seen.insert(id).second)
                     throw std::invalid_argument("invalid or duplicate id " + id);
                 auto read = [&](size_t k) { return SimConfig::finite_number(header[k], row[k]); };
-                InflowValues q{read(1), read(2), 0., ODW_USE_REDUCED_H2_SOLVER ? read(3) : 1.};
-                if (separate_tv) q.Tv = read(row.size()-1);
+                InflowValues q{read(1), read(2), 0., ODW_USE_REDUCED_H2_SOLVER && !composition ? read(3) : 1.};
+                if (separate_tv) q.Tv = read(tv_column);
+                if (composition) {
+                    double total = 0.;
+                    for (size_t k = first_species; k < row.size(); ++k) {
+                        const double y = read(k);
+                        if (y < 0.) throw std::invalid_argument("negative mass fraction " + header[k]);
+                        fractions.push_back(y);
+                        total += y;
+                    }
+                    if (!(total > 0.) || !std::isfinite(total))
+                        throw std::invalid_argument("invalid sum of mass fractions");
+                    for (size_t k = fractions.size()-NS; k < fractions.size(); ++k) fractions[k] /= total;
+                }
                 if (!(q.p > 0 && q.T >= 100 && q.T <= 30000 && q.phi >= 0) ||
                     (separate_tv && !(q.Tv >= 100 && q.Tv <= 30000)))
                     throw std::invalid_argument("invalid pressure, temperature or equivalence ratio");

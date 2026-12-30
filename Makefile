@@ -105,7 +105,7 @@ clean:
 # These tests assume the built-in H2 mechanism. The mechanism generator has
 # separate tests that build custom targets in temporary directories.
 ifneq ($(strip $(MECH)),)
-ifneq ($(filter check check-gpu check-quick check-quick-gpu check-build check-gpu-build check-sources-gpu check-reference odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks cuda_worklist,$(MAKECMDGOALS)),)
+ifneq ($(filter check check-gpu check-quick check-quick-gpu check-build check-gpu-build check-sources-gpu check-rates-gpu check-reference odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks cuda_worklist,$(MAKECMDGOALS)),)
 $(error Unset MECH for the built-in H2 checks)
 endif
 endif
@@ -177,12 +177,17 @@ check: check-quick
 	$(PYTHON) tests/restart_checks.py
 	$(PYTHON) tests/history_checks.py
 
-.PHONY: check-sources-gpu
+.PHONY: check-sources-gpu check-rates-gpu
+# Static Cantera rate comparison. No time integration or host solver.
+check-rates-gpu: odw0d_gpu
+	$(PYTHON) tests/rate_gpu_checks.py --cantera
+
 # Small source checks use one stationary flow step per condition.
 check-sources-gpu: gpu
 check-gpu: check-quick-gpu
 check-gpu check-sources-gpu:
 	$(PYTHON) tests/reactor_gpu_checks.py --reactive
+	$(PYTHON) tests/rate_gpu_checks.py --advance
 	$(PYTHON) tests/source_gpu_checks.py
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/restart_checks.py --gpu-only)
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/history_checks.py --gpu-only)
@@ -196,6 +201,7 @@ check-gpu-build: gpu eq_checks_gpu cuda_worklist
 	$(BUILD_DIR)/eq_checks_gpu
 	$(BUILD_DIR)/cuda_worklist
 	$(PYTHON) tests/reactor_gpu_checks.py
+	$(PYTHON) tests/rate_gpu_checks.py
 	$(PYTHON) tests/preflight_checks.py --backend gpu
 	$(PYTHON) tests/mesh_quality_checks.py --backend gpu
 	$(PYTHON) tests/control_checks.py --backend gpu

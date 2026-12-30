@@ -336,30 +336,8 @@ struct InflowOptions {
 };
 
 // 氢氧摩尔比为 2φ，归一化后按分子量换算质量分数。
-ODW_HD void inflow_conserved(const MechParams& mp, InflowValues q, bool neq, double theta_deg,
-                             double U_in[NVAR]) {
-#ifdef ODW_CUSTOM_MECH
-    const double* Y = mp.inflow_y;
-    double R_mix = 0.;
-    for (int s = 0; s < NS; ++s) R_mix += Y[s] * mp.sp[s].R;
-#else
-    // H2/air: 2 phi H2 + 1 O2 + 3.76 N2
-    double X[NS] = {2.0 * q.phi, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.76};
-    double sum_x = 0.0;
-    for (int s = 0; s < NS; ++s)
-        sum_x += X[s];
-    for (int s = 0; s < NS; ++s)
-        X[s] /= sum_x;
-
-    double W_mix = 0.0;
-    for (int s = 0; s < NS; ++s)
-        W_mix += X[s] * mp.sp[s].W;
-    double Y[NS];
-    for (int s = 0; s < NS; ++s)
-        Y[s] = X[s] * mp.sp[s].W / W_mix;
-
-    double R_mix = RU / W_mix;
-#endif
+ODW_HD void mixture_inflow_conserved(const MechParams& mp, InflowValues q, bool neq, double theta_deg,
+                                     const double* Y, double R_mix, double U_in[NVAR]) {
     double rho = q.p / (R_mix * q.T);
 
     double cv_tr = 0.0, hf0 = 0.0, cv_vib = 0.0;
@@ -386,6 +364,33 @@ ODW_HD void inflow_conserved(const MechParams& mp, InflowValues q, bool neq, dou
     U_in[IDX_RHOV] = rho * v1;
     U_in[IDX_RHOE] = rho * E1;
     U_in[IDX_RHOEV] = rho * ev1;
+}
+
+ODW_HD void inflow_conserved(const MechParams& mp, InflowValues q, bool neq, double theta_deg,
+                             double U_in[NVAR]) {
+#ifdef ODW_CUSTOM_MECH
+    const double* Y = mp.inflow_y;
+    double R_mix = 0.;
+    for (int s = 0; s < NS; ++s) R_mix += Y[s] * mp.sp[s].R;
+#else
+    // H2/air: 2 phi H2 + 1 O2 + 3.76 N2
+    double X[NS] = {2.0 * q.phi, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.76};
+    double sum_x = 0.0;
+    for (int s = 0; s < NS; ++s)
+        sum_x += X[s];
+    for (int s = 0; s < NS; ++s)
+        X[s] /= sum_x;
+
+    double W_mix = 0.0;
+    for (int s = 0; s < NS; ++s)
+        W_mix += X[s] * mp.sp[s].W;
+    double Y[NS];
+    for (int s = 0; s < NS; ++s)
+        Y[s] = X[s] * mp.sp[s].W / W_mix;
+
+    double R_mix = RU / W_mix;
+#endif
+    mixture_inflow_conserved(mp, q, neq, theta_deg, Y, R_mix, U_in);
 }
 
 } // namespace odw2d

@@ -273,7 +273,7 @@ ODW_HD double forward_rate(const ReactionData& rx, double T, double M, double& d
     return low * M * inv * F;
 }
 
-ODW_HD void accumulate_reaction(const ReactionData& rx, float T, const float* c,
+ODW_HD double accumulate_reaction(const ReactionData& rx, float T, const float* c,
                                 const float* gRT, float log_c0, float* omega, float J[NS][NS]) {
     double M = 0.;
     if (rx.third)
@@ -305,6 +305,7 @@ ODW_HD void accumulate_reaction(const ReactionData& rx, float T, const float* c,
     };
     add_columns(rx.lhs_count, rx.lhs_sp, rx.lhs_nu, k);
     if (rx.reversible) add_columns(rx.rhs_count, rx.rhs_sp, rx.rhs_nu, -k * inv_Kc);
+    return k * net;
 }
 
 // Single chemical substep helper: advances U by min(dt_sub, t_rem) and returns remaining time.
@@ -316,7 +317,10 @@ ODW_HD void accumulate_reaction(const ReactionData& rx, float T, const float* c,
 // Normal calls return unconsumed time. A negative value means the implicit
 // solve failed and must never be treated as an accepted source update.
 // 正常调用推进一个化学子步，诊断模式只返回当前 PaSR 反应分数。
-template<bool Diagnostic=false>
+// The optional read-only rate diagnostic uses the exact same branch as
+// production chemistry. Its first NS outputs are species production rates,
+// followed by NR net reaction progress rates, all in kmol/(m^3 s).
+template<bool Diagnostic=false, bool Rates=false>
 ODW_HD double advance_chem_single_substep(
     const MechParams& mp,
     double U[NVAR],
@@ -325,7 +329,11 @@ ODW_HD double advance_chem_single_substep(
     bool force_finish,
     double& Tv_hint,
     float pasr_tau_m = 0.0f,
-    float pasr_kmin = 0.05f) {
+    float pasr_kmin = 0.05f,
+    double* rates = nullptr) {
+    static_assert(!Rates || Diagnostic, "instantaneous rates must be read-only");
+    if constexpr (Rates)
+        for (int k = 0; k < NS+NR; ++k) rates[k] = 0.;
     if constexpr (NR == 0) return Diagnostic ? 1.0 : 0.0;
     constexpr int keep[6] = {1, 3, 4, 5, 6, 7};
     constexpr double h_half[6] = {0.5, 0.0, 0.5, 1.0, 0.5, 1.0};
@@ -433,6 +441,7 @@ ODW_HD double advance_chem_single_substep(
 
             // 将 H₂、O₂ 的列投影到六个独立组分，N₂ 不参与净反应。
             float net = f_fac * c[f_ref] - b_fac * c[b_ref];
+            if constexpr (Rates) rates[NS+r] = net;
             auto add_proj_col = [&](int row, int sp_col, float val) {
                 if (sp_col == 0)      { for (int q = 0; q < 6; ++q) R6[row][q] -= static_cast<float>(h_half[q]) * val; }
                 else if (sp_col == 2) { for (int q = 0; q < 6; ++q) R6[row][q] -= static_cast<float>(o_half[q]) * val; }
@@ -453,8 +462,14 @@ ODW_HD double advance_chem_single_substep(
                 }
             }
         } else {
-            accumulate_reaction(rx, Tf, c, gRT, log_c0, d, J);
+            const double net = accumulate_reaction(rx, Tf, c, gRT, log_c0, d, J);
+            if constexpr (Rates) rates[NS+r] = net;
         }
+    }
+
+    if constexpr (Rates) {
+        for (int s = 0; s < NS; ++s) rates[s] = d[s];
+        return 1.;
     }
 
     // 以各组分生成和消耗时间中的最小值限制化学子步。

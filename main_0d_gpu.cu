@@ -44,13 +44,18 @@ __device__ bool decode(State& a, bool neq) {
            isfinite(a.T) && isfinite(a.Tv) && isfinite(a.ev) && a.ev >= 0;
 }
 
-__global__ void initialize(const InflowValues* inputs, State* states, int n, bool neq,
+__global__ void initialize(const InflowValues* inputs, const double* fractions, State* states, int n, bool neq,
                            double rise, Failure* failure) {
     const int i = blockIdx.x*blockDim.x + threadIdx.x;
     if (i >= n) return;
     const auto q = inputs[i];
     State a{};
-    inflow_conserved(mechanism, q, neq, 0., a.u);
+    if (fractions) {
+        const double* y = fractions + size_t(i)*NS;
+        double R = 0.;
+        for (int s = 0; s < NS; ++s) R += y[s]*mechanism.sp[s].R;
+        mixture_inflow_conserved(mechanism, q, neq, 0., y, R, a.u);
+    } else inflow_conserved(mechanism, q, neq, 0., a.u);
     a.T = q.T;
     a.hint = q.Tv > 0 ? q.Tv : q.T;
     a.ignition = -1;
@@ -59,6 +64,17 @@ __global__ void initialize(const InflowValues* inputs, State* states, int n, boo
         fail(failure, a, i, 0, 1);
     a.rho0 = a.rho;
     states[i] = a;
+}
+
+// Only accepted output states need rates. Do not change a reactor's
+// temperature hint, conserved state or integration substep counter.
+__global__ void production(const State* states, int n, bool neq, double* rates) {
+    const int i = blockIdx.x*blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    double u[NVAR], hint = states[i].hint;
+    for (int k = 0; k < NVAR; ++k) u[k] = states[i].u[k];
+    advance_chem_single_substep<true, true>(mechanism, u, 1., neq, false, hint,
+                                            0.f, 0.f, rates + size_t(i)*(NS+NR));
 }
 
 __global__ void advance(State* states, int n, Model model, const double* table, int first,
@@ -138,7 +154,9 @@ int solve(const Settings& opt) {
     if (model.vt) vt.build(mp);
     const int n = int(opt.ids.size());
     const int limit = cfg.max_steps ? std::min(cfg.max_steps, model.end_step) : model.end_step;
+    const size_t rate_count = opt.rates ? size_t(n)*(NS+NR) : 0;
     const size_t bytes = opt.inputs.size()*(sizeof(InflowValues) + sizeof(State)) +
+                         (opt.fractions.size() + rate_count)*sizeof(double) +
                          sizeof(Failure) + vt.bytes() + sizeof(mp) + sizeof(vt.meta);
     reliability::Performance perf("odw0d_gpu", n, bytes);
     std::cout << "reactors=" << n << " target_steps=" << limit << " species=" << NS
@@ -150,6 +168,8 @@ int solve(const Settings& opt) {
     }
 
     Buffer<InflowValues> inputs(n);
+    Buffer<double> fractions(opt.fractions.size()), rates(rate_count);
+    fractions.upload(opt.fractions.data(), opt.fractions.size());
     Buffer<State> states(n);
     Buffer<Failure> failure(1);
     Buffer<double> table(vt.table.size());
@@ -173,17 +193,32 @@ int solve(const Settings& opt) {
         throw reliability::divergence(i, step, model.clock_at(step), (std::string(cause) +
                                       " id=" + opt.ids.at(i)).c_str());
     };
-    initialize<<<blocks, threads>>>(inputs.ptr, states.ptr, n, model.neq, opt.rise, failure.ptr);
+    initialize<<<blocks, threads>>>(inputs.ptr, fractions.ptr, states.ptr, n, model.neq, opt.rise, failure.ptr);
     verify();
     Output output(opt.output);
     auto& file = output.file;
     file << std::setprecision(17) << "id,step,time_s,T_K,Tv_K,p_Pa,rho_kg_m3,rhoE_J_m3,rhoEv_J_m3";
     for (const std::string name : SPECIES_NAMES) file << ',' << reliability::csv_header("Y_" + name);
     file << ",T0_K,Tv0_K,p0_Pa";
-    if (ODW_USE_REDUCED_H2_SOLVER) file << ",phi";
-    file << ",mass_rel_change,substep_cap_hits,ignition_s\n";
+    const bool phi = ODW_USE_REDUCED_H2_SOLVER && opt.fractions.empty();
+    if (phi) file << ",phi";
+    if (!opt.fractions.empty())
+        for (const std::string name : SPECIES_NAMES) file << ',' << reliability::csv_header("Y0_" + name);
+    file << ",mass_rel_change,substep_cap_hits,ignition_s";
+    if (opt.rates) {
+        for (const std::string name : SPECIES_NAMES)
+            file << ',' << reliability::csv_header("omega_" + name + "_kmol_m3_s");
+        for (int r = 0; r < NR; ++r) file << ",rop_" << r+1 << "_kmol_m3_s";
+    }
+    file << '\n';
     std::vector<State> host(n);
+    std::vector<double> measured(rate_count);
     auto write = [&](int step) {
+        if (opt.rates) {
+            production<<<blocks, threads>>>(states.ptr, n, model.neq, rates.ptr);
+            cuda_check(cudaGetLastError());
+            cuda_check(cudaMemcpy(measured.data(), rates.ptr, rate_count*sizeof(double), cudaMemcpyDeviceToHost));
+        }
         cuda_check(cudaMemcpy(host.data(), states.ptr, n*sizeof(State), cudaMemcpyDeviceToHost));
         for (int i = 0; i < n; ++i) {
             const auto& a = host[i];
@@ -192,9 +227,20 @@ int solve(const Settings& opt) {
                  << ',' << a.p << ',' << a.rho << ',' << a.u[IDX_RHOE] << ',' << a.ev;
             for (int s = 0; s < NS; ++s) file << ',' << a.u[s]/a.rho;
             file << ',' << q.T << ',' << (q.Tv > 0 ? q.Tv : q.T) << ',' << q.p;
-            if (ODW_USE_REDUCED_H2_SOLVER) file << ',' << q.phi;
+            if (phi) file << ',' << q.phi;
+            if (!opt.fractions.empty())
+                for (int s = 0; s < NS; ++s) file << ',' << opt.fractions[size_t(i)*NS+s];
             file << ',' << (a.rho-a.rho0)/a.rho0 << ',' << a.cap_hits << ',';
             if (a.ignition >= 0) file << a.ignition;
+            if (opt.rates) {
+                for (int k = 0; k < NS+NR; ++k) {
+                    double rate = measured[size_t(i)*(NS+NR)+k];
+                    if (!std::isfinite(rate))
+                        throw std::runtime_error("non-finite rate id=" + opt.ids[i] +
+                                                 " step=" + std::to_string(step));
+                    file << ',' << rate;
+                }
+            }
             file << '\n';
         }
     };
@@ -234,6 +280,8 @@ int main(int argc, char** argv) try {
                      "  --export_yaml FILE  write built-in EQ mechanism and exit (use alone)\n"
 #endif
                      "  --dt S --tend S --max_steps N --batch_steps N --ignition_dT K\n"
+                     "  alternative CSV header: id,p_Pa,T_K[,Tv_K],Y_<species>... in mechanism order\n"
+                     "  --rates 1  add species production and net reaction rates in kmol/(m^3 s)\n"
                      "  --out FILE --sample_every N --summary_only 0|1 --perf_json FILE\n"
                      "  --dry_run 1 checks settings, --init_only 1 writes step zero\n";
         return 0;

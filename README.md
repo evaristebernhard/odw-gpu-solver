@@ -310,9 +310,24 @@ python3 tools/odw_report.py relax.csv -o relax.html --view reactors --field T_mi
 * The default `reactor_gpu.csv` records all IDs in input order at step zero, every `--sample_every 10` steps and at completion. `--summary_only 1` writes just the final states. Fields include initial conditions, thermodynamic quantities, energy densities, mass fractions, relative mass change and substep cap hits. Only a complete CSV replaces the destination.
 * `ignition_s` interpolates the first rise of `--ignition_dT` (default 400 K) above each initial temperature using every full step. It stays empty for nonreactive runs and unreached thresholds. V-T exchange can also raise T, so this indicator alone cannot establish ignition. Repeat `--reactor-id` to select particular traces in a large CSV.
 
-## Homogeneous reactor
+### Instantaneous production and reaction progress
 
-Build `make odw0d_cpu` separately to exercise the flow solver's local source terms in an adiabatic, constant-volume cell.
+```sh
+./odw0d_gpu --export_yaml h2_builtin.yaml
+./odw0d_gpu --mode eq --conditions_csv examples/rates_gpu.csv \
+  --rates 1 --init_only 1 --out rates.csv
+python3 tools/odw_report.py rates.csv -o rates.html --view reactors --field omega_OH_kmol_m3_s
+```
+
+The [four synthetic mixtures](examples/rates_gpu.csv) include radicals so that both forward and reverse rates can be inspected. Follow `id,p_Pa,T_K` and optional NEQ `Tv_K` with all `Y_<species>` columns in mechanism order. The composition columns replace `phi` or the custom mechanism's fixed `--inflow_Y`. Each row must be nonnegative with a finite positive sum. The reactor normalizes each row and preserves the initial mixture in `Y0_*`.
+
+Use `--rates 1` with enabled chemistry to record instantaneous net species production `omega_<species>_kmol_m3_s` and net reaction progress `rop_<index>_kmol_m3_s` in kmol/(m³ s). The one-based reaction index follows mechanism order. Positive progress indicates net forward reaction. These are the source rates before the implicit update. The built-in mechanism returns zero chemistry below the solver's 450 K cutoff.
+
+`--export_yaml` alone exports the built-in EQ rates, NASA7 data and mode metadata. Two-temperature corrections and V-T dynamics are outside that export. With Cantera and NumPy installed, `make check-rates-gpu` compares static EQ rates without integrating any reactor. The comparison uses the sum of forward and reverse rates to scale errors near cancellation.
+
+## Legacy homogeneous reactor comparison
+
+The legacy `make odw0d_cpu` target is separate from the CUDA build.
 
 ```bash
 ./odw0d_cpu --mode eq --T1 1500 --p1 101325 --phi 1 --dt 1e-9 --tend 25e-6 --out eq.csv

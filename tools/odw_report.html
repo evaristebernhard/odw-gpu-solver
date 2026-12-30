@@ -471,6 +471,9 @@ function signalView(ui){
     'Positive heat flow means the gas heats the wall. T_K is adjacent gas temperature and wall_T_K is the prescribed wall temperature. Power includes conduction only. Adiabatic faces and planes are excluded.')));
   if(reactor)ui.view.append(el('p','hint',t('delta_T_K 为相对初始温度的变化。ignition_s 是首次达到设定温升的插值时刻，振动弛豫也会影响温升。',
     'delta_T_K is measured from initial T. ignition_s marks the interpolated first temperature-rise crossing. V-T exchange also affects this indicator.')));
+  if(reactor&&/^(omega_|rop_)/.test(metric))ui.view.append(el('p','hint',t(
+    '瞬时净速率单位为 kmol/(m³·s)。omega 表示组分生成率，负值表示该组分被消耗。rop 按机理中从 1 开始的反应序号排列，正值表示正向反应占优。',
+    'Instantaneous net rates in kmol/(m³·s). Negative omega means net consumption. Reaction progress (rop) uses one-based mechanism order. Positive values indicate net forward reaction.')));
   if(data.some(d=>d.series.length<d.g.n))ui.view.append(el('p','hint',t('图表保留了区间极值，或部分时刻没有该列数据。','Traces use interval extrema or have unavailable measurements.')));
   if(ui.view.querySelector('.tbl').scrollWidth>ui.view.querySelector('.tbl').clientWidth)
     ui.view.append(el('p','hint',t('左右滑动表格查看更多变量。','Scroll the table sideways for more fields.')));

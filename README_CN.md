@@ -294,9 +294,22 @@ python3 tools/odw_report.py relax.csv -o relax.html --view reactors --field T_mi
 * 默认写入 `reactor_gpu.csv`，每 `--sample_every 10` 步记录各编号，包含首末态。加 `--summary_only 1` 只保存各自末态。每组保留初始条件、温度、压力、密度、总能和振动能密度、各组分质量分数、相对质量变化以及触及化学子步上限的次数。完整 CSV 在成功后才替换目标文件。自定义输出名需保留 `.csv` 扩展名才能直接传给报告工具。
 * `ignition_s` 用每个完整步的温度线性插值，记录第一次超过初温加 `--ignition_dT` 的时刻，默认温升 400 K。未达到或关闭反应时留空。双温体系的 V-T 交换也可引起温升。这个数只表示温升判据，不能单独证明化学点火。报告可重复使用 `--reactor-id` 筛选编号。
 
-## 零维定容反应器
+### 零步检查反应速率
 
-`make odw0d_cpu` 可单独构建绝热定容反应器。它直接调用流场求解器的化学与振动弛豫函数，便于在建网前检查机理、组分和时间步。默认 `make all` 仍只构建四个流场程序。
+```bash
+./odw0d_gpu --export_yaml h2_builtin.yaml
+./odw0d_gpu --mode eq --conditions_csv examples/rates_gpu.csv \
+  --rates 1 --init_only 1 --out rates.csv
+python3 tools/odw_report.py rates.csv -o rates.html --view reactors --field omega_OH_kmol_m3_s
+```
+
+- [零步示例](examples/rates_gpu.csv)包含 4 组人为指定的混合气，便于同时检查正逆反应。每行以 `id,p_Pa,T_K` 开始，双温可紧接 `Tv_K`，随后按机理顺序列出全部 `Y_组分名`。此格式替代当量比列或自定义机理的 `--inflow_Y`。质量分数必须非负、总和为有限正数，读取后按行归一化。`Y0_*` 保留初始配比。
+- `--rates 1` 在每次选中的输出时刻调用 GPU 化学源项计算。单位均为 kmol/(m³·s)。`omega_组分名_kmol_m3_s` 是组分净生成率，负号表示消耗。`rop_序号_kmol_m3_s` 是正向减逆向的反应进度速率，按机理中的反应顺序从 1 编号。它们是瞬时速率，未经过隐式时间积分。内置机理按求解器规则在 T < 450 K 时关闭化学源项。
+- `--export_yaml` 单独使用，导出内置平衡反应和 NASA7 数据。文件附带振动温度与简并度，没有双温速率修正或 V-T 源项。可选 `make check-rates-gpu` 需要 Cantera 和 NumPy，仅在给定状态比较单温速率。误差按正逆速率之和归一化，以减轻接近平衡时净速率相消的影响。
+
+## 可选的旧版零维对照
+
+旧版 `make odw0d_cpu` 仍可单独调用。上面的 GPU 反应器和速率检查不依赖这个程序。
 
 ```bash
 make odw0d_cpu
