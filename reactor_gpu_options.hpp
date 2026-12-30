@@ -15,7 +15,7 @@ struct Settings {
     std::vector<double> fractions; // packed row-major only for per-row mass fractions
     double dt = 1.e-9, rise = 400.;
     int sample = 10, batch = 64, end_step = 0;
-    bool summary = false, separate_tv = false, rates = false;
+    bool summary = false, separate_tv = false, rates = false, rate_pairs = false;
 
     Settings(int argc, char** argv) {
         gas.T1 = 1500;
@@ -37,9 +37,11 @@ struct Settings {
             else if (key == "--max_steps") gas.max_steps = value == "0" ? 0 : count();
             else if (key == "--dt") dt = SimConfig::finite_number(key, value);
             else if (key == "--ignition_dT") rise = SimConfig::finite_number(key, value);
-            else if (key == "--summary_only" || key == "--rates") {
+            else if (key == "--summary_only" || key == "--rates" || key == "--rate_pairs") {
                 if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
-                (key == "--rates" ? rates : summary) = value == "1";
+                if (key == "--rates") rates = value == "1";
+                else if (key == "--rate_pairs") rate_pairs = value == "1";
+                else summary = value == "1";
             } else {
                 const bool state = key == "--T1" || key == "--Tv1" || key == "--p1" || key == "--phi";
                 const bool shared = state || key == "--mode" || key == "--tend" || key == "--chem" ||
@@ -68,6 +70,8 @@ struct Settings {
             throw std::invalid_argument("Tv_K column requires --mode neq");
         if (rates && (!gas.reactions() || NR == 0))
             throw std::invalid_argument("--rates requires enabled reactions and a reacting mechanism");
+        if (rate_pairs && !rates)
+            throw std::invalid_argument("--rate_pairs requires --rates 1");
         gas.run.validate();
         gas.run.separate_output(output);
     }

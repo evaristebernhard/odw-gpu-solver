@@ -68,13 +68,13 @@ __global__ void initialize(const InflowValues* inputs, const double* fractions, 
 
 // Only accepted output states need rates. Do not change a reactor's
 // temperature hint, conserved state or integration substep counter.
-__global__ void production(const State* states, int n, bool neq, double* rates) {
+__global__ void production(const State* states, int n, bool neq, double* rates, int width) {
     const int i = blockIdx.x*blockDim.x + threadIdx.x;
     if (i >= n) return;
     double u[NVAR];
     for (int k = 0; k < NVAR; ++k) u[k] = states[i].u[k];
     evaluate_rates(mechanism, u, neq, states[i].hint, states[i].T, states[i].Tv,
-                   rates + size_t(i)*rate_count);
+                   RateRow(rates, i, width));
 }
 
 __global__ void advance(State* states, int n, Model model, const double* table, int first,
@@ -155,7 +155,8 @@ int solve(const Settings& opt) {
     if (model.vt) vt.build(mp);
     const int n = int(opt.ids.size());
     const int limit = cfg.max_steps ? std::min(cfg.max_steps, model.end_step) : model.end_step;
-    const size_t rate_values = opt.rates ? size_t(n)*rate_count : 0;
+    const int width = rate_columns(opt.rates, opt.rate_pairs);
+    const size_t rate_values = size_t(n) * width;
     const size_t bytes = opt.inputs.size()*(sizeof(InflowValues) + sizeof(State)) +
                          (opt.fractions.size() + rate_values)*sizeof(double) +
                          sizeof(Failure) + vt.bytes() + sizeof(mp) + sizeof(vt.meta);
@@ -206,13 +207,13 @@ int solve(const Settings& opt) {
     if (!opt.fractions.empty())
         for (const std::string name : SPECIES_NAMES) file << ',' << reliability::csv_header("Y0_" + name);
     file << ",mass_rel_change,substep_cap_hits,ignition_s";
-    if (opt.rates) rate_header(file);
+    if (opt.rates) rate_header(file, width);
     file << '\n';
     std::vector<State> host(n);
     std::vector<double> measured(rate_values);
     auto write = [&](int step) {
         if (opt.rates) {
-            production<<<blocks, threads>>>(states.ptr, n, model.neq, rates.ptr);
+            production<<<blocks, threads>>>(states.ptr, n, model.neq, rates.ptr, width);
             cuda_check(cudaGetLastError());
             cuda_check(cudaMemcpy(measured.data(), rates.ptr, rate_values*sizeof(double), cudaMemcpyDeviceToHost));
         }
@@ -230,8 +231,8 @@ int solve(const Settings& opt) {
             file << ',' << (a.rho-a.rho0)/a.rho0 << ',' << a.cap_hits << ',';
             if (a.ignition >= 0) file << a.ignition;
             if (opt.rates) {
-                for (int k = 0; k < rate_count; ++k) {
-                    double rate = measured[size_t(i)*rate_count+k];
+                for (int k = 0; k < width; ++k) {
+                    double rate = measured[size_t(i)*width+k];
                     if (!std::isfinite(rate))
                         throw std::runtime_error("non-finite rate id=" + opt.ids[i] +
                                                  " step=" + std::to_string(step));
@@ -282,6 +283,7 @@ int main(int argc, char** argv) try {
                      "  --dt S --tend S --max_steps N --batch_steps N --ignition_dT K\n"
                      "  alternative CSV header: id,p_Pa,T_K[,Tv_K],Y_<species>... in mechanism order\n"
                      "  --rates 1  add net rates in kmol/(m^3 s) and heat release by reaction in W/m^3\n"
+                     "  --rate_pairs 1  also record forward and reverse progress (requires --rates 1)\n"
                      "  --out FILE --sample_every N --summary_only 0|1 --perf_json FILE\n"
                      "  --dry_run 1 checks settings, --init_only 1 writes step zero\n";
         return 0;

@@ -3,6 +3,7 @@ import argparse
 import csv
 import math
 from pathlib import Path
+import re
 import tempfile
 
 from reactor_gpu_checks import BIN, read
@@ -14,9 +15,9 @@ O = (0, 0, 2, 1, 1, 1, 2, 2, 0)
 ARGS = '--rates 1 --mode eq --conditions_csv samples.csv --out rates.csv '
 
 
-def sample(tmp):
+def sample(tmp, pairs=False):
     (tmp/'samples.csv').write_bytes((ROOT/'examples/rates_gpu.csv').read_bytes())
-    run(tmp, BIN, ARGS+'--init_only 1')
+    run(tmp, BIN, ARGS+'--init_only 1'+(' --rate_pairs 1' if pairs else ''))
     return read(tmp/'rates.csv')
 
 
@@ -39,7 +40,7 @@ def split_samples(tmp):
                 name = row['id']+'_'+str(i)
                 writer.writerow(dict(row, id=name, Tv_K=tv))
                 expected.append((name, t, tv))
-    run(tmp, BIN, ARGS+'--mode neq --init_only 1')
+    run(tmp, BIN, ARGS+'--mode neq --init_only 1 --rate_pairs 1')
     data = read(tmp/'rates.csv')
     assert len(data) == len(expected)
     for row, (name, t, tv) in zip(data, expected):
@@ -55,6 +56,26 @@ def omega(row):
 
 def progress(row):
     return [float(row[f'rop_{i+1}_kmol_m3_s']) for i in range(19)]
+
+
+def directions(row):
+    fwd = [float(row[f'rop_fwd_{i+1}_kmol_m3_s']) for i in range(19)]
+    rev = [float(row[f'rop_rev_{i+1}_kmol_m3_s']) for i in range(19)]
+    assert all(math.isfinite(x) and x >= 0 for x in fwd+rev)
+    for r, f, b in zip(progress(row), fwd, rev):
+        # The net update uses FP32 products and a possible fused subtraction.
+        # The diagnostic stores the products of the same operands in FP64.
+        assert abs(r-(f-b)) <= 2.e-7*(f+b), (r, f, b)
+    return fwd, rev
+
+
+def check_append(plain, paired):
+    assert len(plain) == len(paired) > 0
+    names = [f'rop_{d}_{i}_kmol_m3_s' for i in range(1, 20) for d in ('fwd', 'rev')]
+    for a, b in zip(plain, paired):
+        assert list(b) == list(a)+names
+        assert all(b[k] == v for k, v in a.items())
+        directions(b)
 
 
 def heat(row):
@@ -83,8 +104,13 @@ def setup(tmp):
             source = [n*a for n, a in zip(atoms, w)]
             assert abs(math.fsum(source)) < 4.e-6*math.fsum(map(abs, source)), (q['id'], source)
     assert all(any(progress(q)[i] != 0 for q in data) for i in range(19))
+    check_append(data, sample(tmp, pairs=True))
+    sizes = [int(re.search(r'est_mem_bytes=(\d+)', run(tmp, BIN, ARGS+f'--dry_run 1 --rate_pairs {i}'))[1])
+             for i in (0, 1)]
+    assert sizes[1]-sizes[0] == len(data)*2*19*8
     saved = (tmp/'rates.csv').read_bytes()
     for option, message in [('--rates 2', 'expects 0 or 1'), ('--chem 0', 'requires enabled reactions'),
+                            ('--rate_pairs 2', 'expects 0 or 1'), ('--rates 0 --rate_pairs 1', 'requires --rates 1'),
                             ('--mode neq --vt_only 1', 'requires enabled reactions')]:
         run(tmp, BIN, ARGS+'--init_only 1 '+option, message)
     header = 'id,p_Pa,T_K,'+','.join('Y_'+name for name in NAMES)+'\n'
@@ -100,18 +126,20 @@ def setup(tmp):
     (tmp/'samples.csv').write_text(header+''.join(
         f'case{i},101325,{t},{tv},3,1,10,1,1,1,1,1,81\n'
         for i, (t, tv) in enumerate([(1500, 1500), (1500, 900), (300, 300)])))
-    run(tmp, BIN, ARGS+'--mode neq --init_only 1')
+    run(tmp, BIN, ARGS+'--mode neq --init_only 1 --rate_pairs 1')
     a, b, cold = read(tmp/'rates.csv')
     assert math.isclose(float(a['Y_H2']), .03, rel_tol=1.e-13)
     assert math.isclose(float(b['Tv_K']), 900., abs_tol=1.e-6)
     assert progress(a) != progress(b)
     assert heat(a) != heat(b)
-    assert not any(omega(cold)+progress(cold)+heat(cold))
+    fwd, rev = directions(cold)
+    assert not any(omega(cold)+progress(cold)+heat(cold)+fwd+rev)
     # R5, R10 and R18 have the same CVCV factor in both directions, so
     # the ratio to a same-T baseline needs no external chemistry library.
     # A former 1 K switch produced ratios [5, 1, 1, 1, 5] close to equilibrium.
     baselines = {row['id']: progress(row) for row in data}
     for row in split_samples(tmp):
+        directions(row)
         baseline = baselines[row['id'].rsplit('_', 1)[0]]
         current = progress(row)
         t, tv = float(row['T_K']), float(row['Tv_K'])
@@ -159,7 +187,7 @@ def split_progress(gas, tv, gas_constant):
             fwd[i-1] *= phi
         if i in (1, 5, 10, 18):
             rev[i-1] *= phi
-    return fwd-rev, fwd+rev
+    return fwd, rev
 
 
 def compare(tmp):
@@ -200,39 +228,47 @@ def compare(tmp):
         gas.TPY = float(row['T_K']), float(row['p_Pa']), [float(row['Y_'+k]) for k in NAMES]
         w, r = np.array(omega(row)), np.array(progress(row))
         if neq:
-            net, scale = split_progress(gas, float(row['Tv_K']), ct.gas_constant)
+            fwd, rev = split_progress(gas, float(row['Tv_K']), ct.gas_constant)
+            net = fwd-rev
             source = nu@net
         else:
             net = gas.net_rates_of_progress
-            scale = gas.forward_rates_of_progress + gas.reverse_rates_of_progress
+            fwd, rev = gas.forward_rates_of_progress, gas.reverse_rates_of_progress
             source = gas.net_production_rates
+        scale = fwd+rev
+        measured_f, measured_r = directions(row)
+        err_f = abs(measured_f-fwd)/np.maximum(fwd, 1.e-30)
+        err_r = abs(measured_r-rev)/np.maximum(rev, 1.e-30)
         reaction_error = abs(r-net)/np.maximum(scale, 1.e-30)
         species_error = abs(w-source)/np.maximum(abs(nu)@scale, 1.e-30)
         reconstruction = abs(w-nu@r)/np.maximum(abs(nu)@abs(r), 1.e-30)
         delta, terms = components(row)
         heat_error = abs(terms + delta*net)/np.maximum(abs(delta)*scale, 1.e-30)
-        error = [float(x.max()) for x in (reaction_error, species_error, reconstruction, heat_error)]
+        error = [float(x.max()) for x in (reaction_error, species_error, reconstruction, heat_error, err_f, err_r)]
         assert error[0] < 5.e-5, (row['id'], gas.reaction(int(reaction_error.argmax())).equation, error)
         assert error[1] < 5.e-5, (row['id'], NAMES[species_error.argmax()], error)
         assert error[2] < 2.e-6, (row['id'], error)
         assert error[3] < 5.e-5, (row['id'], error)
+        for label, err in [('forward', err_f), ('reverse', err_r)]:
+            assert err.max() < 5.e-5, (row['id'], label, gas.reaction(int(err.argmax())).equation, err)
         return error
 
-    for mode, data in [('EQ', sample(tmp)), ('NEQ', split_samples(tmp))]:
+    for mode, data in [('EQ', sample(tmp, pairs=True)), ('NEQ', split_samples(tmp))]:
         errors = [check(row, mode == 'NEQ') for row in data]
         print(BIN, 'Cantera', ct.__version__, mode, len(data), 'states, max scaled errors',
-              '(progress, species, reconstruction, heat)', np.max(errors, axis=0), flush=True)
+              '(progress, species, reconstruction, heat, forward, reverse)', np.max(errors, axis=0), flush=True)
 
 
 def unchanged(tmp):
     (tmp/'samples.csv').write_bytes((ROOT/'examples/rates_gpu.csv').read_bytes())
     opt = ARGS+'--dt 1e-12 --max_steps 2 --sample_every 1 '
-    run(tmp, BIN, opt)
+    run(tmp, BIN, opt+'--rate_pairs 1')
     measured = read(tmp/'rates.csv')
     run(tmp, BIN, opt+'--rates 0')
     plain = read(tmp/'rates.csv')
     assert len(plain) == len(measured) == 12
     for a, b in zip(plain, measured):
+        directions(b)
         assert a == {k: v for k, v in b.items() if not k.startswith(('omega_', 'rop_', 'heat_release_'))}
     assert progress(measured[0]) != progress(measured[-4])
     print(BIN, 'sampling leaves all state and integration fields unchanged', flush=True)

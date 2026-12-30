@@ -107,7 +107,7 @@ clean:
 # These tests assume the built-in H2 mechanism. The mechanism generator has
 # separate tests that build custom targets in temporary directories.
 ifneq ($(strip $(MECH)),)
-ifneq ($(filter check check-gpu check-quick check-quick-gpu check-build check-gpu-build check-sources-gpu check-rates-gpu check-reference odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks cuda_worklist,$(MAKECMDGOALS)),)
+ifneq ($(filter check check-gpu check-quick check-quick-gpu check-build check-gpu-build check-sources-gpu check-rates-gpu check-custom-rates-gpu check-reference odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks cuda_worklist,$(MAKECMDGOALS)),)
 $(error Unset MECH for the built-in H2 checks)
 endif
 endif
@@ -179,10 +179,14 @@ check: check-quick
 	$(PYTHON) tests/restart_checks.py
 	$(PYTHON) tests/history_checks.py
 
-.PHONY: check-sources-gpu check-rates-gpu
+.PHONY: check-sources-gpu check-rates-gpu check-custom-rates-gpu
 # Static Cantera rate comparison. No time integration or host solver.
 check-rates-gpu: odw0d_gpu
 	$(PYTHON) tests/rate_gpu_checks.py --cantera
+
+# Builds one additional 0D CUDA binary from a temporary YAML mechanism.
+check-custom-rates-gpu: odw0d_gpu
+	$(PYTHON) tests/custom_rate_gpu_checks.py
 
 # Small source checks use one stationary flow step per condition.
 check-sources-gpu: gpu

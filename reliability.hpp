@@ -36,7 +36,7 @@ struct Options {
     std::vector<std::string> inputs, point_specs;
     bool dry = false, init_only = false, conservation = false;
 #ifdef __CUDACC__
-    bool history_species = false, point_rates = false;
+    bool history_species = false, point_rates = false, rate_pairs = false;
     DeviceChoice gpu;
 #endif
     int restart_every = 0, history_every = 0, point_every = 0, surface_every = 0;
@@ -116,6 +116,8 @@ struct Options {
             throw std::invalid_argument("--history_species requires --history_csv");
         if (point_rates && point_specs.empty())
             throw std::invalid_argument("--point_rates requires --point_probe");
+        if (rate_pairs && !point_rates)
+            throw std::invalid_argument("--rate_pairs requires --point_rates 1");
 #endif
         if (surface_every && surface_csv.empty())
             throw std::invalid_argument("--surface_every requires --surface_csv");
@@ -173,9 +175,11 @@ struct Options {
 #ifdef __CUDACC__
         else if (key == "--device")
             gpu.parse(value);
-        else if (key == "--history_species" || key == "--point_rates") {
+        else if (key == "--history_species" || key == "--point_rates" || key == "--rate_pairs") {
             if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
-            (key == "--history_species" ? history_species : point_rates) = value == "1";
+            if (key == "--history_species") history_species = value == "1";
+            else if (key == "--point_rates") point_rates = value == "1";
+            else rate_pairs = value == "1";
         }
 #endif
         else if (key == "--point_probe")

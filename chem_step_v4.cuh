@@ -275,20 +275,26 @@ ODW_HD double forward_rate(const ReactionData& rx, double T, double M, double& d
 }
 
 ODW_HD double accumulate_reaction(const ReactionData& rx, float T, const float* c,
-                                const float* gRT, float log_c0, float* omega, float J[NS][NS]) {
+                                const float* gRT, float log_c0, float* omega, float J[NS][NS],
+                                double* pair = nullptr) {
     double M = 0.;
     if (rx.third)
         for (int s = 0; s < NS; ++s) M += rx.eff[s] * c[s];
     double dk;
     const double k = forward_rate(rx, T, M, dk);
-    double net = concentration_product(c, rx.lhs_count, rx.lhs_sp, rx.lhs_nu);
-    double inv_Kc = 0.;
+    const double forward = concentration_product(c, rx.lhs_count, rx.lhs_sp, rx.lhs_nu);
+    double inv_Kc = 0., reverse = 0.;
     if (rx.reversible) {
         double exponent = 0.;
         for (int j = 0; j < rx.nnz; ++j)
             exponent += rx.nu[j] * (gRT[rx.ids[j]] - log_c0);
         inv_Kc = exp(exponent);
-        net -= inv_Kc * concentration_product(c, rx.rhs_count, rx.rhs_sp, rx.rhs_nu);
+        reverse = inv_Kc * concentration_product(c, rx.rhs_count, rx.rhs_sp, rx.rhs_nu);
+    }
+    const double net = forward - reverse;
+    if (pair) {
+        pair[0] = k * forward;
+        pair[1] = k * reverse;
     }
     for (int j = 0; j < rx.nnz; ++j) {
         const int row = rx.ids[j];
@@ -321,6 +327,7 @@ ODW_HD double accumulate_reaction(const ReactionData& rx, float T, const float* 
 // The optional read-only rate diagnostic uses the exact same branch as
 // production chemistry. Its first NS outputs are species production rates,
 // followed by NR net reaction progress rates, all in kmol/(m^3 s).
+// The optional pairs array holds forward, reverse progress for each reaction.
 template<bool Diagnostic=false, bool Rates=false>
 ODW_HD double advance_chem_single_substep(
     const MechParams& mp,
@@ -331,10 +338,13 @@ ODW_HD double advance_chem_single_substep(
     double& Tv_hint,
     float pasr_tau_m = 0.0f,
     float pasr_kmin = 0.05f,
-    double* rates = nullptr) {
+    double* rates = nullptr,
+    double* pairs = nullptr) {
     static_assert(!Rates || Diagnostic, "instantaneous rates must be read-only");
-    if constexpr (Rates)
+    if constexpr (Rates) {
         for (int k = 0; k < NS+NR; ++k) rates[k] = 0.;
+        if (pairs) for (int k = 0; k < 2*NR; ++k) pairs[k] = 0.;
+    }
     if constexpr (NR == 0) return Diagnostic ? 1.0 : 0.0;
     constexpr int keep[6] = {1, 3, 4, 5, 6, 7};
     constexpr double h_half[6] = {0.5, 0.0, 0.5, 1.0, 0.5, 1.0};
@@ -442,7 +452,16 @@ ODW_HD double advance_chem_single_substep(
 
             // 将 H₂、O₂ 的列投影到六个独立组分，N₂ 不参与净反应。
             float net = f_fac * c[f_ref] - b_fac * c[b_ref];
-            if constexpr (Rates) rates[NS+r] = net;
+            if constexpr (Rates) {
+                rates[NS+r] = net;
+                if (pairs) {
+                    // Store the exact products of the FP32 operands. Reusing
+                    // two rounded FP32 products can inhibit the fused net
+                    // subtraction above even when pair output is disabled.
+                    pairs[2*r] = static_cast<double>(f_fac) * c[f_ref];
+                    pairs[2*r+1] = static_cast<double>(b_fac) * c[b_ref];
+                }
+            }
             auto add_proj_col = [&](int row, int sp_col, float val) {
                 if (sp_col == 0)      { for (int q = 0; q < 6; ++q) R6[row][q] -= static_cast<float>(h_half[q]) * val; }
                 else if (sp_col == 2) { for (int q = 0; q < 6; ++q) R6[row][q] -= static_cast<float>(o_half[q]) * val; }
@@ -463,7 +482,8 @@ ODW_HD double advance_chem_single_substep(
                 }
             }
         } else {
-            const double net = accumulate_reaction(rx, Tf, c, gRT, log_c0, d, J);
+            const double net = accumulate_reaction(rx, Tf, c, gRT, log_c0, d, J,
+                                                   Rates && pairs ? pairs + 2*r : nullptr);
             if constexpr (Rates) rates[NS+r] = net;
         }
     }

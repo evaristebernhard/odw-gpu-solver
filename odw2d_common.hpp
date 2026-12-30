@@ -114,6 +114,7 @@ inline int print_help(const char* program, bool three_d) {
                  "  --list_gpus            单独使用，以 JSON 列出可见 CUDA 设备\n"
                  "  --device N             选择可见 CUDA 设备，序号从 0 开始\n"
                  "  --point_rates 0|1       GPU 测点追加机理净速率和放热率（不含 PaSR），需开启反应\n"
+                 "  --rate_pairs 0|1        额外记录各反应的正逆速率，需 --point_rates 1\n"
 #endif
                  "  --dry_run 0|1 --perf_json 文件\n"
                  "  --mesh_quality 0|1 [--max_nonorth_deg 角度] [--max_cell_ratio 比值] [--min_cell_h 米]\n"

@@ -61,6 +61,9 @@ class IsolatedBuild(unittest.TestCase):
         self.assertIn('tests/rate_gpu_checks.py --cantera', rates)
         self.assertNotIn('_cpu', rates)
         self.assertNotIn('--backend cpu', rates)
+        custom = self.make('-n', 'check-custom-rates-gpu')
+        self.assertIn('tests/custom_rate_gpu_checks.py', custom)
+        self.assertNotIn('_cpu', custom)
         for target in ('check-build', 'check-gpu-build', 'check-quick', 'check-quick-gpu', 'check', 'check-gpu'):
             plan = self.make('-n', target)
             gpu = 'gpu' in target
