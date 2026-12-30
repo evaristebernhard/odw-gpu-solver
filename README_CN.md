@@ -55,6 +55,17 @@ python3 tools/odw_case.py run examples/h2_sweep.json --resume-from runs/first \
 
 只有 `run` 会推进流场。全部预检通过后，工具新建输出目录，按顺序逐个运行。`manifest.json` 保存命令和预检结果，`summary.csv` 每完成一个算例就刷新一次。子目录中保存 `solver.log`、`perf.json`，以及按需生成的 `history.csv`、`state.odwrst` 和 `flow` 系列文件。已存在的目录不会被覆盖。续算要求扫描值和顺序一致，求解器还会检查物理配置。默认遇错停止，`--keep-going` 允许其余算例继续，任何失败都会使批次返回非零状态。
 
+批次中断后，可用同一算例和新输出目录恢复。先用 `plan` 查看哪些任务会被复用、续算或重新启动。
+
+```bash
+python3 tools/odw_case.py plan examples/h2_sweep.json --recover-from runs/first
+python3 tools/odw_case.py run examples/h2_sweep.json --recover-from runs/first --out-dir runs/recovered
+```
+
+- `--resume-from` 用于给**所有任务**延长计算，每个任务都需要检查点。`--recover-from` 会复用已完成的结果，有检查点的未完成任务从检查点继续，其余从初场开始。恢复前请先移走停止标志文件。
+- 恢复时核对原命令、扫描顺序，以及程序和输入文件的路径、字节数和 SHA-256 摘要。保持同一套编译结果和算例设置，可调整停止条件和检查点频率。旧清单没有文件摘要时仍可用 `--resume-from`。待执行的任务会先预检，包括检查点兼容性检查。
+- 汇总表 `summary.csv` 的 `result_dir` 指向实际结果目录。`reused` 行沿用原文件，避免复制大体积流场。再次恢复或延长计算时请保留前几批的目录。
+
 `python3 tools/hfoam_bench.py --suite quick` 会实际运行基准测试。网格数、步数、循环耗时和 MCUPS 来自求解器写出的性能报告，进程总耗时另计。显卡遥测在进程退出后采集，不能代表峰值显存。
 
 ## 零步预览与局部初场

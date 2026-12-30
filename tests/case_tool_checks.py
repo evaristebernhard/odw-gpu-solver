@@ -36,6 +36,12 @@ class Cases(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.work = Path(work.name)
+        # Keep the recorded executable fingerprints independent of local builds.
+        for exe in case.SOLVERS:
+            (self.work / exe).write_text('mock ' + exe)
+        bindir = patch.object(case, 'ROOT', self.work)
+        bindir.start()
+        self.addCleanup(bindir.stop)
         self.spec = self.work / 'case.json'
         self.out = self.work / 'runs with spaces'
 
@@ -173,6 +179,84 @@ class Cases(unittest.TestCase):
         self.assertEqual(row['status'], 'paused')
         self.assertEqual(row['stop_reason'], 'stop_file')
         self.assertEqual(row['final_step'], '13')
+
+    def test_recover_partial_sweep(self):
+        table = self.work / 'inlet.csv'
+        table.write_text('inlet-v1')
+        self.spec.write_text(json.dumps({'solver': 'odw2d_cpu',
+                                         'options': {'inflow_csv': table.name, 'wall_limit_s': 1},
+                                         'sweep': {'T1': [300, 400, 500]}}))
+
+        def pause_second(cmd, cwd, **kwargs):
+            p = fake_solver(cmd, cwd, **kwargs)
+            if '--dry_run' not in cmd and Path(cwd).name == 'case-0002':
+                report = Path(cwd) / 'perf.json'
+                data = json.loads(report.read_text())
+                data.update(stop_reason='wall_limit_s', final_step=13, loaded_step=0)
+                report.write_text(json.dumps(data))
+            return p
+
+        def run_to(target, *extra):
+            with contextlib.redirect_stdout(io.StringIO()):
+                return case.main(['run', str(self.spec), '--out-dir', str(target), *extra])
+
+        with patch('subprocess.run', side_effect=pause_second):
+            self.assertEqual(run_to(self.out), 3)
+        first = json.loads((self.out / 'manifest.json').read_text())
+        self.assertEqual(first['files'][str(table)]['bytes'], len('inlet-v1'))
+        self.assertEqual(len(first['files']), 2)
+        before = {f: f.read_bytes() for f in self.out.rglob('*') if f.is_file()}
+        target = self.work / 'recovered'
+        from_old = ['--recover-from', str(self.out)]
+        with patch('subprocess.run') as run, contextlib.redirect_stderr(io.StringIO()):
+            for path in (table, self.work / 'odw2d_cpu'):
+                content = path.read_bytes()
+                path.write_bytes(b'x' * len(content))
+                with self.assertRaises(SystemExit):
+                    run_to(target, *from_old)
+                path.write_bytes(content)
+            with self.assertRaises(SystemExit):
+                run_to(target, *from_old, '--set', 'cfl=.25')
+            with self.assertRaises(SystemExit):
+                run_to(target, *from_old, '--resume-from', str(self.out))
+            run.assert_not_called()
+        self.assertFalse(target.exists())
+        with patch('subprocess.run', side_effect=fake_solver) as run:
+            self.assertEqual(run_to(target, *from_old, '--set', 'wall_limit_s=99'), 0)
+        self.assertEqual(run.call_count, 4)
+        self.assertFalse((target / 'case-0001').exists())
+        self.assertEqual(before, {f: f.read_bytes() for f in self.out.rglob('*') if f.is_file()})
+        with (target / 'summary.csv').open(newline='') as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual([r['status'] for r in rows], ['reused', 'ok', 'ok'])
+        self.assertEqual(Path(rows[0]['result_dir']), self.out / 'case-0001')
+        self.assertEqual(rows[0]['steps'], '13')
+        self.assertEqual(rows[0]['process_s'], '0')
+        resumed, fresh = (call.args[0] for call in run.call_args_list[-2:])
+        self.assertEqual(Path(resumed[resumed.index('--restart_load') + 1]),
+                         self.out / 'case-0002/state.odwrst')
+        self.assertNotIn('--restart_load', fresh)
+        # The next extension still finds the untouched first result.
+        jobs = case.expand(case.load_spec(self.spec), self.spec, self.work, previous=target)
+        self.assertEqual(Path(jobs[0]['resume_checkpoint']), self.out / 'case-0001/state.odwrst')
+        with patch('subprocess.run') as run:
+            self.assertEqual(run_to(self.work / 'again', '--recover-from', str(target)), 0)
+            run.assert_not_called()
+
+    def test_retry_without_checkpoint(self):
+        self.spec.write_text(json.dumps({'solver': 'odw2d_cpu', 'sweep': {'T1': [300, 400]}}))
+        def fail(cmd, cwd, **kwargs):
+            if '--dry_run' in cmd:
+                return fake_solver(cmd, cwd, **kwargs)
+            return subprocess.CompletedProcess(cmd, 1, '', 'error')
+        with patch('subprocess.run', side_effect=fail), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(case.main(['run', str(self.spec), '--out-dir', str(self.out)]), 1)
+        target = self.work / 'retry'
+        with patch('subprocess.run', side_effect=fake_solver) as run, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(case.main(['run', str(self.spec), '--out-dir', str(target),
+                                        '--recover-from', str(self.out)]), 0)
+        self.assertEqual(run.call_count, 4)
+        self.assertTrue(all('--restart_load' not in call.args[0] for call in run.call_args_list))
 
     def test_benchmark_metrics(self):
         binary = self.work / 'odw2d_cpu'

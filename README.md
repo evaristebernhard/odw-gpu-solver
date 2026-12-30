@@ -72,6 +72,17 @@ python3 tools/odw_case.py run examples/h2_sweep.json --resume-from runs/first \
 
 `run` checks the entire batch before creating a new directory. It runs jobs sequentially, records commands and preflight results in `manifest.json`, and flushes `summary.csv` after every job. Each job has its own `solver.log`, `perf.json`, optional `history.csv`, `state.odwrst` and `flow` outputs. Existing directories are refused. Continuation needs the same sweep values and order. The solver checks checkpoint compatibility. A failed job returns a nonzero batch status even with `--keep-going`.
 
+To finish a partially completed batch, use `--recover-from` with the same case and a new output directory. You can inspect the selection first.
+
+```bash
+python3 tools/odw_case.py plan examples/h2_sweep.json --recover-from runs/first
+python3 tools/odw_case.py run examples/h2_sweep.json --recover-from runs/first --out-dir runs/recovered
+```
+
+- `--resume-from` extends **every** job and requires a checkpoint per job. `--recover-from` reuses successful jobs, restores interrupted jobs from the latest checkpoint if present and starts any remaining jobs from scratch. Remove the stop flag before continuing.
+- Recovery checks the recorded command, sweep order, binary and input paths, byte sizes and SHA-256 digests. Use the same build and case options. Only the stop controls and checkpoint frequency may change. Old manifests without file records can still be used with `--resume-from`. Recovery preflights pending jobs, including their checkpoint checks.
+- `result_dir` in `summary.csv` locates each job. A row marked `reused` points to the existing output without copying large files. Keep earlier directories for chained recovery or extension.
+
 For timings, `python3 tools/hfoam_bench.py --suite quick` starts real runs. MCUPS, loop time, cell and step counts come from each solver's performance JSON. Process time includes startup and output. Device telemetry is sampled after exit and cannot measure peak VRAM.
 
 ## Inspect initial regions without taking a time step

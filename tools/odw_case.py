@@ -3,6 +3,7 @@
 import argparse
 import csv
 from datetime import datetime, timezone
+import hashlib
 import itertools
 import json
 import math
@@ -93,7 +94,7 @@ def arguments(options, base):
     return argv
 
 
-def check_resume_layout(previous, jobs):
+def previous_manifest(previous, jobs):
     """Never associate a new sweep point with an old checkpoint by index alone."""
     manifest = json.loads((previous / 'manifest.json').read_text(encoding='utf-8'),
                           object_pairs_hook=unique_mapping)
@@ -101,8 +102,112 @@ def check_resume_layout(previous, jobs):
     if not isinstance(old, list) or len(old) != len(jobs):
         raise ValueError('previous batch has a different job count or invalid manifest')
     for a, b in zip(old, jobs):
-        if not isinstance(a, dict) or a.get('id') != b['id'] or a.get('sweep') != b['sweep']:
+        if (not isinstance(a, dict) or a.get('id') != b['id']
+                or json.dumps(a.get('sweep'), sort_keys=True) != json.dumps(b['sweep'], sort_keys=True)):
             raise ValueError(f"{b['id']}: previous sweep values or order differ")
+    return manifest
+
+
+def file_records(jobs):
+    """Hash a binary or an input table/mesh once per batch, even for a large sweep."""
+    records = {}
+
+    def record(name):
+        if name in records:
+            return
+        sha = hashlib.sha256()
+        size = 0
+        with open(name, 'rb') as f:
+            for block in iter(lambda: f.read(1 << 20), b''):
+                sha.update(block)
+                size += len(block)
+        records[name] = {'bytes': size, 'sha256': sha.hexdigest()}
+
+    for job in jobs:
+        cmd = job['argv']
+        record(cmd[0])
+        for key, value in zip(cmd[1::2], cmd[2::2]):
+            if key == '--polymesh':
+                for part in ('points', 'faces', 'owner', 'neighbour', 'boundary'):
+                    record(str(Path(value) / part))
+            elif key[2:] in FILES and key != '--restart_load':
+                # Checkpoints already carry a checksum and model fingerprints.
+                record(value)
+    return records
+
+
+def result_folder(batch, job):
+    if job.get('reuse_from'):
+        if not isinstance(job['reuse_from'], str) or not Path(job['reuse_from']).is_absolute():
+            raise ValueError('invalid result directory in previous manifest')
+        return Path(job['reuse_from'])
+    return batch / job['id']
+
+
+def use_checkpoint(job, checkpoint):
+    if not checkpoint.is_file():
+        raise ValueError(f"{job['id']}: missing restart_load: {checkpoint}")
+    job['resume_checkpoint'] = str(checkpoint.resolve())
+    job['argv'] += ['--restart_load', job['resume_checkpoint']]
+
+
+def comparable(job):
+    """Only control limits, checkpoint frequency and runner-managed restart may change."""
+    cmd = job.get('argv')
+    if not isinstance(cmd, list) or len(cmd) % 2 != 1 or not all(isinstance(x, str) for x in cmd):
+        raise ValueError('invalid previous command')
+    runtime = {'--wall_limit_s', '--stop_file', '--restart_every', '--restart_save'}
+    if job.get('resume_checkpoint'):
+        runtime.add('--restart_load')
+    return cmd[0], [(k, v) for k, v in zip(cmd[1::2], cmd[2::2]) if k not in runtime]
+
+
+def recover(previous, jobs):
+    """Carry results forward by reference. Never execute an old manifest's command."""
+    manifest = previous_manifest(previous, jobs)
+    old = manifest['jobs']
+    files = file_records(jobs)
+    if not manifest.get('files') or manifest.get('files') != files:
+        raise ValueError('recovery needs a matching executable and input file record in manifest.json')
+    statuses = {}
+    summary = previous / 'summary.csv'
+    if summary.is_file():
+        with summary.open(encoding='utf-8', newline='') as stream:
+            rows = csv.DictReader(stream)
+            if not {'id', 'status', 'error'}.issubset(rows.fieldnames or []):
+                raise ValueError('invalid previous summary.csv header')
+            ids = {job['id'] for job in jobs}
+            for row in rows:
+                # An interrupted final write may not contain a complete record.
+                if row.get('error') is None:
+                    continue
+                if (row['id'] not in ids or row['id'] in statuses or
+                        row['status'] not in ('ok', 'failed', 'paused', 'reused')):
+                    raise ValueError('invalid previous summary.csv')
+                statuses[row['id']] = row['status']
+    for a, job in zip(old, jobs):
+        name = job['id']
+        if comparable(a) != comparable(job):
+            raise ValueError(f'{name}: solver options differ. Recovery requires the same case')
+        folder = result_folder(previous, a)
+        status = statuses.get(name)
+        checkpoint = folder / 'state.odwrst'
+        if status in ('ok', 'reused') or a.get('reuse_from'):
+            metrics = read_metrics(folder, a)
+            if metrics.get('stop_reason') in PAUSE_REASONS or '--init_only' in a['argv']:
+                raise ValueError(f'{name}: incomplete result marked successful')
+            job['reuse_from'] = str(folder.resolve())
+            job['previous_metrics'] = metrics
+        elif '--restart_save' in a['argv'] and (checkpoint.exists() or status == 'paused'):
+            use_checkpoint(job, checkpoint)
+        elif a.get('resume_checkpoint'):
+            # The preceding recovery may itself have stopped before this job.
+            if not isinstance(a['resume_checkpoint'], str):
+                raise ValueError('invalid checkpoint in previous manifest')
+            use_checkpoint(job, Path(a['resume_checkpoint']))
+        if '--restart_save' in a['argv'] and '--restart_save' not in job['argv']:
+            job['argv'] += ['--restart_save', 'state.odwrst']
+    return files
 
 
 def expand(spec, case, binaries, overrides=(), backend=None, previous=None):
@@ -131,8 +236,6 @@ def expand(spec, case, binaries, overrides=(), backend=None, previous=None):
         name = f'case-{i:04d}'
         varied = dict(zip(axes, values))
         params = {**options, **varied}
-        if previous:
-            params['restart_load'] = str((previous / name / 'state.odwrst').resolve())
         argv = [binary] + arguments(params, case.parent)
         argv += ['--out', 'flow', '--perf_json', 'perf.json']
         if 'history_every' in params:
@@ -143,7 +246,8 @@ def expand(spec, case, binaries, overrides=(), backend=None, previous=None):
             argv += ['--restart_save', 'state.odwrst']
         jobs.append({'id': name, 'sweep': varied, 'argv': argv})
     if previous:
-        check_resume_layout(previous, jobs)
+        for job, old in zip(jobs, previous_manifest(previous, jobs)['jobs']):
+            use_checkpoint(job, result_folder(previous, old) / 'state.odwrst')
     return jobs
 
 
@@ -151,6 +255,9 @@ def preflight(jobs):
     """Validate every job before creating the output tree or executing any steps."""
     with tempfile.TemporaryDirectory(prefix='odw-check-') as temp:
         for job in jobs:
+            if job.get('reuse_from'):
+                print(job['id'], 'reuse', job['reuse_from'], flush=True)
+                continue
             p = subprocess.run(job['argv'] + ['--dry_run', '1'], cwd=temp,
                                text=True, capture_output=True)
             if p.returncode:
@@ -168,45 +275,67 @@ def preflight(jobs):
             print(job['id'], line, flush=True)
 
 
-def run_batch(jobs, target, case, keep_going):
+def read_metrics(folder, job):
+    perf = json.loads((folder / 'perf.json').read_text(encoding='utf-8'), object_pairs_hook=unique_mapping)
+    if not isinstance(perf, dict) or perf.get('binary') != Path(job['argv'][0]).name:
+        raise ValueError(f'{folder}: performance report binary mismatch')
+    if '--init_only' in job['argv'] and perf.get('steps') != 0:
+        raise ValueError('init reported nonzero steps')
+    values = {}
+    for key in METRICS:
+        v = perf.get(key)
+        if type(v) not in (int, float) or not math.isfinite(v) or v < 0:
+            raise ValueError(f'invalid metric {key}')
+        values[key] = v
+    if any(key in perf for key in PROGRESS):
+        begin, end = perf.get('loaded_step'), perf.get('final_step')
+        reason = perf.get('stop_reason')
+        if (type(begin) is not int or type(end) is not int or not 0 <= begin <= end
+                or end - begin > perf['steps'] or not isinstance(reason, str)
+                or reason not in PAUSE_REASONS | {'init_only', 'tend', 'max_steps'}
+                or (reason == 'init_only') != ('--init_only' in job['argv'])):
+            raise ValueError('invalid progress in performance report')
+        values.update({key: perf[key] for key in PROGRESS})
+    if not job.get('reuse_from') and '--restart_save' in job['argv'] and not (folder / 'state.odwrst').is_file():
+        raise ValueError('solver did not write the requested checkpoint')
+    return values
+
+
+def run_batch(jobs, target, case, keep_going, files=None):
     # A fresh directory protects old checkpoints, snapshots and logs. All paths
     # in the argv are either absolute inputs or local outputs under the job cwd.
+    if files is None:
+        files = file_records(jobs)
     target.mkdir(parents=True, exist_ok=False)
     manifest = {'case_file': str(case), 'created_utc': datetime.now(timezone.utc).isoformat(),
-                'omp_num_threads': os.environ.get('OMP_NUM_THREADS'), 'jobs': jobs}
+                'omp_num_threads': os.environ.get('OMP_NUM_THREADS'), 'files': files, 'jobs': jobs}
     (target / 'manifest.json').write_text(json.dumps(manifest, indent=2, ensure_ascii=False,
                                                      allow_nan=False) + '\n', encoding='utf-8')
     failed = False
     axes = ['param_' + key for key in jobs[0]['sweep']]
     with (target / 'summary.csv').open('x', encoding='utf-8', newline='') as out:
-        writer = csv.DictWriter(out, fieldnames=['id', 'status', *axes, *METRICS, *PROGRESS, 'process_s', 'error'])
+        writer = csv.DictWriter(out, fieldnames=['id', 'status', *axes, *METRICS, *PROGRESS,
+                                                 'process_s', 'result_dir', 'error'])
         writer.writeheader()
         out.flush()
         for job in jobs:
-            folder = target / job['id']
+            folder = result_folder(target, job)
+            row = {'id': job['id'], 'result_dir': str(folder),
+                   **{'param_' + k: v for k, v in job['sweep'].items()}}
+            if job.get('reuse_from'):
+                row.update(job['previous_metrics'], status='reused', process_s=0)
+                writer.writerow(row)
+                out.flush()
+                continue
             folder.mkdir()
-            row = {'id': job['id'], **{'param_' + k: v for k, v in job['sweep'].items()}}
             start = time.monotonic()
             try:
                 with (folder / 'solver.log').open('x', encoding='utf-8') as log:
                     code = subprocess.run(job['argv'], cwd=folder, stdout=log, stderr=subprocess.STDOUT).returncode
                 if code:
                     raise ValueError(f'exit {code}, see solver.log')
-                perf = json.loads((folder / 'perf.json').read_text(encoding='utf-8'))
-                if perf['binary'] != Path(job['argv'][0]).name:
-                    raise ValueError('performance report binary mismatch')
-                if '--init_only' in job['argv'] and perf['steps'] != 0:
-                    raise ValueError('init reported nonzero steps')
-                for key in METRICS:
-                    if not math.isfinite(perf[key]) or perf[key] < 0:
-                        raise ValueError(f'invalid metric {key}')
-                    row[key] = perf[key]
-                for key in PROGRESS:
-                    if key in perf:
-                        row[key] = perf[key]
-                if '--restart_save' in job['argv'] and not (folder / 'state.odwrst').is_file():
-                    raise ValueError('solver did not write the requested checkpoint')
-                row['status'] = 'paused' if perf.get('stop_reason') in PAUSE_REASONS else 'ok'
+                row.update(read_metrics(folder, job))
+                row['status'] = 'paused' if row.get('stop_reason') in PAUSE_REASONS else 'ok'
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 row.update(status='failed', error=str(exc))
                 failed = True
@@ -232,12 +361,19 @@ def main(argv=None):
     parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
                         help='override a fixed solver option, repeatable')
     parser.add_argument('--out-dir', type=Path, help='new run directory, defaults to runs/<case>')
-    parser.add_argument('--resume-from', type=Path, help='read per-job checkpoints from a previous batch')
+    previous = parser.add_mutually_exclusive_group()
+    previous.add_argument('--resume-from', type=Path, help='read per-job checkpoints from a previous batch')
+    previous.add_argument('--recover-from', type=Path, help='reuse completed jobs and recover an interrupted batch')
     parser.add_argument('--keep-going', action='store_true', help='continue after a solver failure')
     args = parser.parse_args(argv)
     try:
         path = args.case.resolve()
         jobs = expand(load_spec(path), path, args.bin_dir, args.set, args.backend, args.resume_from)
+        files = None
+        if args.recover_from:
+            if args.action == 'init' or any('--restart_load' in job['argv'] for job in jobs):
+                raise ValueError('batch recovery cannot be combined with init or explicit restart_load')
+            files = recover(args.recover_from.resolve(), jobs)
         if args.action == 'plan':
             print(json.dumps(jobs, indent=2, ensure_ascii=False, allow_nan=False))
             return 0
@@ -250,8 +386,8 @@ def main(argv=None):
         preflight(jobs)
         if args.action == 'check':
             return 0
-        return run_batch(jobs, target, path, args.keep_going)
-    except (OSError, ValueError, OverflowError) as exc:
+        return run_batch(jobs, target, path, args.keep_going, files)
+    except (OSError, ValueError, OverflowError, csv.Error) as exc:
         parser.error(str(exc))
 
 
