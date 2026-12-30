@@ -944,11 +944,27 @@ inline int solve(const Options& o) {
         transfer3d(f, cp.layout.count(), load, history, d, fg, m, ov, time, step);
     };
     reliability::RunControl control(s.run, s.t_end, s.max_steps, cp.current.step, cp.current.time);
+#ifdef __CUDACC__
+    std::string chem_preview;
+#endif
     if (!mem.plan) {
         if (!s.run.load.empty()) {
             transfer(cp.current, true);
         }
         if (!s.run.load.empty() || s.run.conservation) diagnostics3d(o, m, mp, mem, d, step, time, false);
+#ifdef __CUDACC__
+        if (const double trial = s.run.chem_preview_dt) {
+            const double dy = mesh_displacement(s, time);
+            auto preview = [&](const char* name, const Mesh3D& grid, const auto& state) {
+                reliability::chem_preview::scan(chem_preview, name, step, trial, grid.ncells,
+                    ChemPreview3D{state.base.u, state.tv, state.iblank, state.neq}, [&](int i) {
+                        return reliability::chem_preview::Location{grid.xc[i], grid.yc[i]+dy, grid.zc[i]};
+                    });
+            };
+            preview("bg", m, d);
+            if (o.ov.enabled) preview("fg", ov.fg, fg);
+        }
+#endif
         sample();
         if (control.running() && !s.run.load.empty()) transfer(cp.previous, true);
     }
@@ -957,7 +973,9 @@ inline int solve(const Options& o) {
 #ifdef __CUDACC__
     gpu::Runner runner(mem, o, d, fg, to_fg, to_bg, nfg, nbg, time, step);
     reliability::Performance perf("odw3d_gpu", cells,
+                                  reliability::chem_preview::bytes(s.run.chem_preview_dt, std::max(m.ncells, ov.fg.ncells)) +
                                   mem.bytes + points.bytes() + reliability::History::bytes(s.run, m.ncells));
+    perf.chem_preview = std::move(chem_preview);
     std::cout << "CUDA solver buffers (bytes)=" << perf.bytes << std::endl;
 #else
     size_t bytes = mem.bytes + host_bytes3d(m, ov, layout, s, vt);

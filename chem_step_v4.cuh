@@ -7,6 +7,7 @@
 #include "thermo_vt.cuh"
 #include "pasr_tci.cuh"
 #include <cfloat>
+#include <type_traits>
 
 namespace odw2d {
 
@@ -338,7 +339,9 @@ struct ChemSubstepEnd {
 // production chemistry. Its first NS outputs are species production rates,
 // followed by NR net reaction progress rates, all in kmol/(m^3 s).
 // The optional pairs array holds forward, reverse progress for each reaction.
-template<bool Diagnostic=false, bool Rates=false>
+// The CUDA preview uses a separate read-only specialization, capturing the
+// limiter before any time clipping, PaSR scaling or matrix solve.
+template<bool Diagnostic=false, bool Rates=false, class Estimate=void>
 ODW_HD double advance_chem_single_substep(
     const MechParams& mp,
     double U[NVAR],
@@ -349,8 +352,11 @@ ODW_HD double advance_chem_single_substep(
     float pasr_tau_m = 0.0f,
     float pasr_kmin = 0.05f,
     double* rates = nullptr,
-    double* pairs = nullptr) {
+    double* pairs = nullptr,
+    Estimate* estimate = nullptr) {
     static_assert(!Rates || Diagnostic, "instantaneous rates must be read-only");
+    constexpr bool preview = !std::is_void_v<Estimate>;
+    static_assert(!preview || (Diagnostic && !Rates), "preview must be read-only");
     if constexpr (Rates) {
         for (int k = 0; k < NS+NR; ++k) rates[k] = 0.;
         if (pairs) for (int k = 0; k < 2*NR; ++k) pairs[k] = 0.;
@@ -510,12 +516,26 @@ ODW_HD double advance_chem_single_substep(
     #pragma unroll 1
     for (int s = 0; s < active; ++s) {
         float ds = d[s];
+        if constexpr (preview) {
+            if (!ODW_ISFINITE(ds) || !ODW_ISFINITE(total_c)) {
+                estimate->dt = -1.;
+                return 0.;
+            }
+            if (ds != 0.f) estimate->nonzero = true;
+        }
         float t_s = (ds < -1e-15f)
             ? -(c[s] + 1e-15f) / ds
             : (fmaxf(total_c - c[s], 1e-5f) / fmaxf(ds, 1e-15f));
-        if (t_s < tm) tm = t_s;
+        if (t_s < tm) {
+            tm = t_s;
+            if constexpr (preview) estimate->species = s;
+        }
     }
     double dt_sub = 0.25 * tm;
+    if constexpr (preview) {
+        estimate->dt = dt_sub > 0. ? dt_sub : -1.;
+        return 0.;
+    }
     if (end.last && t_rem - dt_sub > 1.e-18) {
         if (end.strict) return chem_limit_error;
         if (end.forced) *end.forced = true;

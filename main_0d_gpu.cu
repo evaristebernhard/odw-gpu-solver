@@ -2,6 +2,7 @@
 // its state across a bounded set of steps, without inter-cell transport.
 #include <cuda_runtime.h>
 #include "cuda_rates.cuh"
+#include "cuda_chem_preview.cuh"
 #include "reactor_gpu_options.hpp"
 #include "export_h2.hpp"
 #include <unistd.h>
@@ -15,6 +16,17 @@ struct State {
     double T, Tv, p, rho, ev, hint;
     double rho0, threshold, ignition;
     int cap_hits, error, forced, first_forced;
+};
+
+struct Preview {
+    const State* states;
+    bool neq;
+    __device__ bool active(int) const { return true; }
+    __device__ reliability::chem_preview::Estimate estimate(int i) const {
+        double u[NVAR];
+        for (int k = 0; k < NVAR; ++k) u[k] = states[i].u[k];
+        return reliability::chem_preview::inspect(mechanism, u, neq, states[i].hint);
+    }
 };
 
 struct Model {
@@ -162,7 +174,8 @@ int solve(const Settings& opt) {
     const int limit = cfg.max_steps ? std::min(cfg.max_steps, model.end_step) : model.end_step;
     const int width = rate_columns(opt.rates, opt.rate_pairs);
     const size_t rate_values = size_t(n) * width;
-    const size_t bytes = opt.inputs.size()*(sizeof(InflowValues) + sizeof(State)) +
+    const size_t bytes = reliability::chem_preview::bytes(cfg.run.chem_preview_dt, n) +
+                         opt.inputs.size()*(sizeof(InflowValues) + sizeof(State)) +
                          (opt.fractions.size() + rate_values)*sizeof(double) +
                          sizeof(Failure) + vt.bytes() + sizeof(mp) + sizeof(vt.meta);
     reliability::Performance perf("odw0d_gpu", n, bytes);
@@ -202,6 +215,10 @@ int solve(const Settings& opt) {
     };
     initialize<<<blocks, threads>>>(inputs.ptr, fractions.ptr, states.ptr, n, model.neq, opt.rise, failure.ptr);
     verify();
+    reliability::chem_preview::scan(perf.chem_preview, "reactor", 0, cfg.run.chem_preview_dt, n,
+        Preview{states.ptr, model.neq}, [&](int i) {
+            return reliability::chem_preview::Location{0., 0., 0., opt.ids.at(i)};
+        });
     Output output(opt.output);
     auto& file = output.file;
     file << std::setprecision(17) << "id,step,time_s,T_K,Tv_K,p_Pa,rho_kg_m3,rhoE_J_m3,rhoEv_J_m3";
@@ -284,6 +301,7 @@ int main(int argc, char** argv) try {
                      "  --mode eq|neq --chem 0|1 --vt_only 0|1 --T1 K --Tv1 K --p1 Pa\n"
                      "  --chem_max_substeps N  chemistry substep limit per source update (default 16)\n"
                      "  --chem_strict 1  stop instead of forcing the last substep at the limit\n"
+                     "  --chem_preview_dt SEC  estimate the first substep at the initial state\n"
 #ifdef ODW_CUSTOM_MECH
                      "  --inflow_Y LIST --conditions_csv FILE  id,p_Pa,T_K[,Tv_K]\n"
 #else

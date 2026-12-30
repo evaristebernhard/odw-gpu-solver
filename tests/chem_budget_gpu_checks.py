@@ -67,9 +67,11 @@ def advance(tmp, exe, dim):
     natural = stats(tmp, exe, base+STRESS)
     assert natural['chem_max_substeps'] == 16 and not natural['chem_strict'] and not natural['chem_forced']
     for limit in (1, 2):
-        args = base+STRESS+f'--chem_max_substeps {limit} '
+        args = base+STRESS+f'--chem_max_substeps {limit} --chem_preview_dt 5e-8 '
         info = stats(tmp, exe, args)
         assert info['steps'] == 1 and info['chem_forced'] == info['n_cells'], info
+        if limit == 1:
+            assert info['chem_preview'][0]['split_cells'] == info['chem_forced']
         assert info['chem_first_forced_step'] == 1 and info['chem_first_forced_cell'] == 0
         assert info['chem_first_forced_grid'] == ('bg' if dim else 'reactor')
         if dim:
@@ -89,6 +91,8 @@ def advance(tmp, exe, dim):
             assert held['stop_reason'] == 'stop_file' and not held['steps'] and not held['chem_forced']
             assert (tmp/'held').read_bytes() == (tmp/'clip').read_bytes()
             resumed = stats(tmp, exe, resume+'--restart_save resumed')
+            assert resumed['chem_preview'] == held['chem_preview']
+            assert held['chem_preview'][0]['step'] == 1
             assert resumed['loaded_step'] == resumed['final_step'] == resumed['steps'] == 1
             assert resumed['chem_forced'] == info['chem_forced'] and resumed['chem_first_forced_step'] == 1
             assert (tmp/'resumed').read_bytes() == saved[1]

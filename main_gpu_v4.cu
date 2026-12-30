@@ -5,6 +5,7 @@
 // 设备端累计时间，主机按批次读取统计量、探针和可视化快照。
 #include "chem_step_v4.cuh"
 #include "cuda_sources.cuh"
+#include "cuda_chem_preview.cuh"
 #include "flux_hllc_fast.cuh"
 #include "diffusion_fick.cuh"
 #include "curvilinear_grid.cuh"
@@ -44,6 +45,19 @@ static inline void cuda_check(cudaError_t err, const char* expr, int line) {
 ODW_MECH_STORAGE MechParams d_mp{};
 ODW_MECH_STORAGE WuVtTableMeta d_vt_meta;
 __constant__ double d_U_in[NVAR];
+
+struct ChemPreview2D {
+    const double *u, *tv;
+    const int* mask;
+    size_t n;
+    bool neq;
+    __device__ bool active(int i) const { return !mask || mask[i] == overset_detail::field; }
+    __device__ reliability::chem_preview::Estimate estimate(int i) const {
+        double packed[NVAR];
+        for (int k = 0; k < NVAR; ++k) packed[k] = u[k*n+i];
+        return reliability::chem_preview::inspect(d_mp, packed, neq, tv[i]);
+    }
+};
 
 // One compact allocation for left[ny][NVAR] followed by top[nx][NVAR].
 // 按设备时钟计算左侧及顶部入口状态。
@@ -707,6 +721,7 @@ int main(int argc, char** argv) try {
     wall_cuda::History wall_history;
     wall_history.plan(options, nx, curv_host, ov);
     reliability::Performance perf("odw2d_gpu", n + nf,
+                                  reliability::chem_preview::bytes(cfg.run.chem_preview_dt, std::max(n,nf)) +
                                   history_bytes + diffusion_bytes + points.bytes() + wall_history.bytes() +
                                   reliability::History::bytes(cfg.run, n) +
                                   device_bytes2d(options, nx, ny, nf, vt.bytes(), curv_host));
@@ -906,6 +921,21 @@ int main(int argc, char** argv) try {
     CK(cudaMemcpy(failure, &status, sizeof(status), cudaMemcpyHostToDevice));
     validate();
     check_state();
+    if (const double trial = cfg.run.chem_preview_dt) {
+        using namespace reliability::chem_preview;
+        scan(perf.chem_preview, "bg", step, trial, n,
+             ChemPreview2D{d_U, d_Tv, ov.d_bg_iblank, n, cfg.is_neq}, [&](int i) {
+                 double x = curv_host.xc.empty() ? (i%nx + .5)*cfg.dx : curv_host.xc[i];
+                 double y = curv_host.yc.empty() ? (i/nx + .5)*cfg.dx : curv_host.yc[i];
+                 return Location{x, y + y_wall};
+             });
+        if (nf) scan(perf.chem_preview, "fg", step, trial, nf,
+                     ChemPreview2D{ov.d_U_fg, ov.d_Tv_fg, ov.d_fg_iblank, nf, cfg.is_neq}, [&](int i) {
+                         double x, y;
+                         fg_centre(i, x, y);
+                         return Location{x, y + y_wall};
+                     });
+    }
     reliability::History log;
     log.open(cfg.run, n);
     points.open(cfg.run);

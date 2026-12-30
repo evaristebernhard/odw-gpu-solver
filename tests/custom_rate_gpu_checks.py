@@ -9,6 +9,7 @@ import numpy as np
 import yaml
 
 from reactor_gpu_checks import BIN, read
+from chem_preview_gpu_checks import proposed, preview
 from restart_checks import ROOT, run
 
 
@@ -39,6 +40,11 @@ def check(tmp):
     run(tmp, dest/BIN, args+' --rate_pairs 1')
     paired = read(tmp/'rates.csv')
     assert len(plain) == len(paired) == 4
+    result, = preview(tmp, dest/BIN, '--conditions_csv samples.csv --mode eq --out preview.csv --chem_preview_dt 1e-8')
+    expected = [proposed(r, gas.species_names, gas.molecular_weights, gas.n_species) for r in plain]
+    dt, name = min(expected)
+    assert result['species'] == name and result['cell'] == expected.index((dt, name))
+    np.testing.assert_allclose(result['min_substep_s'], dt, rtol=3.e-6)
     for old, row in zip(plain, paired):
         assert len(row) == len(old)+2*gas.n_reactions and all(row[k] == v for k, v in old.items())
         gas.TPY = float(row['T_K']), float(row['p_Pa']), [float(row['Y_'+s]) for s in gas.species_names]

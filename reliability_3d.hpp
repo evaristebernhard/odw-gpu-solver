@@ -4,7 +4,24 @@
 #include "pressure_history.hpp"
 #include "run_history.hpp"
 #include "point_probe.hpp"
+#ifdef __CUDACC__
+#include "cuda_chem_preview.cuh"
+#endif
 namespace odw3d {
+#ifdef __CUDACC__
+struct ChemPreview3D {
+    const State* states;
+    const double* tv;
+    const int* mask;
+    bool neq;
+    __device__ bool active(int i) const { return !mask || mask[i] == Active; }
+    __device__ reliability::chem_preview::Estimate estimate(int i) const {
+        double packed[NVAR];
+        pack_chem(states[i].u, packed);
+        return reliability::chem_preview::inspect(gpu::mech, packed, neq, tv[i]);
+    }
+};
+#endif
 struct Points3D {
     const State *bg, *fg;
     const double *bg_tv, *fg_tv;

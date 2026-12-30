@@ -39,6 +39,7 @@ struct Options {
 #ifdef __CUDACC__
     bool history_species = false, point_rates = false, rate_pairs = false;
     ChemBudget chem_budget;
+    double chem_preview_dt = 0.;
     DeviceChoice gpu;
 #endif
     int restart_every = 0, history_every = 0, point_every = 0, surface_every = 0;
@@ -179,6 +180,16 @@ struct Options {
             gpu.parse(value);
         else if (key == "--chem_max_substeps")
             chem_budget.limit = interval(key, value);
+        else if (key == "--chem_preview_dt") {
+            std::size_t used;
+            try {
+                chem_preview_dt = std::stod(value, &used);
+            } catch (const std::logic_error&) {
+                throw std::invalid_argument(key + " expects a finite interval above 1e-18 seconds");
+            }
+            if (used != value.size() || !std::isfinite(chem_preview_dt) || !(chem_preview_dt > 1.e-18))
+                throw std::invalid_argument(key + " expects a finite interval above 1e-18 seconds");
+        }
         else if (key == "--chem_strict") {
             if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
             chem_budget.strict = value == "1";
@@ -279,6 +290,7 @@ struct Performance {
     int device_id{};
     cudaDeviceProp device{};
     ChemReport chemistry{};
+    std::string chem_preview;
 #endif
     Performance(const char* name, size_t n, size_t storage) : binary(name), cells(n), bytes(storage) {
 #ifdef __CUDACC__
@@ -324,6 +336,7 @@ struct Performance {
             << device.major << '.' << device.minor << "\",\n  \"gpu_name\": " << std::quoted(device.name)
             << ",\n  \"vram_total_mb\": " << total / MB << ",\n  \"vram_free_mb\": " << available / MB;
         chemistry.write(out);
+        if (!chem_preview.empty()) out << ",\n  \"chem_preview\": [" << chem_preview << "]";
 #endif
         if (!meshes.entries.empty()) out << ",\n  \"mesh_quality\": [" << meshes.entries << "]";
         out << "\n}\n";

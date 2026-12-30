@@ -79,6 +79,7 @@ inline int print_help(const char* program, bool three_d) {
                  "  --vt_only 0|1         仅 V-T 弛豫，需 --mode neq --chem 1\n"
                  "  --chem_max_substeps N 每次反应源项更新的子步上限，默认 16\n"
                  "  --chem_strict 0|1     超出上限时停止，默认用最后一个子步完成并告警\n"
+                 "  --chem_preview_dt 秒   在初态或读入的断点上预估首个子步，配合 --init_only 1 可不推进\n"
 #endif
                  "  --mode eq|neq         EQ 单温，NEQ 双温非平衡（默认）\n"
                  "  --noslip 0|1          0 滑移壁，1 无滑移壁\n"
@@ -172,6 +173,8 @@ struct SimConfig {
             throw std::invalid_argument("--point_rates requires enabled reactions and a reacting mechanism");
         if (run.chem_budget.customized() && (!reactions() || NR == 0))
             throw std::invalid_argument("chemistry substep controls require enabled reactions");
+        if (run.chem_preview_dt && (!reactions() || NR == 0))
+            throw std::invalid_argument("--chem_preview_dt requires enabled reactions");
 #endif
         if (independent_tv() && !is_neq)
             throw std::invalid_argument("independent Tv requires --mode neq");
