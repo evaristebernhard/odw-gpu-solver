@@ -62,6 +62,16 @@ class Cases(unittest.TestCase):
             self.assertEqual(cmd[cmd.index('--chem') + 1], '1')
         self.assertFalse(self.out.exists())
 
+    def test_species_history(self):
+        spec = dict(solver='odw2d_gpu', options=dict(history_species=True), sweep={})
+        for value in (True, 1, '1', False, 0, '0'):
+            spec['options']['history_species'] = value
+            job, = case.expand(spec, self.spec, self.work)
+            args = job['argv']
+            self.assertEqual('--history_csv' in args, value in (True, '1'))
+            if '--history_csv' in args:
+                self.assertEqual(args[args.index('--history_csv')+1], 'history.csv')
+
     def test_yaml_and_relative_paths(self):
         try:
             import yaml  # noqa: F401

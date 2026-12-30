@@ -234,6 +234,10 @@ The CSV contains the starting state, multiples of `--history_every` (default 100
 
 `rho_rel_l2` and `p_rel_l2` are volume-weighted relative L² changes from the preceding sample, zero for the first row. They depend on sample spacing and do not measure the discrete equation residual. Local time stepping uses pseudo-time. CUDA keeps two previous values per cell and reduces statistics on device. Without `--history_csv` these buffers and reductions are disabled.
 
+With `--history_species 1`, both CUDA flow solvers append five columns per species, e.g. `mass_H2_kg`, `Y_H2_min`, `Y_H2_max`, `Y_H2_min_cell` and `Y_H2_max_cell`. Ties select the lowest zero-based background cell index. Two GPU reduction passes transfer one additional record per species per sample. The case runner creates `history.csv` automatically with `--set history_species=1`.
+
+Mass integrates the stored partial density. Dividing it by the decoded mixture density preserves negative fractions for diagnostics. `species_mass_rel_error` is (sum of species masses − mixture mass) / mixture mass. The built-in mechanism also reports `element_H_kg`, `element_O_kg` and `element_N_kg`. A time-dependent balance additionally requires boundary fluxes and any overset exchange.
+
 ### CUDA relaxation without reaction
 
 Use `--mode neq --chem 1 --vt_only 1` with a mechanism containing vibrational modes. Both CUDA solvers exchange translational/rotational and vibrational energy without applying chemical or PaSR sources. Only vibrational energy and its inversion hint change in this source step. Transport, diffusion and boundaries can still affect the solution. Use `--chem 0` without `--vt_only 1` to disable both processes.

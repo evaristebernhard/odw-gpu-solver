@@ -31,6 +31,10 @@ struct History3D {
     const double *hint, *volume;
     const MechParams* mp;
     bool neq;
+#ifdef __CUDACC__
+    __device__ double species_density(size_t i, int s) const { return state[i].u[s]; }
+    __device__ double measure(size_t i) const { return volume[i]; }
+#endif
     ODW_HD reliability::HistoryCell operator()(size_t i) const {
         double tv = hint[i], a;
 #ifdef __CUDA_ARCH__

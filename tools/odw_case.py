@@ -239,7 +239,7 @@ def expand(spec, case, binaries, overrides=(), backend=None, previous=None):
         params = {**options, **varied}
         argv = [binary] + arguments(params, case.parent)
         argv += ['--out', 'flow', '--perf_json', 'perf.json']
-        if 'history_every' in params:
+        if 'history_every' in params or params.get('history_species') in (1, '1'):
             argv += ['--history_csv', 'history.csv']
         if 'point_probe' in params:
             argv += ['--point_csv', 'points.csv']

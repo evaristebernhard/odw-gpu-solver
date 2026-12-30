@@ -2,6 +2,9 @@
 #include "reliability.hpp"
 #include <cfloat>
 #include <vector>
+#ifdef __CUDACC__
+#include "cuda_species_history.cuh"
+#endif
 
 namespace reliability {
 // Statistics of accepted background cells. Use the same cell volumes for
@@ -98,6 +101,7 @@ class History {
 #ifdef __CUDACC__
     Previous* previous = nullptr;
     Partial* device = nullptr;
+    species_cuda::History species;
     static void check(cudaError_t status) {
         if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
     }
@@ -108,7 +112,12 @@ class History {
 
   public:
     static size_t bytes(const Options& o, size_t n) {
-        return o.history.empty() ? 0 : n * sizeof(Previous) + blocks(n) * sizeof(Partial);
+        if (o.history.empty()) return 0;
+        size_t count = n * sizeof(Previous) + blocks(n) * sizeof(Partial);
+#ifdef __CUDACC__
+        if (o.history_species) count += species_cuda::History::bytes(n);
+#endif
+        return count;
     }
     void open(const Options& o, size_t count) {
         if (o.history.empty() || o.dry) return;
@@ -123,8 +132,11 @@ class History {
         out.open(o.history);
         if (!out) throw std::runtime_error("cannot open history CSV " + o.history);
         out << "step,time_s,mass_kg,Px_kg_m_s,Py_kg_m_s,Pz_kg_m_s,E_tot_J,"
-               "T_min_K,T_max_K,p_min_Pa,p_max_Pa,max_abs_T_Tv_K,Ma_max,rho_rel_l2,p_rel_l2\n"
-            << std::setprecision(17);
+               "T_min_K,T_max_K,p_min_Pa,p_max_Pa,max_abs_T_Tv_K,Ma_max,rho_rel_l2,p_rel_l2";
+#ifdef __CUDACC__
+        if (o.history_species) species.open(n, out);
+#endif
+        out << '\n' << std::setprecision(17);
     }
 #ifdef __CUDACC__
     ~History() {
@@ -153,12 +165,18 @@ class History {
         auto a = Partial::empty();
         for (const auto& part : partials) a.merge(part);
         if (a.bad < n) throw divergence(a.bad, step, time, "invalid history state");
+#ifdef __CUDACC__
+        species.sample(view, n, previous);
+#endif
         out << step << ',' << time;
         for (double v : {a.mass, a.px, a.py, a.pz, a.energy, a.min_t, a.max_t, a.min_p, a.max_p,
                          a.max_dt_vib, a.max_mach, sqrt(a.drho2 / a.rho2), sqrt(a.dp2 / a.p2)}) {
             if (!std::isfinite(v)) throw std::runtime_error("non-finite history aggregate");
             out << ',' << v;
         }
+#ifdef __CUDACC__
+        species.write(out, a.mass);
+#endif
         out << std::endl;
         if (!out) throw std::runtime_error("cannot write history CSV");
         last = step;

@@ -71,6 +71,10 @@ struct History2D {
     size_t n;
     double dx;
     bool neq;
+#ifdef __CUDACC__
+    __device__ double species_density(size_t i, int s) const { return state[size_t(s)*n+i]; }
+    __device__ double measure(size_t i) const { return area ? area[i] : dx*dx; }
+#endif
     ODW_HD reliability::HistoryCell operator()(size_t i) const {
         double q[NVAR], y[NS], rho, u, v, p, t = 0., tv = hint[i], a;
         for (int k = 0; k < NVAR; ++k) q[k] = state[k * n + i];

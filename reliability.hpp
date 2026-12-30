@@ -19,11 +19,25 @@
 #endif
 
 namespace reliability {
+// Mechanism names can contain commas (for example some hydrocarbon isomers).
+inline std::string csv_header(const std::string& name) {
+    if (name.find_first_of(",\"\r\n") == std::string::npos) return name;
+    std::string quoted = "\"";
+    for (char c : name) {
+        if (c == '"') quoted += '"';
+        quoted += c;
+    }
+    return quoted + '"';
+}
+
 struct Options {
     mesh_quality::Limits quality;
     std::string save, load, perf, history, point_csv, stop_file, surface_csv;
     std::vector<std::string> inputs, point_specs;
     bool dry = false, init_only = false, conservation = false;
+#ifdef __CUDACC__
+    bool history_species = false;
+#endif
     int restart_every = 0, history_every = 0, point_every = 0, surface_every = 0;
     double point_max_dist = 0, wall_limit_s = 0;
 
@@ -96,6 +110,10 @@ struct Options {
             throw std::invalid_argument("--restart_every requires --restart_save");
         if (history_every && history.empty())
             throw std::invalid_argument("--history_every requires --history_csv");
+#ifdef __CUDACC__
+        if (history_species && history.empty())
+            throw std::invalid_argument("--history_species requires --history_csv");
+#endif
         if (surface_every && surface_csv.empty())
             throw std::invalid_argument("--surface_every requires --surface_csv");
         if (point_specs.empty() && (!point_csv.empty() || point_every || point_max_dist))
@@ -149,6 +167,12 @@ struct Options {
             history = value;
         else if (key == "--history_every")
             history_every = interval(key, value);
+#ifdef __CUDACC__
+        else if (key == "--history_species") {
+            if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
+            history_species = value == "1";
+        }
+#endif
         else if (key == "--point_probe")
             point_specs.push_back(value);
         else if (key == "--point_csv")

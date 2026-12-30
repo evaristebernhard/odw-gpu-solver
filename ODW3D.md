@@ -138,12 +138,19 @@ SST calculations use FP32. Second-order faces evaluate the equation of
 state at the reconstructed composition and pressure. Geometry offsets are
 calculated in double precision during setup before conversion to float.
 
-The corrector compares the new internal energy against the mixture energy
-at 380 K. Cells below this threshold skip **both** V–T relaxation and
-chemistry. This approximation can affect cold gas with appreciable
-vibrational disequilibrium. Hot cells enter a fused V–T and first chemistry
-substep, followed by up to 15 additional substeps for stiff cells. The CPU
-keeps its original precision and source treatment.
+With the built-in mechanism, only single-temperature chemistry uses the
+380 K energy prefilter. Two-temperature CUDA updates check relaxation
+using the local state after transport, including cold inflow cells. The
+reduced model skips relaxation when T < 350 K and |T−Tv| < 1 K and skips
+chemistry below 450 K. Use `--mode neq --chem 1 --vt_only 1` for relaxation
+alone. The full source path combines V–T and the first chemistry substep,
+followed by up to 15 more chemistry substeps for stiff cells.
+
+Use `--history_csv history.csv --history_species 1` to record species
+masses, mass-fraction extrema and their zero-based background cell indices.
+The built-in mechanism adds the instantaneous H, O and N inventories.
+See [run history](README.md#run-history-and-uniform-initial-conditions)
+for the sampling and source conventions.
 
 To reproduce the CUDA resource audit and the three GPU cases plus the
 eight-thread CPU check, run these commands with VTK and NumPy installed.

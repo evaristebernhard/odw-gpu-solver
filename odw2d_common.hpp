@@ -104,6 +104,9 @@ inline int print_help(const char* program, bool three_d) {
                  "  --restart_every N     每 N 个累计步原子替换检查点，结束时也保存\n"
                  "  --stop_file 文件 --wall_limit_s 秒    检测到标志文件或达到运行时长则正常收尾\n"
                  "  --history_csv 文件 --history_every N   运行历史，默认每 100 步采样\n"
+#ifdef __CUDACC__
+                 "  --history_species 0|1   GPU 追加组分质量、质量分数极值和单元号\n"
+#endif
                  "  --dry_run 0|1 --perf_json 文件\n"
                  "  --mesh_quality 0|1 [--max_nonorth_deg 角度] [--max_cell_ratio 比值] [--min_cell_h 米]\n"
                  "  --init_only 0|1        仅导出初始或读入状态，不推进时间\n"

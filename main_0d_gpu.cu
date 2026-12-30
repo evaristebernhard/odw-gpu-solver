@@ -177,7 +177,7 @@ int solve(const Settings& opt) {
     Output output(opt.output);
     auto& file = output.file;
     file << std::setprecision(17) << "id,step,time_s,T_K,Tv_K,p_Pa,rho_kg_m3,rhoE_J_m3,rhoEv_J_m3";
-    for (const char* name : SPECIES_NAMES) file << ",Y_" << name;
+    for (const std::string name : SPECIES_NAMES) file << ',' << reliability::csv_header("Y_" + name);
     file << ",T0_K,Tv0_K,p0_Pa";
     if (ODW_USE_REDUCED_H2_SOLVER) file << ",phi";
     file << ",mass_rel_change,substep_cap_hits,ignition_s\n";

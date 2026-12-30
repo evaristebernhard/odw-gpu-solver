@@ -130,7 +130,7 @@ class PointLog {
         out.open(opts.point_csv);
         if (!out) throw std::runtime_error("cannot open point CSV " + opts.point_csv);
         out << "step,time_s,name,grid,cell,x_m,y_m,z_m,distance_m,rho_kg_m3,p_Pa,T_K,Tv_K,u_m_s,v_m_s,w_m_s,Mach";
-        for (auto name : odw2d::SPECIES_NAMES) out << ",Y_" << name;
+        for (const std::string name : odw2d::SPECIES_NAMES) out << ',' << csv_header("Y_" + name);
         out << '\n' << std::setprecision(17);
     }
     template<class View> void sample(int step, double t, double dy, View view) {
