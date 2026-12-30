@@ -18,9 +18,15 @@ An example is `--init_box 'x=0:0.003,y=0.001:0.002,T=900,Mach=0'`.
 - Use metres and half-open intervals, lower bound included. Omit an axis to
   span it. Only 3D accepts `z`. Selection uses physical cell centres at time
   zero, including Plot3D, imported unstructured and rotated foreground grids.
-- Specify at least one of `p` (Pa), `T`, `Tv` (100 to 30000 K), `Mach`,
-  `theta` (degrees from +x toward −y) and built-in H₂/air `phi`. Velocity
-  is in the xy plane.
+- Each region needs at least one state entry. Options include `p` (Pa),
+  `T`, `Tv` (100 to 30000 K) and built-in H₂/air `phi`. The `Mach` and
+  `theta` (degrees from +x toward −y) settings give an in-plane velocity.
+- CUDA accepts signed `u`, `v` and, in 3D, `w` in m/s. These are physical
+  Cartesian components even on a rotated foreground grid. For example,
+  `--init_box 'w=-250'` sets both in-plane velocities to zero. Omitted
+  components are zero when any component is set. Do not mix components
+  with `Mach` or `theta` within one box. The total energy includes all
+  components. The base inlet remains unchanged.
 - The CUDA solvers also accept a composition on its own or with other
   state entries. Use either mole ratios (`X_O2=1,X_N2=3.76`) or mass
   ratios (`Y_H2O=1,Y_N2=3`) per box. Use exact species names from the

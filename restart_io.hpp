@@ -59,6 +59,10 @@ struct Inputs {
                     inflow.name("initial_composition");
                     inflow.fields(b.basis, b.composition);
                 }
+                if (b.has_velocity) {
+                    inflow.name("initial_velocity");
+                    inflow.fields(b.velocity);
+                }
 #endif
             }
         }

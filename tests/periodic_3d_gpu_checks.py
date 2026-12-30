@@ -120,6 +120,25 @@ def wave(tmp):
     print(EXE, 'cyclic shift of first and second order pressure responses OK', flush=True)
 
 
+def advection(tmp):
+    # Reverse a uniform spanwise velocity. With diffusion disabled, the
+    # tracer should move to the other neighbour across the periodic seam.
+    traces = []
+    for w in (-250, 250):
+        base = CLOSED.replace('--init_box x=0:0.003,phi=1.8', f'--init_box w={w} --init_box z=0:0.0006,phi=1.8,w={w}')
+        run(tmp, EXE, GRID+SPAN+base+NEQ+LOG+'--order 1 --dt_max 1e-9 --max_steps 1 --diff 0 '
+            '--out_fmt tecplot --out tracer')
+        h = conserved(tmp)
+        near(h[-1]['Pz_kg_m_s'], w*float(h[0]['mass_kg']))
+        field = read_fields(tmp/'tracer_1.dat', 3)
+        traces.append([field[k*15+7]['Y_H2'] for k in range(4)])
+    left, right = traces
+    assert left[3] > left[1] and right[1] > right[3]
+    for layer in range(4):
+        near(left[layer], right[(-layer) % 4], 1.e-7)
+    print(EXE, 'signed transport through the seam preserves mass, momentum and energy OK', flush=True)
+
+
 def donors(tmp):
     # Use a quiescent, isobaric mixture and one very short exchange.
     # The interpolation acts on rho*Y, not on the primitive mass fraction.
@@ -183,5 +202,5 @@ if __name__ == '__main__':
     parser.add_argument('--advance', action='store_true')
     advance = parser.parse_args().advance
     with tempfile.TemporaryDirectory() as work:
-        for test in ((diffusion, wave, donors, replay) if advance else (initial, imported)):
+        for test in ((diffusion, wave, advection, donors, replay) if advance else (initial, imported)):
             test(Path(work))

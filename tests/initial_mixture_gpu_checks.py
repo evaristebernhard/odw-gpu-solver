@@ -23,8 +23,15 @@ def preflight(tmp, exe, dim):
                         ('Y_OH=-1,Y_N2=1', 'negative fraction'), ('Y_O2=1,Y_O2=2', 'invalid --init_box'),
                         ('Y_O2=0,Y_N2=0', 'positive finite sum'), ('X_H2=nan', 'invalid --init_box'),
                         ('Y_N2=1e308,Y_OH=1e308', 'positive finite sum'),
+                        ('u=20,Mach=0', 'cannot combine'), ('theta=0,v=1', 'cannot combine'),
+                        ('v=0,v=1', 'invalid --init_box'), ('u=inf', 'invalid --init_box'),
+                        ('v=1e300', 'nonphysical --init_box velocity'),
                         ('x=1:2,Y_N2=1', 'selects no cell'), ('Y_H2=1 --init_box Y_N2=1', 'selects no cell')]:
         run(tmp, exe, base+spec, error)
+    if dim == 2:
+        run(tmp, exe, base+'w=0', 'w requires a 3D mesh')
+    else:
+        run(tmp, exe, base+'w=15,theta=0', 'cannot combine')
     assert not list(tmp.iterdir())
 
 
@@ -85,11 +92,53 @@ def mixed(tmp, exe, dim):
     print(exe, 'named compositions, priority, power signs and restart fingerprints OK', flush=True)
 
 
+def velocity(tmp, exe, dim):
+    z = ',0.0001' if dim == 3 else ''
+    path = tmp/('flow_neq_init.dat' if dim == 2 else 'flow_init.dat')
+    base = (GRID[dim]+'--T1 1800 --Ma1 2 --theta 33 --Tv1 700 --mode neq --init_only 1 '
+            '--history_csv h.csv --point_csv p.csv --point_rates 1 --heat_field 1 '
+            f'--point_probe centre:0.001,0.001{z} --out_fmt tecplot --out flow '
+            '--init_box X_H2=2,X_O2=1,X_N2=3.76,')
+    run(tmp, exe, base+'Mach=0')
+    rest, = read(tmp/'h.csv')
+    stationary, = read(tmp/'p.csv')
+    components = (-120., 35., -300. if dim == 3 else 0.)
+    spec = 'v=35,u=-120'+(',w=-300' if dim == 3 else '')
+    run(tmp, exe, base+spec+' --restart_save moving')
+    moving, = read(tmp/'h.csv')
+    point, = read(tmp/'p.csv')
+    field = read_fields(path, dim)[int(point['cell'])]
+    mass = float(rest['mass_kg'])
+    near(moving['mass_kg'], mass)
+    near(float(moving['E_tot_J'])-float(rest['E_tot_J']), .5*mass*sum(v*v for v in components))
+    for axis, coord, v in zip('xyz', 'uvw', components):
+        near(moving[f'P{axis}_kg_m_s'], mass*v)
+        near(point[coord+'_m_s'], v)
+        if coord in field:
+            near(field[coord], v)
+    assert float(point['Mach']) > 0 and float(stationary[FIELD]) != 0
+    for key in ('T_K', 'Tv_K', 'p_Pa', 'rho_kg_m3', FIELD):
+        near(point[key], stationary[key])
+    near(field[FIELD], point[FIELD])
+    near(field['Mach'], point['Mach'])
+    run(tmp, exe, base+','.join(reversed(spec.split(',')))+' --restart_load moving --restart_save resumed')
+    assert (tmp/'moving').read_bytes() == (tmp/'resumed').read_bytes()
+    changed = spec.replace('w=-300', 'w=300') if dim == 3 else spec.replace('u=-120', 'u=120')
+    run(tmp, exe, base+changed+' --restart_load moving --dry_run 1', 'checkpoint inflow')
+    # Unspecified components are zero, even with a nonzero base Mach.
+    run(tmp, exe, base+('w=60' if dim == 3 else 'v=-60'))
+    single, = read(tmp/'p.csv')
+    for key, v in zip('uvw', (0., 0., 60.) if dim == 3 else (0., -60., 0.)):
+        near(single[key+'_m_s'], v)
+    print(exe, 'Cartesian velocity, momentum, kinetic energy and invariant thermochemistry OK', flush=True)
+
+
 def rotated(tmp, exe, dim):
     grid = '--dx 1e-4 ' if dim == 2 else '--nx 30 --ny 15 --nz 2 '
     z = ',0.0001' if dim == 3 else ''
-    opt = (INIT+grid+'--mode neq --Tv1 680 --overset 1 --ov_dx 8e-5 --ov_alpha 15 --turb 2 '
-           '--init_box x=0.0016:0.0024,T=1850,X_H2=2,X_O2=1,X_N2=3.76 '
+    speed = 'w=-37.5' if dim == 3 else 'v=-37.5'
+    opt = (INIT+grid+'--Ma1 0.25 --mode neq --Tv1 680 --overset 1 --ov_dx 8e-5 --ov_alpha 15 --turb 2 '
+           f'--init_box x=0.0016:0.0024,T=1850,X_H2=2,X_O2=1,X_N2=3.76,{speed} '
            '--init_box x=0.004:0.0061,T=960,Tv=560,Y_H2O=1,Y_N2=3 '
            f'--point_probe centre:0.002,0.0009{z} --point_probe outer:0.005,0.001{z} '
            f'--point_probe inlet:0.0001,0.0001{z} --point_csv points.csv ')
@@ -98,6 +147,11 @@ def rotated(tmp, exe, dim):
     assert re.findall(r'init_box=.*', dry) == re.findall(r'init_box=.*', log)
     fg, bg, inlet = read(tmp/'points.csv')
     assert fg['grid'] == 'fg' and bg['grid'] == 'bg'
+    near(fg['u_m_s'], 0.)
+    near(fg['w_m_s' if dim == 3 else 'v_m_s'], -37.5)
+    near(inlet['Mach'], .25, 1.e-5)
+    near(inlet['w_m_s'], 0.)
+    near(bg['Mach'], .25, 1.e-5)
     for key in ('Y_H2', 'Y_O2', 'Y_N2'):
         near(fg[key], inlet[key])
     near(bg['Y_H2O'], .25)
@@ -150,5 +204,6 @@ if __name__ == '__main__':
             folder, exe = Path(work), f'odw{dim}d_gpu'
             preflight(folder, exe, dim)
             mixed(folder, exe, dim)
+            velocity(folder, exe, dim)
             rotated(folder, exe, dim)
             tiled(folder, exe, dim)

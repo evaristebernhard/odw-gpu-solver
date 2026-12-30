@@ -27,6 +27,8 @@ struct InitialBox {
     // the normalized input and restart fingerprint. Unlisted species are zero.
     char basis = 0;
     std::array<double, NS> composition{};
+    bool has_velocity = false, has_w = false;
+    std::array<double, 3> velocity{};
 
     void component(const std::string& key, double value) {
         if (basis && basis != key.front())
@@ -96,6 +98,11 @@ struct InitialBox {
                 if (key == "p" && v > 0) p = v;
 #ifdef __CUDACC__
                 else if (key.rfind("Y_", 0) == 0 || key.rfind("X_", 0) == 0) component(key, v);
+                else if (key == "u" || key == "v" || key == "w") {
+                    velocity[key == "u" ? 0 : key == "v" ? 1 : 2] = v;
+                    has_velocity = true;
+                    if (key == "w") has_w = true;
+                }
 #endif
                 else if (key == "T" && v >= 100 && v <= 30000) T = v;
                 else if (key == "Tv" && v >= 100 && v <= 30000) Tv = v;
@@ -110,6 +117,8 @@ struct InitialBox {
         }
         if (!state) invalid();
 #ifdef __CUDACC__
+        if (has_velocity && (Mach >= 0. || has_theta))
+            throw std::invalid_argument("--init_box cannot combine u,v,w with Mach or theta");
         if (basis) {
             if (phi >= 0.) throw std::invalid_argument("--init_box cannot combine phi and explicit composition");
             double sum = 0.;
@@ -124,6 +133,9 @@ struct InitialBox {
 
 struct InitialState {
     double u[NVAR], tv, p, rho;
+#ifdef __CUDACC__
+    double rhow;
+#endif
 };
 
 // Prepare one conserved state per box. Validation needs just the centres
@@ -140,6 +152,13 @@ class InitialField {
         auto add = [&](InflowValues q, double angle, [[maybe_unused]] const InitialBox* box) {
             InitialState s{};
 #ifdef __CUDACC__
+            // Build a quiescent mixture first. Add the complete kinetic
+            // energy once, including any signed spanwise velocity.
+            if (box && box->has_velocity) {
+                if (dim == 2 && box->has_w) throw std::invalid_argument("--init_box w requires a 3D mesh");
+                q.Mach = 0.;
+                angle = 0.;
+            }
             if (box && box->basis) box->mixture(mp, q, neq, angle, s.u);
             else
 #endif
@@ -147,6 +166,19 @@ class InitialField {
             s.tv = q.Tv > 0 ? q.Tv : q.T;
             s.p = q.p;
             for (int k = 0; k < NS; ++k) s.rho += s.u[k];
+#ifdef __CUDACC__
+            if (box && box->has_velocity) {
+                const auto& v = box->velocity;
+                s.u[IDX_RHOU] = s.rho*v[0];
+                s.u[IDX_RHOV] = s.rho*v[1];
+                s.rhow = s.rho*v[2];
+                const double kinetic = .5*s.rho*(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
+                s.u[IDX_RHOE] += kinetic;
+                if (!std::isfinite(s.rhow) || !std::isfinite(kinetic) ||
+                    !std::isfinite(s.u[IDX_RHOU]*s.u[IDX_RHOU] + s.u[IDX_RHOV]*s.u[IDX_RHOV] + s.rhow*s.rhow))
+                    throw std::invalid_argument("nonphysical --init_box velocity");
+            }
+#endif
             if (!std::isfinite(s.rho) || s.rho <= 0 ||
                 !std::all_of(s.u, s.u + NVAR, [](double v) { return std::isfinite(v); }))
                 throw std::invalid_argument("nonphysical --init_box state");

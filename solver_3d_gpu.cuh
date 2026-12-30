@@ -91,7 +91,7 @@ struct Initial3D {
     __device__ void operator()(size_t i, const InitialState& q) const {
         auto& u = base.u[i].u;
         for (int k = 0; k < IDX_RHOE; ++k) u[k] = q.u[k];
-        u[IDX3_RHOW] = 0.;
+        u[IDX3_RHOW] = q.rhow;
         u[IDX3_RHOE] = q.u[IDX_RHOE];
         u[IDX3_RHOEV] = q.u[IDX_RHOEV];
         const double ratio = q.rho/inlet_rho;

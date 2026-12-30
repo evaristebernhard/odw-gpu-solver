@@ -80,6 +80,12 @@ four layers. For the optional three-step diffusion test, use the `run`
 action with a fresh directory. Compare the second and last layers and
 check the species inventories in `history.csv`.
 
+For a signed transport check, use `--init_box 'w=-250'` and then
+`--init_box 'z=0:0.0006,phi=1.8,w=-250'` on a four-layer mesh with
+0.6 mm layers. Repeat the velocity in the tracer region because each box
+inherits the base state independently. Reversing the sign swaps the
+downstream neighbour of the first layer from the last to the second.
+
 ## Rotated 3D overset grid
 
 Use `--overset 1` on either 3D executable with a built-in hex or tet mesh,

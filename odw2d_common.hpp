@@ -70,6 +70,7 @@ inline int print_help(const char* program, bool three_d) {
                  "  --Tv1 K               双温初场及来流振动温度，默认跟随局部 T\n"
                  "  --init_box SPEC       可重复设局部初场，如 x=0:0.001,T=900,Mach=0（长度 m）\n"
 #ifdef __CUDACC__
+                 "                        用 u,v 和三维 w 指定速度分量（m/s），与 Mach、theta 互斥\n"
                  "                        GPU 可追加质量比 Y_O2=0.23,Y_N2=0.77 或摩尔比 X_O2=1,X_N2=3.76\n"
 #endif
 #ifdef ODW_CUSTOM_MECH

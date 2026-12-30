@@ -152,6 +152,8 @@ The `init` action runs preflight and exports the starting state with `--init_onl
 
 The 2D and 3D CUDA solvers also accept named species in each box. Use `--init_box 'X_O2=1,X_N2=3.76'` for mole ratios or `--init_box 'x=0:0.002,T=900,Y_H2O=1,Y_N2=3'` for mass ratios. Omitted species get zero when a composition is supplied. This works with generated mechanisms and leaves the inlet unchanged. The [mixed example](examples/heat_regions_gpu.json) uses two rows of [synthetic states](examples/rates_gpu.csv) to exercise both signs of the heat release field in a single snapshot.
 
+Set signed Cartesian velocities in m/s with `--init_box 'x=0:0.002,u=120,v=-30'`. In 3D, `--init_box 'w=-250'` starts the entire interior moving along −z. Once a component is given, missing components are zero. Use either velocity components or Mach and theta in each box.
+
 ## Offline reports
 
 GPU snapshots recover the requested fields on the device. 2D VTK-only output
