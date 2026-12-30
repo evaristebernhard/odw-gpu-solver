@@ -40,6 +40,19 @@ class TestReport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'common endpoint'):
             report.collect(path)
 
+    def test_device_records_in_completion_order(self):
+        manifest = dict(jobs=[dict(id='case-0001'), dict(id='case-0002')])
+        (self.root/'manifest.json').write_text(json.dumps(manifest))
+        (self.root/'summary.csv').write_text(
+            'id,status,device_id,gpu_name,compute_capability\n'
+            'case-0002,reused,3,Card B,9.0\ncase-0001,ok,0,Card A,12.0\n')
+        a, b = report.collect(self.root)['cases']
+        self.assertEqual((a['id'], a['device_id'], a['gpu_name']), ('case-0001', 0, 'Card A'))
+        self.assertEqual((b['id'], b['device_id'], b['compute_capability']), ('case-0002', 3, '9.0'))
+        for key, value in [('device_id', -1), ('device_id', False), ('compute_capability', 'n/a')]:
+            with self.assertRaisesRegex(ValueError, key):
+                report.set_metrics({}, {key: value}, 'bad device')
+
     def test_quality_counts_ids_and_preview(self):
         block = dict(grid='bg', dimension=2, cells=2, interior_faces=1, boundary_faces=6,
                      total_measure=3, min_measure=1, max_measure=2, min_h_m=.5, min_h_cell=0,

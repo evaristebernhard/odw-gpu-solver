@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Plan, preflight, or run a reproducible set of ODW cases without a shell."""
 import argparse
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import csv
 from datetime import datetime, timezone
 import hashlib
@@ -20,8 +22,9 @@ SOLVERS = {f'odw{d}d_{b}' for d in (2, 3) for b in ('cpu', 'gpu')}
 FILES = {'grid', 'inflow_csv', 'msh', 'mesh_file', 'polymesh', 'bc_file', 'restart_load'}
 REPEAT = {'bc', 'bc_file', 'plane_probe', 'point_probe', 'init_box', 'inflow_at'}
 MANAGED = {'out', 'perf_json', 'history_csv', 'point_csv', 'surface_csv', 'restart_save',
-           'dry_run', 'init_only', 'help'}
+           'dry_run', 'init_only', 'help', 'list_gpus'}
 METRICS = ('n_cells', 'steps', 'final_time', 'wall_s', 'ms_per_step', 'mcups', 'est_mem_mb')
+GPU_INFO = ('device_id', 'gpu_name', 'compute_capability')
 PROGRESS = ('loaded_step', 'final_step', 'stop_reason')
 PAUSE_REASONS = {'stop_file', 'wall_limit_s'}
 
@@ -153,11 +156,11 @@ def use_checkpoint(job, checkpoint):
 
 
 def comparable(job):
-    """Only control limits, checkpoint frequency and runner-managed restart may change."""
+    """Keep the physical setup fixed, allowing a different CUDA assignment."""
     cmd = job.get('argv')
     if not isinstance(cmd, list) or len(cmd) % 2 != 1 or not all(isinstance(x, str) for x in cmd):
         raise ValueError('invalid previous command')
-    runtime = {'--wall_limit_s', '--stop_file', '--restart_every', '--restart_save'}
+    runtime = {'--wall_limit_s', '--stop_file', '--restart_every', '--restart_save', '--device'}
     if job.get('resume_checkpoint'):
         runtime.add('--restart_load')
     return cmd[0], [(k, v) for k, v in zip(cmd[1::2], cmd[2::2]) if k not in runtime]
@@ -254,6 +257,24 @@ def expand(spec, case, binaries, overrides=(), backend=None, previous=None):
     return jobs
 
 
+def assign_devices(jobs, devices):
+    """Use CUDA's visible ordinals directly, preserving scheduler visibility."""
+    if devices is None:
+        return
+    if not re.fullmatch(r'[0-9]+(?:,[0-9]+)*', devices):
+        raise ValueError('--devices expects comma-separated nonnegative CUDA ordinals')
+    ids = list(map(int, devices.split(',')))
+    if len(set(ids)) != len(ids) or max(ids) > 2147483647:
+        raise ValueError('--devices requires distinct valid CUDA ordinals')
+    for i, job in enumerate(jobs):
+        if not Path(job['argv'][0]).name.endswith('_gpu'):
+            raise ValueError('--devices requires a GPU solver')
+        if '--device' in job['argv'][1::2]:
+            raise ValueError('choose --devices or a device option in the case')
+        job['device_id'] = ids[i % len(ids)]
+        job['argv'] += ['--device', str(job['device_id'])]
+
+
 def preflight(jobs):
     """Validate every job before creating the output tree or executing any steps."""
     with tempfile.TemporaryDirectory(prefix='odw-check-') as temp:
@@ -268,6 +289,8 @@ def preflight(jobs):
             line = next((x for x in p.stdout.splitlines() if x.startswith('dry_run ')), None)
             if not line:
                 raise ValueError(f"{job['id']}: binary did not report a dry run")
+            if 'device_id' in job and f"device_id={job['device_id']}" not in line.split():
+                raise ValueError(f"{job['id']}: CUDA device mismatch during preflight")
             job['preflight'] = line
             quality = [x.partition('=')[2] for x in p.stdout.splitlines() if x.startswith('mesh_quality=')]
             if quality:
@@ -292,6 +315,15 @@ def read_metrics(folder, job):
     if '--init_only' in job['argv'] and perf.get('steps') != 0:
         raise ValueError('init reported nonzero steps')
     values = {}
+    if 'device_id' in perf or 'device_id' in job:
+        if (type(perf.get('device_id')) is not int or perf['device_id'] < 0
+                or not isinstance(perf.get('gpu_name'), str) or not perf['gpu_name']
+                or not isinstance(perf.get('compute_capability'), str)
+                or not re.fullmatch(r'[0-9]+\.[0-9]+', perf['compute_capability'])):
+            raise ValueError('invalid CUDA device in performance report')
+        if not job.get('reuse_from') and job.get('device_id', perf['device_id']) != perf['device_id']:
+            raise ValueError('CUDA device mismatch in performance report')
+        values.update({key: perf[key] for key in GPU_INFO})
     for key in METRICS:
         v = perf.get(key)
         if type(v) not in (int, float) or not math.isfinite(v) or v < 0:
@@ -311,6 +343,71 @@ def read_metrics(folder, job):
     return values
 
 
+def run_job(job, target):
+    folder = result_folder(target, job)
+    row = {'id': job['id'], 'result_dir': str(folder),
+           **{'param_' + k: v for k, v in job['sweep'].items()}}
+    if job.get('reuse_from'):
+        row.update(job['previous_metrics'], status='reused', process_s=0)
+        return row
+    if 'device_id' in job:
+        row['device_id'] = job['device_id']
+    start = time.monotonic()
+    try:
+        folder.mkdir()
+        with (folder / 'solver.log').open('x', encoding='utf-8') as log:
+            code = subprocess.run(job['argv'], cwd=folder, stdout=log, stderr=subprocess.STDOUT).returncode
+        if code:
+            raise ValueError(f'exit {code}, see solver.log')
+        row.update(read_metrics(folder, job))
+        row['status'] = 'paused' if row.get('stop_reason') in PAUSE_REASONS else 'ok'
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        row.update(status='failed', error=str(exc))
+    row['process_s'] = time.monotonic() - start
+    return row
+
+
+def run_queue(jobs, target, keep_going):
+    """Submit at most one independent child per assigned device at a time."""
+    def stop(row):
+        return row['status'] == 'paused' or (row['status'] == 'failed' and not keep_going)
+
+    if len({job.get('device_id') for job in jobs}) == 1:
+        for job in jobs:
+            row = run_job(job, target)
+            yield row
+            if stop(row):
+                return
+        return
+
+    queues = {}
+    for job in jobs:
+        if job.get('reuse_from'):
+            yield run_job(job, target)
+        else:
+            queues.setdefault(job['device_id'], deque()).append(job)
+    if not queues:
+        return
+    with ThreadPoolExecutor(max_workers=len(queues)) as pool:
+        active = {pool.submit(run_job, q.popleft(), target): device for device, q in queues.items()}
+        stopping = False
+        while active:
+            done, _ = wait(active, return_when=FIRST_COMPLETED)
+            free = []
+            for future in done:
+                free.append(active.pop(future))
+                row = future.result()
+                stopping |= stop(row)
+                yield row
+            # On pause or fatal error drain already-running solvers so they
+            # can finish writing checkpoints. Leave other jobs for recovery.
+            if not stopping:
+                for device in free:
+                    if queues[device]:
+                        future = pool.submit(run_job, queues[device].popleft(), target)
+                        active[future] = device
+
+
 def run_batch(jobs, target, case, keep_going, files=None):
     # A fresh directory protects old checkpoints, snapshots and logs. All paths
     # in the argv are either absolute inputs or local outputs under the job cwd.
@@ -321,45 +418,21 @@ def run_batch(jobs, target, case, keep_going, files=None):
                 'omp_num_threads': os.environ.get('OMP_NUM_THREADS'), 'files': files, 'jobs': jobs}
     (target / 'manifest.json').write_text(json.dumps(manifest, indent=2, ensure_ascii=False,
                                                      allow_nan=False) + '\n', encoding='utf-8')
-    failed = False
+    failed = paused = False
     axes = ['param_' + key for key in jobs[0]['sweep']]
     with (target / 'summary.csv').open('x', encoding='utf-8', newline='') as out:
-        writer = csv.DictWriter(out, fieldnames=['id', 'status', *axes, *METRICS, *PROGRESS,
+        gpu_info = GPU_INFO if Path(jobs[0]['argv'][0]).name.endswith('_gpu') else ()
+        writer = csv.DictWriter(out, fieldnames=['id', 'status', *axes, *METRICS, *PROGRESS, *gpu_info,
                                                  'process_s', 'result_dir', 'error'])
         writer.writeheader()
         out.flush()
-        for job in jobs:
-            folder = result_folder(target, job)
-            row = {'id': job['id'], 'result_dir': str(folder),
-                   **{'param_' + k: v for k, v in job['sweep'].items()}}
-            if job.get('reuse_from'):
-                row.update(job['previous_metrics'], status='reused', process_s=0)
-                writer.writerow(row)
-                out.flush()
-                continue
-            folder.mkdir()
-            start = time.monotonic()
-            try:
-                with (folder / 'solver.log').open('x', encoding='utf-8') as log:
-                    code = subprocess.run(job['argv'], cwd=folder, stdout=log, stderr=subprocess.STDOUT).returncode
-                if code:
-                    raise ValueError(f'exit {code}, see solver.log')
-                row.update(read_metrics(folder, job))
-                row['status'] = 'paused' if row.get('stop_reason') in PAUSE_REASONS else 'ok'
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                row.update(status='failed', error=str(exc))
-                failed = True
-            row['process_s'] = time.monotonic() - start
+        for row in run_queue(jobs, target, keep_going):
+            failed |= row['status'] == 'failed'
+            paused |= row['status'] == 'paused'
             writer.writerow(row)
             out.flush()
             print(row['id'], row['status'], row.get('error', ''), flush=True)
-            if row['status'] == 'paused':
-                # A user stop or a time budget is a request to yield the
-                # machine. Do not launch the remaining jobs even with --keep-going.
-                return 1 if failed else 3
-            if failed and not keep_going:
-                break
-    return int(failed)
+    return 1 if failed else 3 if paused else 0
 
 
 def main(argv=None):
@@ -368,6 +441,8 @@ def main(argv=None):
     parser.add_argument('case', type=Path, help='JSON or YAML case file')
     parser.add_argument('--bin-dir', type=Path, default=ROOT)
     parser.add_argument('--backend', choices=('cpu', 'gpu'))
+    parser.add_argument('--devices', metavar='N[,N...]',
+                        help='assign independent cases round-robin to visible CUDA devices, one solver per GPU')
     parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
                         help='override a fixed solver option, repeatable')
     parser.add_argument('--out-dir', type=Path, help='new run directory, defaults to runs/<case>')
@@ -379,6 +454,7 @@ def main(argv=None):
     try:
         path = args.case.resolve()
         jobs = expand(load_spec(path), path, args.bin_dir, args.set, args.backend, args.resume_from)
+        assign_devices(jobs, args.devices)
         files = None
         if args.recover_from:
             if args.action == 'init' or any('--restart_load' in job['argv'] for job in jobs):

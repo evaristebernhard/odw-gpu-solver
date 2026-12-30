@@ -245,6 +245,18 @@ def read_results(folder, entry, points, cells):
 
 
 def set_metrics(entry, values, where):
+    if values.get('device_id') not in (None, ''):
+        ordinal = str(values['device_id'])
+        if not re.fullmatch(r'[0-9]+', ordinal):
+            raise ValueError(f'{where}: invalid device_id')
+        entry['device_id'] = int(ordinal)
+    if values.get('gpu_name'):
+        entry['gpu_name'] = str(values['gpu_name'])
+    if values.get('compute_capability'):
+        capability = str(values['compute_capability'])
+        if not re.fullmatch(r'[0-9]+\.[0-9]+', capability):
+            raise ValueError(f'{where}: invalid compute_capability')
+        entry['compute_capability'] = capability
     for k in NUMERIC:
         if k in values and values[k] != '':
             v = number(values[k], where)

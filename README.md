@@ -62,6 +62,20 @@ The default build writes to the source directory. Use a separate `BUILD_DIR` for
 
 Use `make -j2` to compile the GPU solvers. Add `check-gpu-build` to check the setup without entering the flow time loop. Set `PYTHON` to select a Python interpreter. The fast targets leave the larger regression and benchmark suites to explicit invocations.
 
+## GPU selection and independent sweeps
+
+```bash
+./odw2d_gpu --list_gpus
+./odw3d_gpu --device 0 --nx 12 --ny 6 --nz 2 --dry_run 1
+python3 tools/odw_case.py plan examples/h2_sweep.json --devices 0,1
+```
+
+The three CUDA binaries list visible GPUs as JSON and accept a zero-based `--device`. Ordinals follow the current process's `CUDA_VISIBLE_DEVICES` mapping. The preflight line and performance JSON record the selected device and compute capability.
+
+The case runner accepts distinct comma-separated ordinals with `--devices`. Use this option or a case-level `device` setting. The example assigns four independent cases to devices 0, 1, 0, 1. The runner checks all jobs before launching at most one solver per assigned GPU. Each flow stays on a single GPU. Without `--devices`, execution remains serial.
+
+Match parallel summary rows by ID since they are flushed in completion order. The report follows manifest order. A pause or fatal error stops new submissions while active solvers finish. `--keep-going` continues after failures and still respects pauses. Recovery can change device assignments. Reused rows keep their original GPU information.
+
 ## Plan and check cases without advancing the flow
 
 ```bash
@@ -80,7 +94,7 @@ python3 tools/odw_case.py run examples/h2_sweep.json --resume-from runs/first \
     --set max_steps=80 --out-dir runs/continued
 ```
 
-`run` checks the entire batch before creating a new directory. It runs jobs sequentially, records commands and preflight results in `manifest.json`, and flushes `summary.csv` after every job. Each job has its own `solver.log`, `perf.json`, optional `history.csv`, `state.odwrst` and `flow` outputs. Existing directories are refused. Continuation needs the same sweep values and order. The solver checks checkpoint compatibility. A failed job returns a nonzero batch status even with `--keep-going`.
+`run` checks the entire batch before creating a new directory. It runs jobs sequentially by default, records commands and preflight results in `manifest.json`, and flushes `summary.csv` after every job. Each job has its own `solver.log`, `perf.json`, optional `history.csv`, `state.odwrst` and `flow` outputs. Existing directories are refused. Continuation needs the same sweep values and order. The solver checks checkpoint compatibility. A failed job returns a nonzero batch status even with `--keep-going`.
 
 To finish a partially completed batch, use `--recover-from` with the same case and a new output directory. You can inspect the selection first.
 
@@ -112,7 +126,7 @@ python3 tools/odw_case.py init examples/overset_preview.json --out-dir runs/grid
 python3 tools/odw_report.py runs/grid -o grid.html --view quality
 ```
 
-All four solvers can emit one `mesh_quality={...}` line per block. A dry run only prints the data. A preview or run also records the array under `mesh_quality` in the optional performance JSON and the batch manifest. Each block includes holes. Overlap areas or volumes are counted in each block, so the sum cannot be used as the physical domain measure.
+The 2D and 3D solvers can emit one `mesh_quality={...}` line per block. A dry run only prints the data. A preview or run also records the array under `mesh_quality` in the optional performance JSON and the batch manifest. Each block includes holes. Overlap areas or volumes are counted in each block, so the sum cannot be used as the physical domain measure.
 
 Optional limits enable diagnostics and reject the grid before field output. Examples above illustrate usage. No extra thresholds apply by default.
 
@@ -290,7 +304,7 @@ python3 tools/odw_case.py check examples/time_height.json
   --inflow_at 0.001,1e-8 --inflow_at 0.002,3e-8 --dry_run 1
 ```
 
-All four binaries read [time-height tables](examples/time_height.csv). Each time slice may have different height stations. The solver interpolates along y first and then in time. Repeat `--inflow_at y_m,time_s` to query the common inlet without advancing the flow. Batch manifests store the samples under `inflow_samples`. See [inlet conventions](INFLOW_OUTPUT.md#boundary-conditions) for units and precedence.
+The 2D and 3D solvers read [time-height tables](examples/time_height.csv). Each time slice may have different height stations. The solver interpolates along y first and then in time. Repeat `--inflow_at y_m,time_s` to query the common inlet without advancing the flow. Batch manifests store the samples under `inflow_samples`. See [inlet conventions](INFLOW_OUTPUT.md#boundary-conditions) for units and precedence.
 
 ## CUDA reactor ensembles
 
@@ -386,7 +400,7 @@ make gpu MECH=gas.cuh
 
 The generator accepts NASA7 species and elementary, three-body, Lindemann and Troe reactions with up to three distinct species per side, excluding the collider. Unknown vibrational spectra use zero modes. The dense implicit solver needs memory proportional to the square of the species count.
 
-Use `--inflow-mass` for mass amounts. Without `--inflow`, the first species has mass fraction one. All four binaries accept `--inflow_Y` with comma-separated mass fractions in header order and `--T1` in kelvin. Custom composition stays fixed across profiles. Run `make gpu` without `MECH` to restore the built-in H₂/air mechanism and its equivalence-ratio controls.
+Use `--inflow-mass` for mass amounts. Without `--inflow`, the first species has mass fraction one. The 2D and 3D solvers accept `--inflow_Y` with comma-separated mass fractions in header order and `--T1` in kelvin. Custom composition stays fixed across profiles. Run `make gpu` without `MECH` to restore the built-in H₂/air mechanism and its equivalence-ratio controls.
 
 ## Compressible cold flow
 

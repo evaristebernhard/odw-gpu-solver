@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -17,10 +18,14 @@ import odw_case as case
 
 
 def fake_solver(cmd, cwd, **kwargs):
+    device = int(cmd[cmd.index('--device') + 1]) if '--device' in cmd else None
     if '--dry_run' in cmd:
-        return subprocess.CompletedProcess(cmd, 0, 'dry_run n_cells=1800 est_mem_mb=1.25\n', '')
+        tag = '' if device is None else f' device_id={device}'
+        return subprocess.CompletedProcess(cmd, 0, 'dry_run n_cells=1800 est_mem_mb=1.25'+tag+'\n', '')
     info = dict(binary=Path(cmd[0]).name, n_cells=1800, steps=13, final_time=3e-8, wall_s=.02,
                 ms_per_step=1000 * .02 / 13, mcups=1.17, est_mem_mb=1.25)
+    if device is not None:
+        info.update(device_id=device, gpu_name=f'Mock GPU {device}', compute_capability='9.0')
     if '--init_only' in cmd:
         info.update(steps=0, final_time=0, ms_per_step=0, mcups=0)
     path = Path(cwd) / cmd[cmd.index('--perf_json') + 1]
@@ -61,6 +66,126 @@ class Cases(unittest.TestCase):
             self.assertEqual(cmd[cmd.index('--max_steps') + 1], '4')
             self.assertEqual(cmd[cmd.index('--chem') + 1], '1')
         self.assertFalse(self.out.exists())
+
+    def test_device_plan(self):
+        spec = ROOT / 'examples/h2_sweep.json'
+        args = ['plan', str(spec), '--devices']
+        with patch('subprocess.run') as solver, contextlib.redirect_stderr(io.StringIO()):
+            for extra in (['1,'], ['1,01'], ['x'], ['4294967296'], ['0', '--backend', 'cpu'],
+                          ['0', '--set', 'device=2']):
+                with self.assertRaises(SystemExit):
+                    case.main(args + extra)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(case.main(args + ['2,0']), 0)
+            jobs = json.loads(out.getvalue())
+            self.assertEqual([j['device_id'] for j in jobs], [2, 0, 2, 0])
+            self.assertTrue(all(j['argv'][-2:] == ['--device', str(j['device_id'])] for j in jobs))
+            solver.assert_not_called()
+
+    def test_independent_gpu_queues(self):
+        # A barrier fails if the runner serializes both devices. A per-device
+        # lock fails if two cases are submitted to the same device at once.
+        spec = ROOT / 'examples/h2_sweep.json'
+        ready = threading.Barrier(2, timeout=10)
+        busy = {d: threading.Lock() for d in (1, 3)}
+        preflights = []
+
+        def gpu(cmd, cwd, **kwargs):
+            device = int(cmd[cmd.index('--device')+1])
+            if '--dry_run' in cmd:
+                preflights.append(device)
+                return fake_solver(cmd, cwd, **kwargs)
+            self.assertEqual(preflights, [3, 1, 3, 1])
+            self.assertTrue(busy[device].acquire(blocking=False))
+            try:
+                ready.wait()
+                return fake_solver(cmd, cwd, **kwargs)
+            finally:
+                busy[device].release()
+
+        with patch('subprocess.run', side_effect=gpu), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(case.main(['run', str(spec), '--devices', '3,1', '--out-dir', str(self.out)]), 0)
+        with (self.out/'summary.csv').open(newline='') as f:
+            rows = sorted(csv.DictReader(f), key=lambda r: r['id'])
+        self.assertEqual([r['device_id'] for r in rows], ['3','1','3','1'])
+        self.assertTrue(all(r['status']=='ok' and r['gpu_name']=='Mock GPU '+r['device_id'] for r in rows))
+        # Rescheduling a completed batch must not claim it ran on the new GPU.
+        previous = self.out
+        for key in ('new', 'again'):
+            target = self.work/key
+            with patch('subprocess.run') as solver, contextlib.redirect_stdout(io.StringIO()):
+                code = case.main(['run', str(spec), '--devices', '0,1', '--recover-from', str(previous),
+                                  '--out-dir', str(target)])
+                solver.assert_not_called()
+            self.assertEqual(code, 0)
+            with (target/'summary.csv').open(newline='') as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual([r['device_id'] for r in rows], ['3','1','3','1'])
+            self.assertTrue(all(r['status']=='reused' for r in rows))
+            previous = target
+
+    def test_device_mismatch(self):
+        spec = ROOT / 'examples/h2_sweep.json'
+        args = ['init', str(spec), '--out-dir', str(self.out), '--devices', '0,1']
+
+        def wrong(cmd, cwd, **kwargs):
+            result = fake_solver(cmd, cwd, **kwargs)
+            if '--dry_run' not in cmd:
+                path = Path(cwd)/'perf.json'
+                data = json.loads(path.read_text())
+                data['device_id'] = 7
+                path.write_text(json.dumps(data))
+            return result
+
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with patch('subprocess.run', return_value=subprocess.CompletedProcess([],0,'dry_run device_id=8','')):
+                with self.assertRaises(SystemExit):
+                    case.main(args)
+            self.assertFalse(self.out.exists())
+            with patch('subprocess.run', side_effect=wrong):
+                self.assertEqual(case.main(args), 1)
+            with (self.out/'summary.csv').open(newline='') as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(all('CUDA device mismatch' in r['error'] for r in rows))
+
+    def test_gpu_queue_stop(self):
+        spec = ROOT / 'examples/h2_sweep.json'
+        for status, keep, count in [('paused', True, 2), ('failed', False, 2), ('failed', True, 4)]:
+            jobs = case.expand(case.load_spec(spec), spec, self.work)
+            case.assign_devices(jobs, '2,0')
+            gate = threading.Barrier(2, timeout=10)
+
+            def finish(job, target):
+                gate.wait()
+                return {'id': job['id'], 'status': status}
+
+            with patch.object(case, 'run_job', side_effect=finish):
+                rows = list(case.run_queue(jobs, self.out, keep))
+            self.assertEqual(sorted(r['id'] for r in rows), [j['id'] for j in jobs[:count]])
+
+    def test_gpu_queue_drains_running_case(self):
+        spec = ROOT / 'examples/h2_sweep.json'
+        jobs = case.expand(case.load_spec(spec), spec, self.work)
+        case.assign_devices(jobs, '0,1')
+        started = threading.Event()
+        finish = threading.Event()
+
+        def gated(job, target):
+            if job['id'] == 'case-0001':
+                self.assertTrue(started.wait(10))
+                return {'id': job['id'], 'status': 'paused'}
+            started.set()
+            self.assertTrue(finish.wait(10))
+            return {'id': job['id'], 'status': 'ok'}
+
+        with patch.object(case, 'run_job', side_effect=gated):
+            stream = case.run_queue(jobs, self.out, keep_going=True)
+            try:
+                self.assertEqual(next(stream), {'id': 'case-0001', 'status': 'paused'})
+            finally:
+                finish.set()
+            self.assertEqual(list(stream), [{'id': 'case-0002', 'status': 'ok'}])
 
     def test_species_history(self):
         spec = dict(solver='odw2d_gpu', options=dict(history_species=True), sweep={})

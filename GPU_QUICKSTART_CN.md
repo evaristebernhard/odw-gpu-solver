@@ -12,17 +12,20 @@ bin=build/cuda
 "$bin/odw0d_gpu" --help
 "$bin/odw2d_gpu" --help
 "$bin/odw3d_gpu" --help
+"$bin/odw2d_gpu" --list_gpus
 ```
 
 默认 `CUDA_ARCH=-arch=native`。如果构建机与运行机使用不同型号的显卡，编译时显式指定目标架构，例如 `CUDA_ARCH=-arch=sm_120`。显存预检和初始化需要可用的 GPU。内存有限时用 `-j1` 串行编译。
 
 ## 2. 零步检查
 
+`--list_gpus` 列出当前进程可见的 CUDA 设备。编号从 0 开始，遵循 `CUDA_VISIBLE_DEVICES`。单个程序加 `--device 0` 选卡。批量算例可用 `--devices 0`，或在多卡机器上用 `--devices 0,1` 轮流分配独立的参数组合，每张卡同时最多跑一个算例。单个流场仍在一张卡上推进。
+
 以下命令都不会进入流场时间循环。`plan` 只列出命令，写代码时没有显卡也能用。`check` 会调用 CUDA 程序检查参数、网格、输入文件和预计显存。`init` 会额外生成初场和请求的诊断文件。
 
 ```bash
 python3 tools/odw_case.py plan examples/h2_sweep.json --bin-dir "$bin"
-python3 tools/odw_case.py check examples/h2_sweep.json --bin-dir "$bin"
+python3 tools/odw_case.py check examples/h2_sweep.json --devices 0 --bin-dir "$bin"
 python3 tools/hfoam_bench.py --suite quick --bin-dir "$bin" --preflight
 ```
 
