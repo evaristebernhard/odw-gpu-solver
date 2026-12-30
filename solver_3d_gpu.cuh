@@ -137,10 +137,10 @@ inline void initialize_grid(Storage& mem, Step& d, const Mesh3D& m, const SimCon
     d.tr = mem.allocate<gpu::Coeff>(n);
     d.flux = mem.allocate<float4>(size_t(nf) * (gpu::FLUX_SIZE / 4));
     if (s.reactions()) {
-        d.taum = mem.allocate<float>(n);
+        if (d.sst && d.cmix > 0) d.taum = mem.allocate<float>(n);
         d.remaining = mem.allocate<double>(n);
         d.stiff = mem.allocate<int>(n);
-        d.hot = mem.allocate<int>(n);
+        if (compact_cuda_sources(s.is_neq)) d.hot = mem.allocate<int>(n);
     }
     d.min_dt = mem.allocate<double>((n + 127) / 128);
 }
@@ -308,19 +308,17 @@ __global__ void gather_3d_kernel(Control* c, bool stage) {
     }
     dst.u[i] = result;
     dst.kw[i] = kw;
-    if (!stage || !d.hot)
+    if (!stage || (!d.hot && !d.taum))
         return;
 
-    if (!needs_cuda_source<true>(mech, d.neq, result.u, 1)) return;
-    float tau = 0;
-    if (d.sst && d.cmix > 0) {
+    if (d.hot && !needs_cuda_source<true>(mech, d.neq, result.u, 1)) return;
+    if (d.taum) {
         double rho = 0;
         #pragma unroll
         for (int s = 0; s < NS; ++s) rho += result.u[s];
-        tau = mixing_time(kw.w / rho, d.cmix);
+        d.taum[i] = mixing_time(kw.w / rho, d.cmix);
     }
-    d.taum[i] = tau;
-    d.hot[atomicAdd(&c->hot, 1)] = i;
+    if (d.hot) d.hot[cuda_list_slot(&c->hot)] = i;
 }
 
 // A successful corrector is required before relaxing the selected grid.
@@ -338,25 +336,26 @@ __global__ void vt_only_3d_kernel(Control* c) {
     if (!valid(state, mech, true) || !isfinite(tv)) mark_bad(&c->bad_chem, i);
 }
 
-// 第一轮处理高温单元，第二轮只补算尚有剩余时间的刚性单元。
+// 第一轮直接遍历有效单元或读取筛选清单，第二轮只补算刚性单元。
 template <bool tier2, bool neq>
 __global__ void __launch_bounds__(128, 4) chemistry_3d_kernel(Control* c) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c->p.done || c->bad_rk || i >= (tier2 ? c->stiff : c->hot))
-        return;
     const Step& d = c->current();
-    int cell = tier2 ? d.stiff[i] : d.hot[i];
+    int count = tier2 ? c->stiff : (d.hot ? c->hot : d.n);
+    if (c->p.done || c->bad_rk || i >= count) return;
+    if (!tier2 && !d.hot && !d.active(i)) return;
+    int cell = tier2 ? d.stiff[i] : (d.hot ? d.hot[i] : i);
     State state = d.next.u[cell];
     double u[NVAR], tv = d.tv[cell];
     pack_chem(state.u, u);
-    float tau = d.taum[cell];
+    float tau = d.taum ? d.taum[cell] : 0.f;
     double rem;
     if constexpr (!tier2) {
         if constexpr (neq)
             advance_vt_cell_v4(mech, vt_meta, d.table, u, c->dt, tv);
         rem = advance_chem_single_substep(mech, u, c->dt, neq, false, tv, tau, d.kmin);
         if (rem > 1.e-18) {
-            int pos = reserve_stiff(&c->stiff);
+            int pos = cuda_list_slot(&c->stiff);
             d.stiff[pos] = cell;
             d.remaining[pos] = rem;
         }

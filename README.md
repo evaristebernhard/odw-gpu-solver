@@ -37,11 +37,11 @@ make gpu CUDA_ARCH=-arch=sm_89 NVCC=/usr/local/cuda/bin/nvcc
 make all
 ```
 
-All four executables support `--help` / `-h`.
+All three CUDA executables support `--help` / `-h`.
 
 The equilibrium (EQ) path recovers the common temperature from energy, including the configured oscillator degeneracies. A cached temperature serves only as a starting guess. The EQ sound speed and heat capacity include vibration. The NEQ sound speed uses the frozen vibrational energy. `check-build` and `check-gpu-build` exercise these inversions over 390 combinations of composition, temperature and starting guess, including 100 K and 30000 K bounds. These numerical bounds do not establish the validity range of a chemistry or transport model.
 
-The default build writes to the source directory. Use a separate `BUILD_DIR` for each mechanism or compiler configuration. For example, `make -j2 BUILD_DIR=build/h2 check-build` puts the CPU programs and unit tests in `build/h2/`. Pass `--bin-dir build/h2` to `tools/odw_case.py` for those binaries. `make BUILD_DIR=build/h2 clean` removes the selected products and generated headers. Use paths without spaces and keep one build configuration per directory during concurrent builds.
+The default build writes to the source directory. Use a separate `BUILD_DIR` for each mechanism or compiler configuration. For example, `make -j2 BUILD_DIR=build/h2 check-gpu-build` puts the CUDA programs and unit tests in `build/h2/`. Pass `--bin-dir build/h2` to `tools/odw_case.py` for those binaries. `make BUILD_DIR=build/h2 clean` removes the selected products and generated headers. Use paths without spaces and keep one build configuration per directory during concurrent builds.
 
 | Target | Scope with the built-in H₂ mechanism |
 | --- | --- |
@@ -50,6 +50,7 @@ The default build writes to the source directory. Use a separate `BUILD_DIR` for
 | `make check-gpu-build` | CUDA-only compilation, GPU unit checks, preflight and zero-step previews |
 | `make check-quick` | CPU setup checks plus inert flow tests of up to 12 steps each |
 | `make check-quick-gpu` | GPU setup plus nonreacting tests of at most 12 steps each, including V-T relaxation |
+| `make check-sources-gpu` | GPU reactor checks and one stationary source update in 0D, 2D and 3D for each condition |
 | `make check` | Also run small CPU reactor, restart and history tests |
 | `make check-gpu` | GPU-only suite including reactive restart and history checks |
 | `make check-gpu-inspect` | Separately build the offline reader and inspect CUDA zero-step checkpoints |
@@ -239,6 +240,8 @@ With `--history_species 1`, both CUDA flow solvers append five columns per speci
 Mass integrates the stored partial density. Dividing it by the decoded mixture density preserves negative fractions for diagnostics. `species_mass_rel_error` is (sum of species masses − mixture mass) / mixture mass. The built-in mechanism also reports `element_H_kg`, `element_O_kg` and `element_N_kg`. A time-dependent balance additionally requires boundary fluxes and any overset exchange.
 
 ### CUDA relaxation without reaction
+
+The first chemical substep directly visits all eligible cells for NEQ and custom mechanisms. The 2D overset mask and the built-in EQ energy prefilter use compact lists. Both flow solvers group warp reservations for the remaining stiff cells. 3D allocates PaSR mixing times only when they are used. `check-gpu-build` covers partial warps and sparse lists without time integration.
 
 Use `--mode neq --chem 1 --vt_only 1` with a mechanism containing vibrational modes. Both CUDA solvers exchange translational/rotational and vibrational energy without applying chemical or PaSR sources. Only vibrational energy and its inversion hint change in this source step. Transport, diffusion and boundaries can still affect the solution. Use `--chem 0` without `--vt_only 1` to disable both processes.
 

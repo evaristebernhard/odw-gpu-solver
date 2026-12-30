@@ -11,13 +11,11 @@
 - `--wedge_x X` 指定底壁起点（m）。沿底边从第一个面中点满足 `x >= X` 的单元开始执行 `--noslip` 设置。此前为无黏对称边界，保留法向速度反射，跳过壁面黏性通量、热通量和 SST 壁面 ω 赋值。默认 `-1e30`，取值 ≤ `-1e20` 时整段为壁面，若没有面满足条件则整段对称。
 - `--top_outflow 0|1` 默认为 `0`，顶边指定来流。设为 `1` 时，顶部虚单元取最后一行的状态，SST 仅在左边界固定入口湍流量。
 
-例如，已有斜坡从 x = 2 mm 开始的 `ramp.xyz` 时，可用以下命令对照两个后端。
+例如，已有斜坡从 x = 2 mm 开始的 `ramp.xyz` 时，可用以下命令预检。
 
 ```bash
-for solver in odw2d_gpu odw2d_cpu; do
-    ./"$solver" --grid ramp.xyz --theta 0 --wedge_x 0.002 --top_outflow 1 \
-        --turb 2 --noslip 1 --pasr 1 --out_fmt tecplot --max_steps 1000 --out "ramp_$solver"
-done
+./odw2d_gpu --grid ramp.xyz --theta 0 --wedge_x 0.002 --top_outflow 1 \
+    --turb 2 --noslip 1 --pasr 1 --out_fmt tecplot --mesh_quality 1 --dry_run 1
 ```
 
 ## 编译和分级检查
@@ -33,6 +31,7 @@ done
 | `make check-gpu-build` | 只构建 CUDA 程序，运行 GPU 单元检查、预检和零步初场 |
 | `make check-quick` | CPU 编译和预检，加上每次最多 12 步、关闭反应的短回归 |
 | `make check-quick-gpu` | GPU 预检，加上每次最多 12 步的无反应短回归，含 V-T 弛豫 |
+| `make check-sources-gpu` | GPU 零维反应器检查，并在零维、二维、三维各做一次相同的静止源项更新 |
 | `make check` | 追加小规模 CPU 反应器、续算和历史记录测试 |
 | `make check-gpu` | 仅 CUDA，追加有反应的断点和历史记录测试 |
 | `make check-gpu-inspect` | 单独编译离线检查工具并读取 CUDA 零步断点 |
@@ -225,6 +224,8 @@ python3 tools/odw_case.py init examples/thermal_inlet.yaml --out-dir runs/inlet-
 - `--dt_max S` 用秒指定时间步上限，仍受 CFL、终止时刻等约束。`--out_fmt none` 停写全场文件，继续保留探针、历史、性能统计和检查点。三维的 `--snap` 仍影响步长。
 
 ## 独立振动温度
+
+GPU 双温和自定义机理直接遍历有效单元。二维重叠网格仍按掩码筛选，内置单温机理仍预筛低温单元。两种维度都按线程束合并刚性单元的入队请求。三维仅在启用 PaSR 混合时间时分配对应数组。`check-gpu-build` 包含稀疏和不满一个线程束的清单检查。
 
 二维和三维 CUDA 求解器支持 `--mode neq --chem 1 --vt_only 1`。该模式只做振动与平动转动能量交换，关闭化学反应和 PaSR 源项。源项保持组分、动量和总能量不变。输运、扩散和边界通量仍可改变单元状态。若也要关闭弛豫，请用 `--chem 0` 并去掉 `--vt_only 1`。必须使用含振动模态的机理。
 

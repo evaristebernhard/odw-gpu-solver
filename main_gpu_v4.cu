@@ -1,7 +1,7 @@
 // 二维 CUDA 求解器入口，组织结构网格上的反应流计算。
 // 从命令行读取网格、来流、物理模型、时间步和输出参数。
 // 各守恒量分量分开连续存储，RK2 对流后按配置推进黏性和扩散项。
-// 筛选高温单元后处理振动弛豫及化学反应，刚性单元另行补步。
+// 双温源项直接处理有效单元，单温简化机理预筛温度，刚性单元另行补步。
 // 设备端累计时间，主机按批次读取统计量、探针和可视化快照。
 #include "chem_step_v4.cuh"
 #include "cuda_sources.cuh"
@@ -227,9 +227,9 @@ __global__ void species_diffusion_kernel(fick::Grid grid, bool neq, double le, c
 }
 
 // 每次处理源项前清空两级计数器，背景和前景依次复用。
-__global__ void reset_counters_kernel(int* active_cnt, int* stiff_cnt) {
+__global__ void reset_counters_kernel(int* active_cnt, int* stiff_cnt, int direct_count) {
     if (threadIdx.x == 0 && blockIdx.x == 0) {
-        *active_cnt = 0;
+        *active_cnt = direct_count;
         *stiff_cnt = 0;
     }
 }
@@ -246,14 +246,7 @@ void build_active_list_kernel(
     const bool is_hot = idx < n && (!iblank_opt || iblank_opt[idx] == 1) &&
                         needs_cuda_source<false>(d_mp, is_neq, U + idx, n);
 
-    unsigned mask = __ballot_sync(0xFFFFFFFFu, is_hot);
-    if (mask == 0) return;
-    int lane = threadIdx.x & 31;
-    int leader = __ffs(mask) - 1;
-    int base = 0;
-    if (lane == leader) base = atomicAdd(active_count, __popc(mask));
-    base = __shfl_sync(0xFFFFFFFFu, base, leader);
-    if (is_hot) active_idx[base + __popc(mask & ((1u << lane) - 1u))] = static_cast<int>(idx);
+    if (is_hot) active_idx[cuda_list_slot(active_count)] = static_cast<int>(idx);
 }
 
 // Relaxation-only runs do not need compaction, PaSR, or a stiff work list.
@@ -287,7 +280,7 @@ void compute_pasr_taum_kernel(
     const int n_active = *d_active_cnt;
     const int stride = gridDim.x * blockDim.x;
     for (int a_it = blockIdx.x * blockDim.x + threadIdx.x; a_it < n_active; a_it += stride) {
-    const std::size_t idx = static_cast<std::size_t>(active_idx[a_it]);
+    const std::size_t idx = active_idx ? active_idx[a_it] : a_it;
     if (!pcfg.enabled || turb_mode <= 0) { d_taum[idx] = 0.0f; continue; }
 
     float rho = 0.0f, cv_r = 0.0f, hf0_r = 0.0f, R_r = 0.0f, species[NS];
@@ -378,10 +371,7 @@ void chem_tier1_gridstride_kernel(
     double dt_g = (*d_dt) * dt_scale;
     int stride = gridDim.x * blockDim.x;
     for (int a = blockIdx.x * blockDim.x + threadIdx.x; a < n_active; a += stride) {
-        // The last group can be a partial warp. Capture the participating
-        // lanes before they diverge into different chemistry paths.
-        const unsigned lanes = __activemask();
-        std::size_t idx = static_cast<std::size_t>(active_idx[a]);
+        std::size_t idx = active_idx ? active_idx[a] : a;
         double dt = use_lts ? (d_dt_cell[idx] * dt_scale) : dt_g;
         double Uc[NVAR];
         #pragma unroll
@@ -392,26 +382,16 @@ void chem_tier1_gridstride_kernel(
         }
         float tau_m = d_taum_opt ? d_taum_opt[idx] : 0.0f;
         double t_rem = advance_chem_single_substep(d_mp, Uc, dt, is_neq, false, tv, tau_m, pasr_kmin);
-        // Failed lanes still participate in the warp ballot below.
         if (!(t_rem >= 0.)) chem_failure2d(failure, int(idx), time, foreground);
         Tv_hint[idx] = tv;
         #pragma unroll
         for (int s = 0; s < NS; ++s) U[static_cast<std::size_t>(s) * n + idx] = Uc[s];
         if (is_neq) U[IDX_RHOEV * n + idx] = Uc[IDX_RHOEV];
 
-        bool need_more = (t_rem > 1e-18);
-        unsigned mask = __ballot_sync(lanes, need_more);
-        if (mask != 0) {
-            int lane = threadIdx.x & 31;
-            int leader = __ffs(mask) - 1;
-            int base = 0;
-            if (lane == leader) base = atomicAdd(stiff_cnt, __popc(mask));
-            base = __shfl_sync(lanes, base, leader);
-            if (need_more) {
-                int pos = base + __popc(mask & ((1u << lane) - 1u));
-                stiff_idx[pos] = static_cast<int>(idx);
-                stiff_trem[pos] = t_rem;
-            }
+        if (t_rem > 1e-18) {
+            int pos = cuda_list_slot(stiff_cnt);
+            stiff_idx[pos] = static_cast<int>(idx);
+            stiff_trem[pos] = t_rem;
         }
     }
 }
@@ -771,7 +751,8 @@ int main(int argc, char** argv) try {
     CK(cudaMalloc(&d_pmax,       n * sizeof(double)));
     if (cfg.chem) CK(cudaMalloc(&d_vt_table, vt.bytes()));
     if (cfg.reactions()) {
-        CK(cudaMalloc(&d_active_idx, n * sizeof(int)));
+        if (compact_cuda_sources(cfg.is_neq, nf != 0))
+            CK(cudaMalloc(&d_active_idx, n * sizeof(int)));
         CK(cudaMalloc(&d_active_cnt, sizeof(int)));
         CK(cudaMalloc(&d_stiff_idx,  n * sizeof(int)));
         CK(cudaMalloc(&d_stiff_trem, n * sizeof(double)));
@@ -998,9 +979,10 @@ int main(int argc, char** argv) try {
                                                      iblank_ptr, d_vt_table, U_ptr, Tv_ptr);
             return;
         }
-        reset_counters_kernel<<<1, 1, 0, stream>>>(d_active_cnt, d_stiff_cnt);
-        build_active_list_kernel<<<blks, 256, 0, stream>>>(
-            n_cells, cfg.is_neq, U_ptr, iblank_ptr, act_idx, d_active_cnt);
+        reset_counters_kernel<<<1, 1, 0, stream>>>(d_active_cnt, d_stiff_cnt, act_idx ? 0 : int(n_cells));
+        if (act_idx)
+            build_active_list_kernel<<<blks, 256, 0, stream>>>(
+                n_cells, cfg.is_neq, U_ptr, iblank_ptr, act_idx, d_active_cnt);
         if (taum_ptr) {
             const SSTDevice& model = foreground ? fg_sst : sst;
             compute_pasr_taum_kernel<<<persistent_blocks, 256, 0, stream>>>(

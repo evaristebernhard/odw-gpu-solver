@@ -9,6 +9,7 @@ odw3d_cpu
 odw3d_checks
 eq_checks_cpu
 eq_checks_gpu
+cuda_worklist
 fick_checks
 *.o
 *.out

@@ -44,7 +44,7 @@ class IsolatedBuild(unittest.TestCase):
 
     def test_check_scopes(self):
         (self.dir / 'tests').mkdir()
-        for name in ('odw3d_checks.cpp', 'eq_checks.cu', 'fick_checks.cpp'):
+        for name in ('odw3d_checks.cpp', 'eq_checks.cu', 'fick_checks.cpp', 'cuda_worklist.cu'):
             (self.dir / 'tests' / name).touch()
         (self.dir / 'tools/odw_inspect.cpp').touch()
         for goal in ([], ['gpu']):
@@ -53,6 +53,10 @@ class IsolatedBuild(unittest.TestCase):
             self.assertIn('main_gpu_v4.cu', build)
             self.assertIn('main_3d_unstruct_gpu.cu', build)
             self.assertNotIn('_cpu', build)
+        sources = self.make('-n', 'check-sources-gpu')
+        self.assertIn('tests/source_gpu_checks.py', sources)
+        self.assertNotIn('history_checks', sources)
+        self.assertNotIn('_cpu', sources)
         for target in ('check-build', 'check-gpu-build', 'check-quick', 'check-quick-gpu', 'check', 'check-gpu'):
             plan = self.make('-n', target)
             gpu = 'gpu' in target
@@ -61,6 +65,7 @@ class IsolatedBuild(unittest.TestCase):
             self.assertEqual('tests/motion_checks.py' in plan, 'build' not in target)
             self.assertEqual('tests/reactor_checks.py' in plan, target == 'check')
             if gpu:
+                self.assertIn('cuda_worklist', plan)
                 self.assertNotIn('_cpu', plan)
                 self.assertNotIn('--backend cpu', plan)
                 self.assertNotIn('odw3d_checks.cpp', plan)

@@ -22,6 +22,12 @@ def preflight(tmp, dim, exe):
         log = run(tmp, exe, args + f'--dry_run 1 --vt_only {enabled}')
         sizes.append(int(re.search(r'est_mem_bytes=(\d+)', log)[1]))
     assert sizes[1] < sizes[0], sizes
+    # Dense NEQ needs just the second-tier index and remaining time.
+    count = int(re.search(r'n_cells=(\d+)', log)[1])
+    assert sizes[0] - sizes[1] == 12*count + (8 if dim == 2 else 0), sizes
+    if dim == 3:
+        pasr = run(tmp, exe, args+'--vt_only 0 --dry_run 1 --turb 2 --pasr 1')
+        assert int(re.search(r'est_mem_bytes=(\d+)', pasr)[1]) == sizes[0] + 4*count
     run(tmp, exe, args + '--init_only 1 --restart_save initial')
     run(tmp, exe, args + '--dry_run 1 --restart_load initial')
     run(tmp, exe, args + '--dry_run 1 --restart_load initial --vt_only 0', 'model or time stepping')

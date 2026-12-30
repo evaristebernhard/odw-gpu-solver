@@ -5,6 +5,9 @@
 #include "point_probe.hpp"
 #include "curvilinear_grid.cuh"
 #include "options_2d.hpp"
+#ifdef __CUDACC__
+#include "cuda_sources.cuh"
+#endif
 
 namespace odw2d {
 struct InitialBuffers2D {
@@ -214,7 +217,10 @@ inline size_t device_bytes2d(const Options2D& o, int nx, int ny, size_t fg, size
     if (fg) bytes += (fg + n) * sizeof(int);
     if (o.pasr.enabled) bytes += (n + fg) * sizeof(float);
     if (c.chem) bytes += table;
-    if (c.reactions()) bytes += 2 * sizeof(int) + (n + fg) * (2 * sizeof(int) + sizeof(double));
+    if (c.reactions()) {
+        bytes += 2 * sizeof(int) + (n + fg) * (sizeof(int) + sizeof(double));
+        if (compact_cuda_sources(c.is_neq, fg != 0)) bytes += (n + fg) * sizeof(int);
+    }
     return bytes;
 }
 #endif

@@ -19,7 +19,7 @@ B := $(if $(filter . ./,$(BUILD_DIR)),,$(patsubst %/,%,$(BUILD_DIR))/)
 export ODW_BIN_DIR := $(abspath $(BUILD_DIR))
 
 FLOW := odw2d_cpu odw2d_gpu odw3d_cpu odw3d_gpu
-PROGRAMS := $(FLOW) odw0d_gpu odw0d_cpu odw_inspect odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks
+PROGRAMS := $(FLOW) odw0d_gpu odw0d_cpu odw_inspect odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks cuda_worklist
 .PHONY: all cpu gpu clean mech FORCE
 all: $(FLOW)
 cpu: odw2d_cpu
@@ -90,6 +90,9 @@ $(B)eq_checks_cpu: tests/eq_checks.cu $(COMMON) flux_hllc_fast.cuh diffusion_fic
 $(B)eq_checks_gpu: tests/eq_checks.cu $(COMMON) flux_hllc_fast.cuh diffusion_fick.cuh $(B).odw-nvcc
 	$(NVCC) $(NVCCFLAGS) $< -o "$@"
 
+$(B)cuda_worklist: tests/cuda_worklist.cu $(COMMON) cuda_sources.cuh $(B).odw-nvcc
+	$(NVCC) $(NVCCFLAGS) $< -o "$@"
+
 $(B)fick_checks: tests/fick_checks.cpp $(ODW2D_HEADERS) $(B).odw-cxx
 	$(CXX) $(CXXFLAGS) -Wno-unknown-pragmas -UNDEBUG $< -o "$@"
 
@@ -102,7 +105,7 @@ clean:
 # These tests assume the built-in H2 mechanism. The mechanism generator has
 # separate tests that build custom targets in temporary directories.
 ifneq ($(strip $(MECH)),)
-ifneq ($(filter check check-gpu check-quick check-quick-gpu check-build check-gpu-build check-reference odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks,$(MAKECMDGOALS)),)
+ifneq ($(filter check check-gpu check-quick check-quick-gpu check-build check-gpu-build check-sources-gpu check-reference odw3d_checks eq_checks_cpu eq_checks_gpu fick_checks cuda_worklist,$(MAKECMDGOALS)),)
 $(error Unset MECH for the built-in H2 checks)
 endif
 endif
@@ -170,18 +173,24 @@ check: check-quick
 	$(PYTHON) tests/restart_checks.py
 	$(PYTHON) tests/history_checks.py
 
+.PHONY: check-sources-gpu
+# Small source checks use one stationary flow step per condition.
+check-sources-gpu: gpu
 check-gpu: check-quick-gpu
+check-gpu check-sources-gpu:
 	$(PYTHON) tests/reactor_gpu_checks.py --reactive
-	$(PYTHON) tests/restart_checks.py --gpu-only
-	$(PYTHON) tests/history_checks.py --gpu-only
+	$(PYTHON) tests/source_gpu_checks.py
+	$(if $(filter check-gpu,$@),$(PYTHON) tests/restart_checks.py --gpu-only)
+	$(if $(filter check-gpu,$@),$(PYTHON) tests/history_checks.py --gpu-only)
 
 .PHONY: check-gpu-build check-gpu-inspect
 check-gpu-inspect: gpu odw_inspect
 	$(PYTHON) tests/inspect_checks.py --backend gpu
 
 # No OpenMP solver, host reactor or host checker in this dependency tree.
-check-gpu-build: gpu eq_checks_gpu
+check-gpu-build: gpu eq_checks_gpu cuda_worklist
 	$(BUILD_DIR)/eq_checks_gpu
+	$(BUILD_DIR)/cuda_worklist
 	$(PYTHON) tests/reactor_gpu_checks.py
 	$(PYTHON) tests/preflight_checks.py --backend gpu
 	$(PYTHON) tests/mesh_quality_checks.py --backend gpu

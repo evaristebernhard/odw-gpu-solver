@@ -1,12 +1,12 @@
 # ODW 3D solver
 
-Run `make all` for the two existing 2D programs and both 3D programs. Use
-`make odw3d_cpu` for an OpenMP-only build. Both 3D executables accept the
-same physical and mesh options. For example,
+Run `make odw3d_gpu` for the 3D CUDA solver or `make -j2 gpu` to include
+the GPU reactor and 2D solver. Check a tetrahedral grid without stepping
+the flow with
 
 ```sh
 ./odw3d_gpu --mesh_type tet --nx 60 --ny 30 --nz 3 --mode neq \
-    --turb 2 --noslip 1 --pasr 1 --tend 5e-6 --snap 5e-6 --out /tmp/wu
+    --turb 2 --noslip 1 --pasr 1 --diff 1 --mesh_quality 1 --dry_run 1
 ```
 
 See [Inflow and snapshots](INFLOW_OUTPUT.md) for spatial and time-dependent profiles,

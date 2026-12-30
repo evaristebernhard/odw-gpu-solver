@@ -2,6 +2,23 @@
 #include "chem_step_v4.cuh"
 
 namespace odw2d {
+// The reduced EQ mechanism can skip cold cells. Other mechanisms and NEQ
+// visit every active cell, so a dense grid needs no first-tier index list.
+ODW_HD bool compact_cuda_sources(bool neq, bool masked = false) {
+    return masked || (!neq && ODW_USE_REDUCED_H2_SOLVER);
+}
+
+// Only threads with a cell to enqueue call this helper. Any participating
+// subset, including a partial last warp, reserves contiguous entries.
+__device__ __forceinline__ int cuda_list_slot(int* count) {
+    const unsigned mask = __activemask();
+    const int lane = threadIdx.x & 31, leader = __ffs(mask) - 1;
+    int start = 0;
+    if (lane == leader) start = atomicAdd(count, __popc(mask));
+    start = __shfl_sync(mask, start, leader);
+    return start + __popc(mask & ((1u << lane) - 1u));
+}
+
 // A temperature test can cull cold equilibrium chemistry. In NEQ the
 // *current* vibrational energy can differ from equilibrium after transport,
 // even if the prescribed inlet had Tv=T. The V-T routine checks both
@@ -9,7 +26,7 @@ namespace odw2d {
 template<bool ThreeD>
 __device__ __forceinline__ bool needs_cuda_source(const MechParams& mp, bool neq,
                                                  const double* u, size_t stride) {
-    if (neq || !ODW_USE_REDUCED_H2_SOLVER) return true;
+    if (!compact_cuda_sources(neq)) return true;
     double rho = 0, cutoff = 0;
     // A conservative lower bound on the energy at the 450 K reaction
     // threshold: omit the positive vibrational contribution and leave slack
