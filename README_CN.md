@@ -85,6 +85,20 @@ python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/prev
 - 可指定 `p`（Pa）、`T`、`Tv`（K）、`Mach`、`theta`（度）和内置机理的 `phi`。每个区域从均匀基准状态独立取默认值，入口剖面保持不变。重叠处最后一个区域生效。默认 Tv 跟随区域 T，显式设置 `--Tv1` 时继承该值。独立 Tv 要求双温机理和 `--mode neq`。
 - 预检分别统计背景、前景网格最终选中的单元数，包含重叠区的几何单元。区域未命中或完全被遮盖会报错。[示例](examples/initial_regions.json) 两个区域分别选中 800 和 200 个单元。续算时保持区域设置及顺序一致，已载入的场值不会再次被区域初始化。
 
+## 离线查看初场与运行结果
+
+```bash
+python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/regions
+python3 tools/odw_report.py runs/regions -o regions.html --title "二维分区初场"
+python3 tools/odw_report.py runs/regions/case-0001 -o points.json --max-cells 0
+```
+
+用浏览器直接打开 HTML，支持中英文切换、点选单元、测点曲线、三维截面数据及批次对比。生成工具只需 Python 标准库，离线页面无需服务器。可传批次目录或单个任务目录。输出文件必须是新文件，后缀为 `.html` 或 `.json`。复用结果默认仅列摘要，提供 `--reused-root` 后还会读取该目录内对应的旧记录。
+
+- 默认读取 `history.csv`、`points.csv`、`surfaces.csv`、`perf.json` 及最新的二维 `flow_*_snapN.dat` 或 `flow_*_init.dat`。用 `--view points --field p_Pa` 指定打开时查看的曲线。
+- 每条序列默认最多 512 个点，保留首尾和分段极值。每个二维区域最多显示 24000 个单元，较大网格按固定步幅抽样，场值保留 9 位有效数字。用 `--max-points` 和 `--max-cells` 调整。后者设为 0 跳过场文件。曲线网格按单元索引排列。三维体场请用 `tools/hfoam_viz.py` 查看 VTK。
+- 可选的 `examples/pressure_pulse.json` 是 11 步无反应压力脉冲回归，用于检查峰值和采样。将首行的 `init` 换成 `run` 并使用此配置和新的输出目录即可推进。零步报告不代表求解性能。
+
 ## v0.3 断点续算、探针与性能统计
 
 四个程序均支持断点续算。续算时保持网格、机理、模型、边界条件及时间推进参数一致。`--tend` 和 `--max_steps` 分别指定累计时间和步数上限。更换 `--out` 前缀可保留之前的快照与探针记录。

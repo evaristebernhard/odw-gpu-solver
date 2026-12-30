@@ -99,6 +99,20 @@ python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/prev
 
 The `init` action runs preflight and exports the starting state with `--init_only 1`. A supplied checkpoint is inspected at its stored time. No step is taken. See [initial field conventions](INFLOW_OUTPUT.md#initial-regions) for the overlap rule, available fields and output names. The [example](examples/initial_regions.json) covers 800 and 200 cells after resolving overlap.
 
+## Offline reports
+
+```bash
+python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/regions
+python3 tools/odw_report.py runs/regions -o regions.html --title "2D initial regions"
+python3 tools/odw_report.py runs/regions/case-0001 -o points.json --max-cells 0
+```
+
+Open the self-contained HTML in a browser to inspect cells, sample traces, surface integrals and batch metrics in Chinese or English. The generator uses the Python standard library. Give it a batch or a single job directory and a new `.html` or `.json` file. By default reused jobs show summaries. Supply `--reused-root` to include old results under that directory.
+
+- Inputs are `history.csv`, `points.csv`, `surfaces.csv`, `perf.json` and the latest 2D `flow_*_snapN.dat` or `flow_*_init.dat`. For a specific chart use e.g. `--view points --field p_Pa`.
+- Each signal retains endpoints and interval extrema, with up to 512 samples by default. Each 2D zone displays up to 24000 regularly sampled cells with 9 significant digits. Adjust `--max-points` and `--max-cells` or skip fields with `--max-cells 0`. Curved grids use logical cell order. For volumetric fields use `tools/hfoam_viz.py` on VTK.
+- [pressure_pulse.json](examples/pressure_pulse.json) provides an optional 11-step inert pressure pulse regression. Use `run` with that file and a fresh directory to exercise peak tracking and point sampling. Zero-step previews do not measure solver throughput.
+
 ## v0.3 restart, probes and performance
 
 All four executables support checkpoints and diagnostics. Keep the same mesh, mechanism, model, boundary conditions and time-stepping options when continuing. `--tend` and `--max_steps` are absolute limits. Use a fresh `--out` prefix to keep earlier snapshots and probe logs.

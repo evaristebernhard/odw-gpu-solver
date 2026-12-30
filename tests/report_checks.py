@@ -1,0 +1,134 @@
+"""Offline reports must preserve extrema and avoid executing or following input metadata."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import odw_report as report
+
+
+class TestReport(unittest.TestCase):
+    def setUp(self):
+        self.out = tempfile.TemporaryDirectory()
+        self.addCleanup(self.out.cleanup)
+        self.base = Path(self.out.name)
+        self.root = self.base / 'batch'
+        self.root.mkdir()
+
+    def test_envelope_preserves_observations(self):
+        for bound in (6, 7, 10, 11, 128, 513):
+            series = report.Envelope(bound)
+            for i in range(5143):
+                y = {1403: -99., 4321: 101.}.get(i, float(i % 13))
+                series.append((i, i/2, y))
+            values = series.samples()
+            self.assertLessEqual(len(values), bound)
+            self.assertEqual(values[0], (0, 0., 0.))
+            self.assertEqual(values[-1][0], 5142)
+            self.assertIn((1403, 701.5, -99.), values)
+            self.assertIn((4321, 2160.5, 101.), values)
+            self.assertEqual(values, sorted(set(values)))
+
+    def test_named_signals_and_blank_patch_fields(self):
+        (self.root / 'history.csv').write_text('step,time_s,mass_kg\n0,0,4\n1,1e-6,3\n')
+        (self.root / 'points.csv').write_text(
+            'step,time_s,name,grid,cell,x_m,y_m,z_m,p_Pa\n'
+            '0,0,first,bg,0,0,0,0,110\n0,0,second,fg,1,1,1,1,120\n'
+            '1,2,first,bg,0,0,1,0,115\n1,2,second,fg,1,1,2,1,200\n')
+        (self.root / 'surfaces.csv').write_text(
+            'step,time_s,kind,name,axis,Fx_N,U_unif\n0,0,patch,test,,7,\n0,0,plane,test,x,,0.85\n')
+        job, = report.collect(self.root)['cases']
+        self.assertEqual(job['points'][1]['values']['p_Pa'][-1], (1, 2., 200.))
+        self.assertEqual(job['history'][0]['n'], 2)
+        self.assertEqual(job['surfaces'][0]['values'], {'Fx_N': [(0, 0., 7.)]})
+        self.assertEqual(job['surfaces'][1]['values'], {'U_unif': [(0, 0., .85)]})
+
+    def test_incomplete_batch_and_reuse(self):
+        old = self.base / 'previous' / 'case-0001'
+        old.mkdir(parents=True)
+        (old / 'history.csv').write_text('step,time_s,T_max_K\n0,0,600\n')
+        case = self.root / 'case-0002'
+        case.mkdir()
+        (case / 'history.csv').write_text('bad partial output')
+        (self.root / 'manifest.json').write_text(json.dumps({
+            'jobs': [{'id': f'case-000{i}', 'sweep': {'phi': i/2}} for i in (1, 2, 3)]}))
+        (self.root / 'summary.csv').write_text(
+            f'id,status,param_phi,result_dir\ncase-0001,reused,0.5,{old}\ncase-0002,failed,1,{case}\n')
+        results = report.collect(self.root)
+        self.assertNotIn(str(old), report.render(results, False))
+        self.assertNotIn('history', results['cases'][0])
+        self.assertEqual([j['status'] for j in results['cases']], ['reused', 'failed', 'pending'])
+        self.assertEqual(results['cases'][2]['params']['phi'], '1.5')
+        self.assertNotIn('history', report.collect(self.root, previous=self.root)['cases'][0])
+        self.assertIn('history', report.collect(self.root, previous=old.parent)['cases'][0])
+
+    def test_invalid_metadata(self):
+        for key in ('../case-0001', 'case-0001/../../', 'unknown'):
+            (self.root / 'summary.csv').write_text(f'id,status\n{key},ok\n')
+            with self.assertRaisesRegex(ValueError, 'case id'):
+                report.collect(self.root)
+
+    def test_initial_view(self):
+        (self.root / 'history.csv').write_text('step,time_s,mass_kg\n0,0,4\n1,1e-6,3\n')
+        data = report.collect(self.root)
+        report.select_view(data, 'history', 'mass_kg')
+        self.assertEqual((data['view'], data['field']), ('history', 'mass_kg'))
+        for args in [(None, 'mass_kg'), ('points', 'mass_kg'), ('history', 'p'), ('cases', None)]:
+            with self.assertRaises(ValueError):
+                report.select_view(data, *args)
+
+    def test_bad_data_rejected(self):
+        for content in ['step,time_s,a,a\n0,0,1,2', 'step,time_s,a\n1,0,nan',
+                        'step,time_s,a\n0,0,2\n0,1,9', 'step,time_s,a\n1,0,1\n2,0,9',
+                        'step,time_s,a\n0,0', 'step,time_s,a\n0,0,1,7', '']:
+            (self.root / 'history.csv').write_text(content)
+            with self.assertRaises(ValueError):
+                report.collect(self.root)
+        with self.assertRaises(ValueError):
+            report.collect(self.root, points=5)
+
+    def test_snapshots(self):
+        def zone(name, nx, ny, offset):
+            return (f'ZONE T="{name}", I={nx}, J={ny}, DATAPACKING=POINT, SOLUTIONTIME=0.125\n' +
+                    ''.join(f'{i%nx} {i//nx} {i+offset}\n' for i in range(nx*ny)))
+        header = 'TITLE = "ODW 2D"\nVARIABLES = "X" "Y" "T"\n'
+        (self.root / 'flow_neq_snap9.dat').write_text('old')
+        selected = self.root / 'flow_neq_snap10.dat'
+        selected.write_text(header + zone('Background', 8, 6, 700) + zone('Foreground_Overset', 2, 2, 400))
+        bg, fg = report.collect(self.root, cells=12)['cases'][0]['zones']
+        self.assertEqual((bg['stride'], bg['time']), (2, .125))
+        self.assertEqual(bg['values']['T'], [700+2*i+16*j for j in range(3) for i in range(4)])
+        self.assertEqual(fg['values']['T'], [400, 401, 402, 403])
+        self.assertEqual(fg['grid'], 'fg')
+        selected.write_text(header + zone('Background', 2, 2, 700).split('1 1 703')[0])
+        with self.assertRaisesRegex(ValueError, 'truncated'):
+            report.collect(self.root)
+        (self.root / 'history.csv').write_text('step,time_s,E_tot_J\n0,0,123\n')
+        self.assertNotIn('zones', report.collect(self.root, cells=0)['cases'][0])
+
+    def test_escape_and_exclusive_output(self):
+        evil = '</script><script>throw 1</script>&'
+        (self.root / 'surfaces.csv').write_text(f'step,time_s,kind,name,axis,area_m2\n0,0,patch,{evil},,0.2\n')
+        target = self.base / 'output.html'
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            args = [str(self.root), '-o', str(target), '--title', evil]
+            self.assertEqual(report.main(args), 0)
+            html = target.read_text(encoding='utf-8')
+            self.assertNotIn(evil, html)
+            payload = json.loads(re.search(r'id="payload">(.*?)</script>', html).group(1))
+            self.assertEqual(payload['title'], evil)
+            self.assertEqual(payload['cases'][0]['surfaces'][0]['name'], evil)
+            self.assertEqual(report.main([str(self.root), '-o', str(target)]), 1)
+            self.assertEqual(target.read_text(encoding='utf-8'), html)
+            out = self.base / 'report.json'
+            self.assertEqual(report.main([str(self.root), '-o', str(out)]), 0)
+            self.assertEqual(json.loads(out.read_text())['cases'], payload['cases'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,27 @@
+{
+  "solver": "odw2d_gpu",
+  "options": {
+    "dx": 0.0001,
+    "mode": "eq",
+    "chem": false,
+    "T1": 600,
+    "Ma1": 1.5,
+    "theta": 0,
+    "inflow_unsteady": "sin",
+    "inflow_freq": 20000000,
+    "inflow_p_amp": 0.2,
+    "dt_max": 5e-9,
+    "max_steps": 11,
+    "tend": 1e-6,
+    "snap": 0,
+    "history_every": 1,
+    "point_probe": [
+      "inlet:0.00005,0.00155",
+      "near:0.00015,0.00155",
+      "interior:0.00035,0.00155"
+    ],
+    "point_every": 1,
+    "restart_every": 4,
+    "out_fmt": "tecplot"
+  }
+}

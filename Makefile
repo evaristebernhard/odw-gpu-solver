@@ -109,6 +109,7 @@ check-inspect: odw_inspect
 
 check-tools:
 	$(PYTHON) tests/case_tool_checks.py
+	$(PYTHON) tests/report_checks.py
 	$(PYTHON) tests/build_checks.py
 	$(PYTHON) tests/sod_checks.py
 
