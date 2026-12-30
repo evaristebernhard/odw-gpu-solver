@@ -58,6 +58,7 @@ ODW2D_HEADERS := $(COMMON) $(FLOW_HEADERS) snapshot_2d.hpp options_2d.hpp reliab
                  flux_hllc_fast.cuh diffusion_fick.cuh curvilinear_grid.cuh \
                  k_omega_sst_gpu.cuh turbulence_pysr_gpu.cuh
 ODW3D_HEADERS := $(COMMON) $(FLOW_HEADERS) reliability_3d.hpp probes_3d.hpp gmsh_reader_3d.hpp \
+                 surface_integral_3d.hpp surface_history_3d.hpp \
                  patch_bc_3d.hpp patch_stats_3d.hpp solver_3d_unstruct.hpp overset_3d.cuh \
                  unstruct_mesh_3d.hpp flux_hllc_3d_unstruct.cuh turb_sst_3d_unstruct.cuh tecplot_mesh_3d.hpp
 
@@ -112,6 +113,7 @@ check-build: odw0d_cpu odw2d_cpu odw3d_cpu odw3d_checks check-tools
 	$(PYTHON) tests/control_checks.py
 	$(PYTHON) tests/initial_checks.py
 	$(PYTHON) tests/point_checks.py
+	$(PYTHON) tests/surface_checks.py
 	$(PYTHON) tools/odw_case.py check examples/h2_sweep.json --backend cpu --bin-dir "$(BUILD_DIR)"
 	$(BUILD_DIR)/odw3d_cpu --nx 12 --ny 6 --nz 2 --mode neq --inflow_csv examples/thermal_inlet.csv --dry_run 1
 
@@ -125,6 +127,8 @@ check check-gpu: check-build
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/control_checks.py --advance --backend gpu)
 	$(PYTHON) tests/batch_checks.py
 	$(if $(filter check-gpu,$@),$(PYTHON) tests/batch_checks.py --backend gpu)
+	$(PYTHON) tests/surface_checks.py --advance
+	$(if $(filter check-gpu,$@),$(PYTHON) tests/surface_checks.py --advance --backend gpu)
 
 check-gpu: check-gpu-build
 
@@ -134,6 +138,7 @@ check-gpu-build: odw2d_gpu odw3d_gpu check-build
 	$(PYTHON) tests/control_checks.py --backend gpu
 	$(PYTHON) tests/initial_checks.py --backend gpu
 	$(PYTHON) tests/point_checks.py --backend gpu
+	$(PYTHON) tests/surface_checks.py --backend gpu
 
 check-reference: odw0d_cpu
 	$(PYTHON) tests/cantera_checks.py

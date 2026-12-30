@@ -127,6 +127,21 @@ python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/prev
 - 起始状态、每个采样步和末步都会输出。默认间隔为 100 个累计背景步，和全场历史、断点保存的间隔互相独立。续算时跳过内部重算的旧步。CUDA 只复制选中单元的采样结果。
 - 算例文件用 `point_probe` 列表，批量工具自动生成 `points.csv` 并在预检清单里保留测点映射。见[二维示例](examples/initial_regions.json)和[三维示例](examples/thermal_inlet.yaml)。
 
+## 三维边界和截面时间序列
+
+```bash
+./odw3d_cpu --nx 12 --ny 6 --nz 4 --init_only 1 --out_fmt none \
+  --surface_csv surfaces.csv --surface_every 5 --wall_forces 1 \
+  --plane_probe throat:x=0.003 --plane_probe span:z=0.0002
+python3 tools/odw_case.py init examples/thermal_inlet.yaml --out-dir runs/inlet-preview
+```
+
+三维 CPU 和 GPU 程序在初始或读入状态、每 N 个累计背景步（默认 100）和结束时采样。每个边界分区、每个命名截面各占一行。算例文件中设置 `surface_every` 会自动生成 `surfaces.csv`。截面名需唯一。`--dry_run 1` 检查截面是否与网格相交并报告所需单元数，不写文件。
+
+- `kind` 区分截面 `plane` 和边界 `patch`。每行包含时刻、面积、有符号质量流率，以及按面积平均的静压、总压、马赫数、平动温度和各组分质量分数。`mdot_<组分>_kg_s` 对局部质量分数与有符号质量通量的乘积积分，不含分子扩散。总压按当地声速和当地比热比近似计算。
+- 截面固定在实验室坐标系，沿坐标轴正向为正，另给速度均匀度 `U_unif`。边界按相对网格的向外流量计正。启用 `--wall_forces 1` 后，壁面行还会输出压力载荷 `Fx_N` 至 `Fz_N` 和切向黏性力估计 `Fvx_N` 至 `Fvz_N`。不适用的列留空。
+- 重叠网格统计使用包含插值单元的背景场。GPU 分块回传所需单元。静止截面复用相交面积，运动网格上的固定 y 截面须一直与网格相交。这些量由当前已接受的解计算，用于瞬时诊断。严格的时间积分守恒检查还需要各阶段的数值通量。
+
 ## 运行历史与统一来流参数
 
 二维和三维 CPU、GPU 程序均支持 `--Ma1`（非负马赫数）、`--p1`（静压，Pa）、`--T1` 和 `--theta`。长算例可减少全场快照，另存一份可实时读取的 CSV。

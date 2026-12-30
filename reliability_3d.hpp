@@ -128,15 +128,14 @@ inline void diagnostics3d(const Options& o, const Mesh3D& m, const MechParams& m
                 v[IDX3_RHOE]);
     }
     if (s.run.conservation) sum.print(final ? "final" : "initial");
-    if (!final || (!o.forces && o.probes.empty())) return;
+    if (!final || !s.run.surface_csv.empty() || (!o.forces && o.probes.empty())) return;
     vector<Primitive> cells(m.ncells);
     vector<double> hints(m.ncells);
     mem.download(hints.data(), d.tv, m.ncells);
     for (int i = 0; i < m.ncells; ++i)
         cells[i] = decode(mp, u[i], {}, d.neq, hints[i], a);
     if (o.forces) wall_forces(m, cells, {0., eval_mesh_vy(s, time), 0.});
-    double freq = 6.28318530717958647692 * s.move_freq;
-    double dy = s.move_vy * time + (freq > 0 ? s.move_amp * (1. - cos(freq * time)) / freq : 0.);
+    double dy = mesh_displacement(s, time);
     for (const auto& probe : o.probes)
         probe.report(m, cells, mp, d.neq, dy);
 }

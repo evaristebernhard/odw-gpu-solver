@@ -1,16 +1,13 @@
 #pragma once
 #include "patch_bc_3d.hpp"
+#include "surface_integral_3d.hpp"
 
 namespace odw3d {
 // Evaluate the accepted state, never stale predictor fluxes or a speculative GPU stage.
-inline void patch_summary(const Mesh3D& m, const PatchLayout& layout, const SimConfig& s,
-                          const MechParams& mp, const Primitive& inlet, double time,
-                          const vector<State>& state, const vector<double>& tv) {
+template<class Cell>
+inline vector<SurfaceIntegral> patch_totals(const Mesh3D& m, const PatchLayout& layout, const SimConfig& s,
+                                            const MechParams& mp, const Primitive& inlet, double time, Cell cell) {
     Vec mesh{0., eval_mesh_vy(s, time), 0.};
-    auto cell = [&](int i) {
-        double a, hint = tv[i];
-        return decode(mp, state[i], {}, s.is_neq, hint, a);
-    };
     vector<Primitive> prescribed(layout.faces.size());
     for (const auto& r : layout.ranges) {
         double mean_p = 0.;
@@ -24,8 +21,7 @@ inline void patch_summary(const Mesh3D& m, const PatchLayout& layout, const SimC
             prescribed[j] = patch_state(mp, s.is_neq, cell(f.cell), inlet, r, f, mesh, mean_p);
         }
     }
-    struct Totals { double area, mass, p, pt, mach; };
-    vector<Totals> totals(m.patch_names.size());
+    vector<SurfaceIntegral> totals(m.patch_names.size());
     for (int f = 0; f < m.nfaces; ++f) {
         if (m.neighbour[f] >= 0) continue;
         auto& t = totals[m.patch[f]];
@@ -50,21 +46,17 @@ inline void patch_summary(const Mesh3D& m, const PatchLayout& layout, const SimC
             mass = 0.;
             q.velocity(m.bc_type[f] == NoSlip ? mesh : q.velocity() - n * dot(q.velocity() - mesh, n));
         } else mass = q.q[Rho] * dot(q.velocity() - mesh, n);
-        double sound = gas(mp, q, s.is_neq).a;
-        double gamma = sound * sound * q.q[Rho] / q.q[P];
-        double mach = norm(q.velocity() - mesh) / sound;
-        double pt = q.q[P] * pow(1. + 0.5 * (gamma - 1.) * mach * mach, gamma / (gamma - 1.));
-        double area = m.Sf[f];
-        t.area += area;
-        t.mass += mass * area;
-        t.p += q.q[P] * area;
-        t.pt += pt * area;
-        t.mach += mach * area;
+        t.add(q, m.Sf[f], mass, norm(q.velocity() - mesh), gas(mp, q, s.is_neq).a);
     }
+    return totals;
+}
+
+inline void report_patches(const Mesh3D& m, const SimConfig& s, const vector<SurfaceIntegral>& totals) {
     std::cout << "Patch summary (area m^2, mdot kg/s outward, p_avg and pt_avg Pa)\n";
     double incoming = 0, outgoing = 0;
     for (size_t id = 0; id < totals.size(); ++id) {
         const auto& t = totals[id];
+        if (!t.area) continue;
         incoming += std::max(0., -t.mass);
         outgoing += std::max(0., t.mass);
         std::cout << "patch=" << m.patch_names[id] << " area=" << t.area << " mdot=" << t.mass
@@ -76,5 +68,14 @@ inline void patch_summary(const Mesh3D& m, const PatchLayout& layout, const SimC
         std::cout << "boundary_mass_imbalance_pct=" << (scale ? 100 * (outgoing - incoming) / scale : 0.)
                   << '\n';
     }
+}
+inline void patch_summary(const Mesh3D& m, const PatchLayout& layout, const SimConfig& s,
+                          const MechParams& mp, const Primitive& inlet, double time,
+                          const vector<State>& state, const vector<double>& tv) {
+    auto cell = [&](int i) {
+        double a, hint = tv[i];
+        return decode(mp, state[i], {}, s.is_neq, hint, a);
+    };
+    report_patches(m, s, patch_totals(m, layout, s, mp, inlet, time, cell));
 }
 } // namespace odw3d

@@ -71,6 +71,7 @@ class Cases(unittest.TestCase):
         job, = case.expand(case.load_spec(path), path, ROOT)
         cmd = job['argv']
         self.assertEqual(cmd.count('--plane_probe'), 2)
+        self.assertEqual(cmd[cmd.index('--surface_csv') + 1], 'surfaces.csv')
         self.assertEqual(Path(cmd[cmd.index('--inflow_csv') + 1]), path.with_suffix('.csv'))
         bad = self.spec.with_suffix('.yaml')
         bad.write_text('solver: odw2d_cpu\noptions:\n  dx: 1\n  dx: 2\n')

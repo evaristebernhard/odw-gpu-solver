@@ -31,6 +31,7 @@ inline int print_help(const char* program, bool three_d) {
                      "  --Lx X --Ly Y --Lz Z  计算域尺寸，默认 0.006×0.003×0.0004\n"
                      "  --mesh_type gmsh --mesh_file 文件   Gmsh 4.1 ASCII\n"
                      "  --bc patch:type[:k=v,...] --bc_file 文件 --patch_stats 0|1\n"
+                     "  --surface_csv 文件 --surface_every N   记录各边界和截面，默认每 100 步\n"
                      "  --wall_forces 0|1 --plane_probe name:x=coord\n"
                      "  --msh 文件            Gmsh 2.2 ASCII\n"
                      "  --polymesh 目录       OpenFOAM 串行 ASCII polyMesh\n"

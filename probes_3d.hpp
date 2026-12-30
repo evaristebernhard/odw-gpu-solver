@@ -1,8 +1,14 @@
 #pragma once
 #include "turb_sst_3d_unstruct.cuh"
 #include "odw2d_common.hpp"
+#include "surface_integral_3d.hpp"
 
 namespace odw3d {
+inline double mesh_displacement(const SimConfig& s, double time) {
+    const double freq = 6.28318530717958647692 * s.move_freq;
+    return s.move_vy * time + (freq > 0 ? s.move_amp * (1. - cos(freq * time)) / freq : 0.);
+}
+
 struct PlaneProbe {
     string name;
     int axis;
@@ -59,48 +65,54 @@ struct PlaneProbe {
         return below && above ? std::max(0., result) : 0.;
     }
 
+    using Cuts = vector<std::pair<int, double>>;
+    Cuts cuts(const Mesh3D& m, double dy) const {
+        const double cut = coordinate - (axis == 1 ? dy : 0.);
+        // Use the interior trace at the lower end of the mesh.
+        const bool lower =
+            std::none_of(m.points.begin(), m.points.end(), [&](Vec v) { return v.axis(axis) < cut; });
+        Cuts result;
+        for (int i = 0; i < m.ncells; ++i) {
+            const double weight = area(m, i, cut, lower ? -1. : 1.);
+            if (weight > 0) result.emplace_back(i, weight);
+        }
+        if (result.empty()) throw std::runtime_error("--plane_probe does not intersect mesh: " + name);
+        return result;
+    }
+    template<class Cell>
+    SurfaceIntegral integrate(const Cuts& weights, const MechParams& mp, bool neq, Cell cell) const {
+        SurfaceIntegral result;
+        for (const auto& item : weights) {
+            const auto& q = cell(item.first);
+            Vec v = q.velocity();
+            result.add(q, item.second, q.q[Rho] * v.axis(axis), norm(v), gas(mp, q, neq).a);
+        }
+        return result;
+    }
+    void report(const SurfaceIntegral& values) const {
+        std::cout << "plane_probe=" << name << " axis=" << "xyz"[axis] << " coord=" << coordinate
+                  << " area=" << values.area << " mdot=" << values.mass << " p_avg=" << values.p / values.area
+                  << " pt_avg=" << values.pt / values.area << " Ma_avg=" << values.mach / values.area
+                  << " U_unif=" << values.uniformity() << '\n';
+    }
     void report(const Mesh3D& m, const vector<Primitive>& cells, const MechParams& mp, bool neq,
                 double dy) const {
-        double cut = coordinate - (axis == 1 ? dy : 0.);
-        // Use the interior trace at the lower end of the mesh.
-        bool lower =
-            std::none_of(m.points.begin(), m.points.end(), [&](Vec v) { return v.axis(axis) < cut; });
-        double total = 0, mdot = 0, pressure = 0, pt = 0, mach = 0, mean = 0, variance = 0;
-        for (int i = 0; i < m.ncells; ++i) {
-            double weight = area(m, i, cut, lower ? -1. : 1.);
-            if (!weight) continue;
-            const auto& q = cells[i];
-            Vec v = q.velocity();
-            double speed = norm(v), a = gas(mp, q, neq).a, ma = speed / a;
-            double gamma = a * a * q.q[Rho] / q.q[P];
-            total += weight;
-            mdot += weight * q.q[Rho] * v.axis(axis);
-            pressure += weight * q.q[P];
-            pt += weight * q.q[P] * pow(1. + 0.5 * (gamma - 1.) * ma * ma, gamma / (gamma - 1.));
-            mach += weight * ma;
-            double delta = speed - mean;
-            mean += delta * weight / total;
-            variance += weight * delta * (speed - mean);
-        }
-        if (!total) throw std::runtime_error("--plane_probe does not intersect mesh: " + name);
-        double uniform = mean ? 1. - sqrt(std::max(0., variance / total)) / (2. * mean) : 1.;
-        std::cout << "plane_probe=" << name << " axis=" << "xyz"[axis] << " coord=" << coordinate
-                  << " area=" << total << " mdot=" << mdot << " p_avg=" << pressure / total
-                  << " pt_avg=" << pt / total << " Ma_avg=" << mach / total << " U_unif=" << uniform << '\n';
+        report(integrate(cuts(m, dy), mp, neq, [&](int i) -> const Primitive& { return cells[i]; }));
     }
 };
 
-inline void wall_forces(const Mesh3D& m, const vector<Primitive>& cells, Vec motion) {
-    struct Forces {
-        Vec pressure{}, shear{};
-        double area = 0;
-    };
-    vector<Forces> sums(m.patch_names.size());
+struct WallLoad {
+    Vec pressure{}, shear{};
+    double area = 0;
+};
+template<class Cell>
+inline vector<WallLoad> wall_loads(const Mesh3D& m, Cell cell, Vec motion) {
+    vector<WallLoad> sums(m.patch_names.size());
     for (int f = 0; f < m.nfaces; ++f) {
         if (m.bc_type[f] != Slip && m.bc_type[f] != NoSlip) continue;
         auto& sum = sums[m.patch[f]];
         int i = m.owner[f];
-        const auto& q = cells[i];
+        const auto& q = cell(i);
         Vec normal = m.normal(f);
         sum.area += m.Sf[f];
         sum.pressure = sum.pressure + normal * (m.Sf[f] * q.q[P]);
@@ -112,6 +124,9 @@ inline void wall_forces(const Mesh3D& m, const vector<Primitive>& cells, Vec mot
             sum.shear = sum.shear + tangent * (sutherland(q.q[Temp]) * m.Sf[f] / distance);
         }
     }
+    return sums;
+}
+inline void report_wall_loads(const Mesh3D& m, const vector<WallLoad>& sums) {
     for (size_t j = 0; j < sums.size(); ++j) {
         auto& f = sums[j];
         if (!f.area) continue;
@@ -119,5 +134,8 @@ inline void wall_forces(const Mesh3D& m, const vector<Primitive>& cells, Vec mot
                   << " Fy=" << f.pressure.y << " Fz=" << f.pressure.z << " Fvx=" << f.shear.x
                   << " Fvy=" << f.shear.y << " Fvz=" << f.shear.z << '\n';
     }
+}
+inline void wall_forces(const Mesh3D& m, const vector<Primitive>& cells, Vec motion) {
+    report_wall_loads(m, wall_loads(m, [&](int i) -> const Primitive& { return cells[i]; }, motion));
 }
 } // namespace odw3d

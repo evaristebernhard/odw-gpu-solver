@@ -140,6 +140,21 @@ Use `name:x,y,z` in 3D. Coordinates and the optional maximum distance are in met
 
 The first and last states are always included. The default interval is 100 accepted background steps, independent of the history and checkpoint intervals. Replayed steps are skipped. The case runner accepts a `point_probe` list and generates `points.csv`. See the [2D](examples/initial_regions.json) and [3D](examples/thermal_inlet.yaml) examples.
 
+## 3D boundary and section histories
+
+```bash
+./odw3d_cpu --nx 12 --ny 6 --nz 4 --init_only 1 --out_fmt none \
+  --surface_csv surfaces.csv --surface_every 5 --wall_forces 1 \
+  --plane_probe throat:x=0.003 --plane_probe span:z=0.0002
+python3 tools/odw_case.py init examples/thermal_inlet.yaml --out-dir runs/inlet-preview
+```
+
+Both 3D solvers write a row per boundary patch and named plane at the initial or loaded state, then every N accepted background steps (default 100) and at the end. The case runner enables `surfaces.csv` when `surface_every` is present. Use unique plane names. `--dry_run 1` checks the cuts and reports how many cells are needed without creating the CSV.
+
+- `kind` distinguishes `plane` and `patch`. Each row has time, area, signed mass flow, area-averaged pressure, total pressure, Mach, translational temperature and species mass fractions. `mdot_<species>_kg_s` is the integral of local mass fraction times the signed bulk mass flux, excluding diffusion. Total pressure uses the local sound speed and a frozen local heat-capacity ratio.
+- Fixed laboratory planes use positive-axis flow and report speed uniformity `U_unif`. Patches use outward flow relative to the moving mesh. With `--wall_forces 1`, wall patches include pressure loads `Fx_N` through `Fz_N` and shear estimates `Fvx_N` through `Fvz_N`. Inapplicable fields are empty.
+- Overset diagnostics use the background representation including its interpolated cells. The GPU gathers only the required cells in bounded blocks. Areas are cached for stationary cuts. A fixed y-plane on a moving mesh must continue intersecting the domain. These instantaneous measurements use the accepted state and need not close a time-integrated conservation budget.
+
 ## Run history and uniform initial conditions
 
 All four flow binaries accept `--Ma1` (nonnegative Mach number) and `--p1` (positive static pressure in Pa) in addition to `--T1`, `--theta` and mixture controls. To monitor a run without writing a flow snapshot every few steps, use

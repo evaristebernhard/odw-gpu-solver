@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SOLVERS = {f'odw{d}d_{b}' for d in (2, 3) for b in ('cpu', 'gpu')}
 FILES = {'grid', 'inflow_csv', 'msh', 'mesh_file', 'polymesh', 'bc_file', 'restart_load'}
 REPEAT = {'bc', 'bc_file', 'plane_probe', 'point_probe', 'init_box'}
-MANAGED = {'out', 'perf_json', 'history_csv', 'point_csv', 'restart_save', 'dry_run', 'init_only', 'help'}
+MANAGED = {'out', 'perf_json', 'history_csv', 'point_csv', 'surface_csv', 'restart_save',
+           'dry_run', 'init_only', 'help'}
 METRICS = ('n_cells', 'steps', 'final_time', 'wall_s', 'ms_per_step', 'mcups', 'est_mem_mb')
 PROGRESS = ('loaded_step', 'final_step', 'stop_reason')
 PAUSE_REASONS = {'stop_file', 'wall_limit_s'}
@@ -242,6 +243,8 @@ def expand(spec, case, binaries, overrides=(), backend=None, previous=None):
             argv += ['--history_csv', 'history.csv']
         if 'point_probe' in params:
             argv += ['--point_csv', 'points.csv']
+        if 'surface_every' in params:
+            argv += ['--surface_csv', 'surfaces.csv']
         if {'restart_every', 'stop_file', 'wall_limit_s'} & params.keys():
             argv += ['--restart_save', 'state.odwrst']
         jobs.append({'id': name, 'sweep': varied, 'argv': argv})
@@ -266,7 +269,8 @@ def preflight(jobs):
             if not line:
                 raise ValueError(f"{job['id']}: binary did not report a dry run")
             job['preflight'] = line
-            for prefix, key in (('init_box=', 'initial_regions'), ('point_probe=', 'probes')):
+            for prefix, key in (('init_box=', 'initial_regions'), ('point_probe=', 'probes'),
+                                ('surface_cells=', 'surfaces')):
                 matches = [x for x in p.stdout.splitlines() if x.startswith(prefix)]
                 if matches:
                     job[key] = matches

@@ -78,6 +78,10 @@ inline Options parse(int argc, char** argv) {
             o.forces = value == "1";
         } else if (key == "--plane_probe")
             o.probes.emplace_back(value);
+        else if (key == "--surface_csv")
+            s.run.surface_csv = value;
+        else if (key == "--surface_every")
+            s.run.surface_every = reliability::Options::interval(key, value);
         else if (key == "--mesh_type")
             o.kind = value;
         else if (key == "--mesh_file")
@@ -715,6 +719,7 @@ inline void overset3d_interp_fg_to_bg(const Step& fg, const Step& bg, const Dono
 
 } // namespace odw3d
 #include "reliability_3d.hpp"
+#include "surface_history_3d.hpp"
 namespace odw3d {
 // Insert the spanwise momentum slot before total and vibrational energy.
 inline State planar_state(const double* u) {
@@ -863,6 +868,7 @@ inline int solve(const Options& o) {
         if (o.ov.enabled) apply_boxes_3d(field, ov.fg, fg, true, check_only, kw, rho);
         field.report();
     }
+    SurfaceHistory surfaces(o, m, mem, cp.current.time);
     reliability::PointLog points(s.run, 3);
     if (points.enabled()) {
         auto locate = [&](const Mesh3D& grid, const vector<int>& mask, bool foreground) {
@@ -886,10 +892,10 @@ inline int solve(const Options& o) {
         if (endpoint || s.run.history_due(step))
             log.sample(step, time, History3D{d.base.u, d.tv, volume, &mp, d.neq});
         if (points.enabled() && (endpoint || s.run.point_due(step))) {
-            const double freq = 6.28318530717958647692 * s.move_freq;
-            const double dy = s.move_vy * time + (freq > 0 ? s.move_amp * (1. - cos(freq * time)) / freq : 0.);
+            const double dy = mesh_displacement(s, time);
             points.sample(step, time, dy, Points3D{d.base.u, fg.base.u, d.tv, fg.tv, &mp, d.neq});
         }
+        if (endpoint || s.run.surface_due(step)) surfaces.sample(layout, mp, d, step, time);
     };
     auto transfer = [&](restart::Frame& f, bool load, bool history = false) {
         transfer3d(f, cp.layout.count(), load, history, d, fg, m, ov, time, step);
@@ -988,11 +994,12 @@ inline int solve(const Options& o) {
             next_snap += s.snap_interval;
             if (s.write_fields()) {
                 const auto suffix = o.ov.enabled ? "_snap" + std::to_string(++snap) : "_" + std::to_string(step);
-                write_snapshot(suffix, final_step && show_patches);
+                write_snapshot(suffix, final_step && show_patches && !surfaces.enabled());
             }
         }
     }
-    if ((step == first || !s.write_fields()) && show_patches) {
+    if (surfaces.enabled()) surfaces.report(show_patches);
+    else if ((step == first || !s.write_fields()) && show_patches) {
         vector<State> state(m.ncells);
         vector<double> hints(m.ncells);
         mem.download(state.data(), d.base.u, m.ncells);
@@ -1000,7 +1007,7 @@ inline int solve(const Options& o) {
         patch_summary(m, layout, s, mp, d.inlet, time, state, hints);
     }
     const double wall_s = std::chrono::duration<double>(Clock::now() - wall_start).count();
-    if (s.run.conservation || o.forces || !o.probes.empty())
+    if (s.run.conservation || (!surfaces.enabled() && (o.forces || !o.probes.empty())))
         diagnostics3d(o, m, mp, mem, d, step, time, true);
     if (!s.run.save.empty()) checkpoint();
     perf.write(s.run.perf, step - first, time, wall_s,

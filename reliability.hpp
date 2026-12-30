@@ -19,10 +19,10 @@
 
 namespace reliability {
 struct Options {
-    std::string save, load, perf, history, point_csv, stop_file;
+    std::string save, load, perf, history, point_csv, stop_file, surface_csv;
     std::vector<std::string> inputs, point_specs;
     bool dry = false, init_only = false, conservation = false;
-    int restart_every = 0, history_every = 0, point_every = 0;
+    int restart_every = 0, history_every = 0, point_every = 0, surface_every = 0;
     double point_max_dist = 0, wall_limit_s = 0;
 
     static int interval(const std::string& key, const std::string& value) {
@@ -44,13 +44,15 @@ struct Options {
     }
     int sample_interval() const { return history.empty() ? 0 : (history_every ? history_every : 100); }
     int point_interval() const { return point_specs.empty() ? 0 : (point_every ? point_every : 100); }
+    int surface_interval() const { return surface_csv.empty() ? 0 : (surface_every ? surface_every : 100); }
     bool history_due(int step) const { return !history.empty() && step % sample_interval() == 0; }
     bool point_due(int step) const { return !point_specs.empty() && step % point_interval() == 0; }
-    bool sample_due(int step) const { return history_due(step) || point_due(step); }
+    bool surface_due(int step) const { return !surface_csv.empty() && step % surface_interval() == 0; }
+    bool sample_due(int step) const { return history_due(step) || point_due(step) || surface_due(step); }
     // A step boundary can stop a graph batch without modifying the numerical dt.
     int next_event(int step) const {
         int distance = INT_MAX - step;
-        for (int n : {restart_every, sample_interval(), point_interval()})
+        for (int n : {restart_every, sample_interval(), point_interval(), surface_interval()})
             if (n) distance = std::min(distance, n - step % n);
         return step + distance;
     }
@@ -64,7 +66,8 @@ struct Options {
             throw std::invalid_argument("conflicting file paths: " + a + " and " + b);
     }
     void separate_output(const std::string& path) const {
-        for (const auto* file : {&load, &save, &perf, &history, &point_csv, &stop_file}) distinct(*file, path);
+        for (const auto* file : {&load, &save, &perf, &history, &point_csv, &stop_file, &surface_csv})
+            distinct(*file, path);
         for (const auto& input : inputs) distinct(input, path);
     }
     // Reserve the numeric series before opening any output. Individual
@@ -83,7 +86,7 @@ struct Options {
                 fs::weakly_canonical(fs::absolute(stem).parent_path()))
                 throw std::invalid_argument("conflicting file paths: " + path + " matches snapshot series");
         };
-        for (const auto* file : {&load, &save, &perf, &history, &point_csv, &stop_file}) check(*file);
+        for (const auto* file : {&load, &save, &perf, &history, &point_csv, &stop_file, &surface_csv}) check(*file);
         for (const auto& input : inputs) check(input);
     }
     void validate() const {
@@ -91,6 +94,8 @@ struct Options {
             throw std::invalid_argument("--restart_every requires --restart_save");
         if (history_every && history.empty())
             throw std::invalid_argument("--history_every requires --history_csv");
+        if (surface_every && surface_csv.empty())
+            throw std::invalid_argument("--surface_every requires --surface_csv");
         if (point_specs.empty() && (!point_csv.empty() || point_every || point_max_dist))
             throw std::invalid_argument("point output options require --point_probe");
         if (!point_specs.empty() && point_csv.empty())
@@ -101,13 +106,15 @@ struct Options {
         distinct(history, save);
         distinct(history, perf);
         for (const auto* file : {&load, &save, &perf, &history}) distinct(point_csv, *file);
+        for (const auto* file : {&load, &save, &perf, &history, &point_csv, &stop_file})
+            distinct(surface_csv, *file);
         if (!stop_file.empty()) {
             stop_requested();
             for (const auto* file : {&load, &save, &perf, &history, &point_csv}) distinct(stop_file, *file);
             for (const auto& input : inputs) distinct(stop_file, input);
         }
         for (const auto& input : inputs)
-            for (const auto* out : {&save, &perf, &history, &point_csv}) distinct(input, *out);
+            for (const auto* out : {&save, &perf, &history, &point_csv, &surface_csv}) distinct(input, *out);
     }
 
     bool parse(const std::string& key, const std::string& value) {
