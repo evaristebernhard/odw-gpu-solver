@@ -48,12 +48,17 @@ def exercise(tmp, dim, args, fill, *, self_test=False, fault='', error=None):
     assert not proc.returncode and not damaged, diagnostic
     perf = json.loads((tmp/'perf.json').read_text())
     assert perf['steps'] == (0 if '--init_only' in args else 1), diagnostic
-    keys = ('n_cells', 'chem_forced', 'chem_preview', 'final_step', 'final_time', 'mesh_quality')
+    keys = ('n_cells', 'chem_forced', 'chem_preview', 'final_step', 'final_time', 'mesh_quality',
+            'snapshot_transfers')
     metrics = {k: perf.get(k) for k in keys}
     assert metrics['chem_preview'] and metrics['final_step'] == perf['steps']
     names = ['rates.csv'] if not dim else ['points.csv', 'history.csv', 'heat.csv', 'state.odwrst']
     if '--heat_field 1' in args:
-        names.append('preview_neq_init.vtk' if dim == 2 else 'preview_init.vtk')
+        vtk = sorted(tmp.glob('*.vtk'))
+        dat = sorted(tmp.glob('*.dat'))
+        assert len(vtk) == (2 if '--overset 1' in args else 1)
+        assert len(dat) == int('--out_fmt both' in args)
+        names.extend(path.name for path in vtk+dat)
     if '--surface_csv' in args:
         names.append('surface.csv')
     outputs = {name: (tmp/name).read_bytes() for name in names}
@@ -71,6 +76,7 @@ def compare(dim, label, args):
             results.append(exercise(folder, dim, COMMON+args, fill))
     before, after = results
     assert before[0] == after[0] and before[1] == after[1], (label, before[:2], after[:2])
+    assert before[2].keys() == after[2].keys()
     for name in before[2]:
         assert before[2][name] == after[2][name], (dim, label, name, 'depends on initial buffer contents')
     print(f'guard{dim}d_gpu {label}: {before[0]} allocations per run, both fills agree', flush=True)
@@ -121,6 +127,8 @@ def check(advance, exhaustive):
                     f'--point_probe core:0.002,0.0008{z} --point_probe outer:0.0051,0.0015{z} ')
         if advance:
             step = '--max_steps 1 --tend 1e-8 '+('--dt_max 1e-10 ' if dim else '')
+            if dim:
+                step += '--out_fmt both --out frame --heat_field 1 '
             compare(dim, 'one update', args+step)
             continue
         init = args+'--init_only 1'

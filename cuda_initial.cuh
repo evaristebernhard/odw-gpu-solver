@@ -110,11 +110,18 @@ class Regions {
         check(cudaMemcpy(regions, host.data(), nr*sizeof(Region), cudaMemcpyHostToDevice));
     }
 
-    void regular(Lattice centres, bool foreground, Field2D dest) {
+    // Lattices reconstruct centres. Grids with a full snapshot can supply
+    // the device-resident centre arrays used for density gradients.
+    template<class Centres, class Store>
+    void resident(Centres centres, size_t n, bool foreground, Store dest) {
         reset();
-        fill<<<(dest.n+threads-1)/threads, threads>>>(regions, nr, counts, 0, dest.n, centres, dest);
+        fill<<<(n+threads-1)/threads, threads>>>(regions, nr, counts, 0, n, centres, dest);
         check(cudaGetLastError());
         finish(foreground);
+    }
+
+    void regular(Lattice centres, bool foreground, Field2D dest) {
+        resident(centres, dest.n, foreground, dest);
     }
 
     template<class Store>

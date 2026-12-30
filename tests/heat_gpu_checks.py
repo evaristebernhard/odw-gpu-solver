@@ -1,5 +1,6 @@
 """Static checks of CUDA chemistry power and optional short sampler regressions."""
 import argparse
+import json
 import math
 from pathlib import Path
 import re
@@ -75,7 +76,15 @@ def overset(tmp, exe, dim):
     dat = tmp/f'{stem}_init.dat'
     run(tmp, exe, args+'--restart_save plain')
     assert FIELD not in dat.read_text().splitlines()[1]
-    run(tmp, exe, args+HEAT+'--heat_field 1 --restart_save saved')
+    run(tmp, exe, args+HEAT+'--heat_field 1 --restart_save saved --perf_json perf.json')
+    perf = json.loads((tmp/'perf.json').read_text())
+    cells = perf['n_cells']
+    stats = perf['snapshot_transfers']
+    assert stats['zones'] == stats['field_tiles'] == 2 and stats['cells'] == cells
+    assert stats['fields_bytes'] == cells*8*(6 if dim == 2 else 7)
+    assert stats['mask_bytes'] == (cells*4 if dim == 2 else 0)
+    assert stats['heat_bytes'] == cells*8
+    assert stats['d2h_bytes'] == stats['fields_bytes'] + stats['mask_bytes'] + stats['heat_bytes']
     assert (tmp/'plain').read_bytes() == (tmp/'saved').read_bytes()
     rows = read(tmp/'heat.csv')
     assert [r['grid'] for r in rows] == ['bg', 'fg']

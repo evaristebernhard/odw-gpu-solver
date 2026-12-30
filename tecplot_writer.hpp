@@ -23,7 +23,7 @@ enum Field {
     Mach = Peak + 1 + basic_species, Density, VelX, VelY, Difference, Schlieren,
     Kinetic = Schlieren + 1 + NS - basic_species, Frequency, Eddy, Kappa, VelZ, Count
 };
-constexpr int species_column(int s) {
+ODW_HD constexpr int species_column(int s) {
     if constexpr (ODW_USE_REDUCED_H2_SOLVER) {
         constexpr int columns[] = {Schlieren+1, Schlieren+2, Schlieren+3, Schlieren+4,
                                    Peak+2, Peak+1, Schlieren+5, Schlieren+6, Schlieren+7};
@@ -42,13 +42,31 @@ inline const auto names = [] {
 }();
 using Row = std::array<double, Count>;
 
+ODW_HD constexpr int column_count(bool three, bool full) {
+    return full ? (three ? Count : VelZ) : (three ? Density : Mach);
+}
+
+template<bool Three, bool Full>
+ODW_HD void store_fields(double* r, double T, double Tv, double p, double peak, const double* Y,
+                         double rho, double u, double v, double w, double a) {
+    r[Temperature] = T; r[Vibrational] = Tv; r[Pressure] = p; r[Peak] = p < peak ? peak : p;
+    for (int s = 0; s < NS; ++s) {
+        const int j = species_column(s);
+        if (j < column_count(Three, Full)) r[j] = Y[s];
+    }
+    if constexpr (Three || Full) r[Mach] = sqrt(u * u + v * v + w * w) / a;
+    if constexpr (Full) {
+        r[Density] = rho; r[VelX] = u; r[VelY] = v;
+        if constexpr (Three) r[VelZ] = w;
+        r[Difference] = T - Tv;
+        r[Schlieren] = r[Kinetic] = r[Frequency] = r[Eddy] = r[Kappa] = 0.;
+    }
+}
+
 inline Row fields(double T, double Tv, double p, double peak, const double* Y, double rho, double u,
                   double v, double w, double a) {
-    Row r{T, Tv, p, std::max(p, peak)};
-    for (int s = 0; s < NS; ++s) r[species_column(s)] = Y[s];
-    r[Mach] = std::sqrt(u * u + v * v + w * w) / a;
-    r[Density] = rho; r[VelX] = u; r[VelY] = v; r[VelZ] = w;
-    r[Difference] = T - Tv;
+    Row r{};
+    store_fields<true, true>(r.data(), T, Tv, p, peak, Y, rho, u, v, w, a);
     return r;
 }
 
@@ -64,15 +82,38 @@ inline void probe_header(std::ostream& out) {
 }
 
 // 每个原始单元对应一行，iblank 单独存放，不计入物理量列数。
+#ifdef __CUDACC__
+// CUDA writes tightly packed rows directly into the output buffer. Compact
+// snapshots never reserve unrequested species and turbulence columns.
+class PackedRows {
+    size_t width;
+    std::vector<double> data;
+  public:
+    PackedRows(size_t n, size_t columns) : width(columns), data(n*columns) {}
+    size_t size() const { return data.size()/width; }
+    const double* operator[](size_t i) const { return data.data() + i*width; }
+    double* operator[](size_t i) { return data.data() + i*width; }
+};
+#endif
 struct Data {
     int count;
+#ifdef __CUDACC__
+    PackedRows rows;
+#else
     std::vector<Row> rows;
+#endif
     const std::vector<int>* mask;
     std::vector<double> heat;
     static constexpr const char* heat_name = "heat_release_W_m3";
 
     Data(size_t n, bool three, bool full, const std::vector<int>* iblank)
-        : count(full ? (three ? Count : VelZ) : (three ? Density : Mach)), rows(n), mask(iblank) {
+        : count(column_count(three, full)),
+#ifdef __CUDACC__
+          rows(n, count),
+#else
+          rows(n),
+#endif
+          mask(iblank) {
         if (mask && mask->size() != n) throw std::invalid_argument("Invalid iblank size");
     }
     // 只检查本次实际写出的列，发现非有限值时报告字段名。
@@ -80,9 +121,9 @@ struct Data {
         if (!heat.empty() && heat.size() != rows.size()) throw std::invalid_argument("Invalid heat field size");
         for (double q : heat)
             if (!std::isfinite(q)) throw std::runtime_error("Nonfinite heat_release_W_m3");
-        for (const auto& row : rows)
+        for (size_t i = 0; i < rows.size(); ++i)
             for (int j = 0; j < count; ++j)
-                if (!std::isfinite(row[j]))
+                if (!std::isfinite(rows[i][j]))
                     throw std::runtime_error(std::string("Nonfinite ") + names[j]);
     }
 };

@@ -22,7 +22,6 @@
 #include "options_2d.hpp"
 #include "reliability_2d.hpp"
 #include "cuda_wall_2d.cuh"
-#include <type_traits>
 
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -723,10 +722,19 @@ int main(int argc, char** argv) try {
     const size_t diffusion_bytes = host_diffusion.size() * sizeof(fick::Metric);
     wall_cuda::History wall_history;
     wall_history.plan(options, nx, curv_host, ov);
+    output::SnapshotBuffer<false> snapshots;
+    output::BinarySnapshot2D binary_snapshots;
+    const bool binary_only = cfg.vtk && !cfg.tecplot;
+    const bool snapshot_coords = cfg.write_fields() && cfg.full_out && use_curv;
+    const int initial_axes = use_curv && !snapshot_coords ? 2 : 0;
     const size_t initial_bytes = cfg.run.load.empty() ?
-        initial_cuda::Regions::bytes(cfg.initial_boxes.size(), n, use_curv ? 2 : 0) : 0;
+        initial_cuda::Regions::bytes(cfg.initial_boxes.size(), n, initial_axes) : 0;
+    const size_t snapshot_bytes = cfg.write_fields() ?
+        (binary_only ? binary_snapshots.bytes(std::max(n, nf), cfg.full_out, nf != 0)
+                     : snapshots.bytes(std::max(n, nf), cfg.full_out)) +
+        (snapshot_coords ? 2*n*sizeof(double) : 0) : 0;
     reliability::Performance perf("odw2d_gpu", n + nf,
-                                  initial_bytes +
+                                  initial_bytes + snapshot_bytes +
                                   reliability::heat_cuda::History::bytes(cfg.run, std::max(n, nf)) +
                                   reliability::chem_preview::bytes(cfg.run.chem_preview_dt, std::max(n,nf)) +
                                   history_bytes + diffusion_bytes + points.bytes() + wall_history.bytes() +
@@ -740,6 +748,15 @@ int main(int argc, char** argv) try {
     }
     if (use_curv) curv_dev.upload(curv_host);
     odw_cuda::DeviceArrays buffers;
+    double *snapshot_x = nullptr, *snapshot_y = nullptr;
+    if (binary_only) binary_snapshots.open(std::max(n, nf), cfg.full_out, nf != 0);
+    else if (cfg.tecplot) snapshots.open(std::max(n, nf), cfg.full_out);
+    if (snapshot_coords) {
+        snapshot_x = buffers.allocate<double>(n);
+        snapshot_y = buffers.allocate<double>(n);
+        CK(cudaMemcpy(snapshot_x, curv_host.xc.data(), n*sizeof(double), cudaMemcpyHostToDevice));
+        CK(cudaMemcpy(snapshot_y, curv_host.yc.data(), n*sizeof(double), cudaMemcpyHostToDevice));
+    }
     fick::Metric* diffusion = nullptr;
     if (diffusion_bytes) {
         diffusion = buffers.allocate<fick::Metric>(host_diffusion.size());
@@ -875,9 +892,11 @@ int main(int argc, char** argv) try {
     } else if (!cfg.initial_boxes.empty()) {
         CK(cudaStreamSynchronize(stream));
         InitialField field(cfg.initial_boxes, mp, base_inflow(cfg), cfg.is_neq, cfg.theta_deg, 2);
-        initial_cuda::Regions regions(field, cfg.initial_boxes, n, use_curv ? 2 : 0);
+        initial_cuda::Regions regions(field, cfg.initial_boxes, n, initial_axes);
         initial_cuda::Field2D bg{n, d_U, d_Tv, d_pmax};
-        if (use_curv)
+        if (snapshot_coords)
+            regions.resident(initial_cuda::Coordinates{snapshot_x, snapshot_y, nullptr}, n, false, bg);
+        else if (use_curv)
             regions.irregular({curv_host.xc.data(), curv_host.yc.data(), nullptr}, n, false, bg);
         else
             regions.regular({nx, cfg.dx}, false, bg);
@@ -1255,30 +1274,39 @@ int main(int argc, char** argv) try {
         const auto prefix = cfg.out_prefix + (cfg.is_neq ? "_neq" : "_eq");
         cfg.check_snapshot(prefix, suffix, cfg.use_overset);
         output::Tecplot dat(cfg.tecplot, prefix + suffix, h_time);
-        auto download = [](auto* dev, size_t count) {
-            std::vector<std::remove_pointer_t<decltype(dev)>> host(dev ? count : 0);
-            if (dev) CK(cudaMemcpy(host.data(), dev, count * sizeof(*dev), cudaMemcpyDeviceToHost));
-            return host;
-        };
         auto write_zone = [&](bool fg, const CurvilinearGridHost& grid) {
             const bool turbulence = cfg.full_out && turb_mode == 2;
             const SSTDevice& model = fg ? fg_sst : sst;
             const size_t count = fg ? ov.fg_size() : n;
-            auto k = download(turbulence ? model.d_k : nullptr, count);
-            auto w = download(turbulence ? model.d_omega : nullptr, count);
-            auto mut = download(turbulence && !cfg.run.init_only ? model.d_mut : nullptr, count);
-            auto tau = download(cfg.full_out && !cfg.run.init_only ? (fg ? d_fg_taum : d_taum) : nullptr, count);
-            auto diagnostics = [&](size_t i) -> output::Turbulence {
-                if (!turbulence) return {};
-                return {k[i], w[i], mut.empty() ? 0.f : mut[i]};
-            };
-            output::zone2d(dat, prefix + (fg ? "_fg" : "") + suffix, fg, cfg, mp,
-                           fg ? grid.nx : nx, fg ? grid.ny : ny, grid, y_wall,
-                           download(fg ? ov.d_U_fg : d_U, count * NVAR),
-                           download(fg ? ov.d_pmax_fg : d_pmax, count),
-                           download(fg ? ov.d_fg_iblank : ov.d_bg_iblank, count),
-                           diagnostics, tau.empty() ? nullptr : tau.data(), pcfg.kappa_min,
-                           heat.field(count, point_view(), heat_grid(fg)));
+            const int width = fg ? grid.nx : nx, height = fg ? grid.ny : ny;
+            const int* device_mask = fg ? ov.d_fg_iblank : ov.d_bg_iblank;
+            const output::Snapshot2D view{count, size_t(width), fg ? ov.fg_dx : cfg.dx,
+                fg ? nullptr : snapshot_x, fg ? nullptr : snapshot_y, fg ? ov.d_U_fg : d_U,
+                fg ? ov.d_Tv_fg : d_Tv, fg ? ov.d_pmax_fg : d_pmax,
+                turbulence ? model.d_k : nullptr, turbulence ? model.d_omega : nullptr,
+                turbulence && !cfg.run.init_only ? model.d_mut : nullptr,
+                cfg.full_out && !cfg.run.init_only ? (fg ? d_fg_taum : d_taum) : nullptr,
+                d_mp_dev, pcfg.kappa_min, cfg.is_neq};
+            const auto stem = prefix + (fg ? "_fg" : "") + suffix;
+            auto release = heat.field(count, point_view(), heat_grid(fg));
+            if (binary_only) {
+                for (double q : release)
+                    if (!std::isfinite(q)) throw std::runtime_error("Nonfinite heat_release_W_m3");
+                auto words = binary_snapshots.download(view, device_mask, release.size(), perf.snapshots);
+                output::vtk2d_file(stem+".vtk", width, height, cfg.dx, y_wall, grid,
+                                   output::column_count(false, cfg.full_out), device_mask, release,
+                                   [&](std::ofstream& file, int k) {
+                    file.write(reinterpret_cast<const char*>(words.data()+k*count), count*sizeof(uint32_t));
+                });
+                std::cout << "  -> Wrote " << stem << ".vtk\n";
+                return;
+            }
+            std::vector<int> mask(device_mask ? count : 0);
+            if (device_mask) CK(cudaMemcpy(mask.data(), device_mask, count*sizeof(int), cudaMemcpyDeviceToHost));
+            output::Data data(count, false, cfg.full_out, device_mask ? &mask : nullptr);
+            data.heat = std::move(release);
+            snapshots.download(view, data, perf.snapshots);
+            output::write_zone2d(dat, stem, fg, cfg, width, height, grid, y_wall, data);
         };
         write_zone(false, curv_host);
         if (cfg.use_overset) {

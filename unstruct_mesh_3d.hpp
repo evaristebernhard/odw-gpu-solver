@@ -653,8 +653,8 @@ inline void write_vtk_unstructured_3d(const string& path, const Mesh3D& m,
     out << "CELL_DATA " << m.ncells << '\n';
     for (int i = 0; i < data.count; ++i) {
         out << "SCALARS " << odw2d::output::names[i] << " double 1\nLOOKUP_TABLE default\n";
-        for (const auto& v : data.rows)
-            out << v[i] << '\n';
+        for (size_t j = 0; j < data.rows.size(); ++j)
+            out << data.rows[j][i] << '\n';
     }
     if (!data.heat.empty()) {
         out << "SCALARS " << odw2d::output::Data::heat_name << " double 1\nLOOKUP_TABLE default\n";

@@ -137,6 +137,27 @@ Uniform runs use the original constant inlet state.
 
 ## Snapshot formats
 
+The CUDA solvers recover primitive variables, species, SST and PaSR diagnostics
+on the device. Full snapshots also compute the magnitude of the density
+gradient there. Plot3D and 3D full snapshots keep the original double-precision
+cell centres on the GPU (16 and 24 bytes per cell, respectively). Initialization
+reuses them. Compact output needs no extra centre arrays. The common field tile
+is at most 2 MiB per solver and reused across grids. Disabling field output
+skips both allocations.
+
+For VTK-only 2D runs the device packs big-endian float32 columns and an
+optional int32 mask. With Tecplot, the solver transfers the requested fields
+as double-precision rows once for both writers. In 3D both formats use
+double-precision rows. With the built-in mechanism the compact set contains
+6 fields per cell in 2D and 7 in 3D. Full output contains 23 and 24, respectively.
+
+For runs with snapshots, `--perf_json` includes `snapshot_transfers`. Its
+`zones` and `cells` count each written grid at each time once. `field_tiles`
+counts packed field batches. `d2h_bytes` sums `fields_bytes`, `mask_bytes`,
+`heat_bytes` and `status_bytes` across all snapshots, excluding checkpoints,
+probes, other diagnostics and geometry uploads. File sizes also depend on
+coordinate arrays, connectivity and encoding.
+
 On CUDA flow solvers, `--heat_field 1` adds the signed instantaneous chemical heat release field `heat_release_W_m3` to both full and basic snapshots. Its per-cell values use double precision, including in binary 2D VTK. Overset receptors and holes carry zero placeholders. The separate [per-grid power history](README.md#cuda-heat-release-across-a-grid) uses active volumes only.
 
 Use `--out_fmt vtk` (default), `tecplot`, `both`, or `none`. The last option

@@ -73,7 +73,7 @@ $(B)odw_inspect: tools/odw_inspect.cpp checkpoint_format.hpp $(B).odw-cxx
 	$(CXX) $(CXXFLAGS) $< -o "$@"
 
 $(B)odw0d_gpu $(B)odw2d_gpu $(B)odw3d_gpu: cuda_rates.cuh cuda_device.cuh cuda_chem_control.cuh cuda_chem_preview.cuh
-$(B)odw2d_gpu $(B)odw3d_gpu: cuda_run_resources.cuh cuda_heat.cuh cuda_initial.cuh
+$(B)odw2d_gpu $(B)odw3d_gpu: cuda_run_resources.cuh cuda_heat.cuh cuda_initial.cuh cuda_snapshot.cuh
 
 $(B)odw0d_gpu: main_0d_gpu.cu reactor_gpu_options.hpp export_h2.hpp $(COMMON) $(B).odw-nvcc
 	$(NVCC) $(MECH_FLAGS) $(NVCCFLAGS) $< -o "$@"
@@ -230,6 +230,7 @@ check-gpu-build: gpu eq_checks_gpu cuda_worklist
 	$(PYTHON) tests/control_checks.py --backend gpu
 	$(PYTHON) tests/initial_checks.py --backend gpu
 	$(PYTHON) tests/initial_mixture_gpu_checks.py
+	$(PYTHON) tests/snapshot_gpu_checks.py
 	$(PYTHON) tests/point_checks.py --backend gpu
 	$(PYTHON) tests/transport_checks.py --init-only --backend gpu
 	$(PYTHON) tests/inlet_table_checks.py --backend gpu

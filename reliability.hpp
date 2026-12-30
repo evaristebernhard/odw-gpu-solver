@@ -314,6 +314,19 @@ struct RunControl {
     }
 };
 
+#ifdef __CUDACC__
+struct SnapshotStats {
+    uint64_t zones = 0, cells = 0, tiles = 0, field_bytes = 0, mask_bytes = 0, heat_bytes = 0, status_bytes = 0;
+    void write(std::ostream& out) const {
+        if (!zones) return;
+        out << ",\n  \"snapshot_transfers\": {\"zones\":" << zones << ",\"cells\":" << cells
+            << ",\"field_tiles\":" << tiles << ",\"fields_bytes\":" << field_bytes
+            << ",\"mask_bytes\":" << mask_bytes << ",\"heat_bytes\":" << heat_bytes
+            << ",\"status_bytes\":" << status_bytes
+            << ",\"d2h_bytes\":" << field_bytes+mask_bytes+heat_bytes+status_bytes << '}';
+    }
+};
+#endif
 struct Performance {
     mesh_quality::Reports meshes;
     const char* binary;
@@ -324,6 +337,7 @@ struct Performance {
     int device_id{};
     cudaDeviceProp device{};
     ChemReport chemistry{};
+    SnapshotStats snapshots{};
     std::string chem_preview;
 #endif
     Performance(const char* name, size_t n, size_t storage) : binary(name), cells(n), bytes(storage) {
@@ -370,6 +384,7 @@ struct Performance {
             << device.major << '.' << device.minor << "\",\n  \"gpu_name\": " << std::quoted(device.name)
             << ",\n  \"vram_total_mb\": " << total / MB << ",\n  \"vram_free_mb\": " << available / MB;
         chemistry.write(out);
+        snapshots.write(out);
         if (!chem_preview.empty()) out << ",\n  \"chem_preview\": [" << chem_preview << "]";
 #endif
         if (!meshes.entries.empty()) out << ",\n  \"mesh_quality\": [" << meshes.entries << "]";

@@ -523,10 +523,31 @@ inline double stable_dt(Storage& mem, const Step& d, int n, double* scratch) {
 }
 #endif
 
+#ifdef __CUDACC__
+// The flux stencil stores single-precision face offsets. Retain original
+// double-precision centres for the full snapshot only. This also avoids
+// uploading them again on every frame of a translating mesh.
+struct SnapshotMesh3D {
+    const int *cell_face_off, *cell_face_idx, *owner, *neighbour;
+    const double *xc, *yc, *zc;
+    const State* u;
+    __device__ double density(int i) const { return output::snapshot_density(u[i].u, 0, 1); }
+};
+inline SnapshotMesh3D snapshot_mesh(Storage& mem, const Step& d, const Mesh3D& m, const SimConfig& s) {
+    if (!s.write_fields() || !s.full_out) return {};
+    return {d.g.off, d.g.idx, d.g.owner, d.g.neighbour,
+            mem.copy(m.xc), mem.copy(m.yc), mem.copy(m.zc), d.base.u};
+}
+#endif
+
 // Weighted least-squares gradient of the accepted density. The diagonal
 // regularization gives a zero normal derivative on a one-cell-thick mesh.
 // 由相邻形心的密度差做加权最小二乘拟合，取梯度模作纹影量。
+#ifdef __CUDACC__
+__device__ inline double schlieren(const SnapshotMesh3D& m, int i, double density) {
+#else
 inline double schlieren(const Mesh3D& m, int i, const output::Data& data) {
+#endif
     Vec a{1e-9, 0, 0}, b{0, 1e-9, 0}, c{0, 0, 1e-9}, rhs{};
     for (int k = m.cell_face_off[i]; k < m.cell_face_off[i + 1]; ++k) {
         int f = m.cell_face_idx[k];
@@ -537,7 +558,11 @@ inline double schlieren(const Mesh3D& m, int i, const output::Data& data) {
         a = a + w * r.x;
         b = b + w * r.y;
         c = c + w * r.z;
+#ifdef __CUDACC__
+        rhs = rhs + w * (m.density(j) - density);
+#else
         rhs = rhs + w * (data.rows[j][output::Density] - data.rows[i][output::Density]);
+#endif
     }
     // Cholesky avoids a cancellation-prone determinant on corner tetrahedra
     // with fewer than three independent neighbors.
@@ -550,6 +575,72 @@ inline double schlieren(const Mesh3D& m, int i, const output::Data& data) {
     return norm({x, y, z});
 }
 
+#ifdef __CUDACC__
+struct Snapshot3D {
+    SnapshotMesh3D mesh;
+    Flow base;
+    const double *hint, *peak;
+    const gpu::Coeff* tr;
+    float cmix, kmin;
+    bool neq, sst;
+
+    template<bool Full>
+    __device__ void store(size_t i, double* row) const {
+        const State& u = base.u[i];
+        const Pair kw = Full && sst ? base.kw[i] : Pair{};
+        double tv = hint[i], a;
+        auto q = decode(gpu::mech, u, kw, neq, tv, a);
+        output::store_fields<true, Full>(row, q.q[Temp], tv, q.q[P], peak[i], q.q+Y0, q.q[Rho],
+                                         q.q[U], q.q[V], q.q[W], a);
+        if (!valid(u, gpu::mech, neq) || !isfinite(tv) || !isfinite(peak[i]) ||
+            !(q.q[P] > 0.) || !isfinite(q.q[P]) || !isfinite(kw.k) || !isfinite(kw.w) ||
+            (tr && !isfinite(tr[i].mut))) {
+            row[output::Temperature] = nan("");
+            return;
+        }
+        if constexpr (Full) {
+            row[output::Schlieren] = schlieren(mesh, int(i), q.q[Rho]);
+            if (sst) {
+                row[output::Kinetic] = q.q[K];
+                row[output::Frequency] = q.q[Omega];
+                if (tr) row[output::Eddy] = tr[i].mut;
+                if (tr && cmix > 0.) {
+                    double scratch[NVAR];
+                    pack_chem(u.u, scratch);
+                    const float tau = mixing_time(q.q[Omega], cmix);
+                    row[output::Kappa] =
+                        advance_chem_single_substep<true>(gpu::mech, scratch, 1., neq, false, tv, tau, kmin);
+                }
+            }
+        }
+    }
+};
+
+inline void snapshot(const Mesh3D& m, const SimConfig& s, const Step& d, double time, int step,
+                     const string& stem, output::Tecplot& dat, const vector<int>* iblank, bool foreground,
+                     vector<double> heat_values, SnapshotMesh3D mesh, const output::SnapshotBuffer<true>& snapshots,
+                     reliability::SnapshotStats& stats) {
+    output::Data data(m.ncells, true, s.full_out, iblank);
+    data.heat = std::move(heat_values);
+    // The runner may have rotated the accepted buffers between snapshots.
+    mesh.u = d.base.u;
+    Snapshot3D view{mesh, d.base, d.tv, d.peak, s.full_out && d.sst && !s.run.init_only ? d.tr : nullptr,
+                    d.cmix, d.kmin, d.neq, d.sst};
+    snapshots.download(view, data, stats);
+    output::Row lo, hi;
+    lo.fill(1e300);
+    hi.fill(-1e300);
+    double delta = -1e300;
+    for (int i = 0; i < m.ncells; ++i) {
+        const double* r = data.rows[i];
+        if (!std::isfinite(r[output::Temperature])) throw reliability::divergence(i, step, time);
+        for (int j = 0; j < output::Density; ++j) {
+            lo[j] = std::min(lo[j], r[j]);
+            hi[j] = std::max(hi[j], r[j]);
+        }
+        delta = std::max(delta, r[output::Temperature]-r[output::Vibrational]);
+    }
+#else
 // 只读已接受的时间层，按需恢复湍流诊断量并输出当前网格。
 inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, Storage& mem,
                      const Step& d, double time, int step, const string& stem, output::Tecplot& dat,
@@ -607,6 +698,7 @@ inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, 
     if (s.full_out)
         for (int i = 0; i < n; ++i)
             data.rows[i][output::Schlieren] = schlieren(m, i, data);
+#endif
     data.check();
     const double dy = mesh_displacement(s, time);
     if (s.vtk) write_vtk_unstructured_3d(stem + ".vtk", m, data, dy);
@@ -618,7 +710,9 @@ inline void snapshot(const Mesh3D& m, const MechParams& mp, const SimConfig& s, 
     for (int j = 0; j < output::Density; ++j)
         std::cout << " " << output::names[j] << "=[" << lo[j] << "," << hi[j] << "]";
     std::cout << " max(T-Tv)=" << delta << std::endl;
+#ifndef __CUDACC__
     if (summary) patch_summary(m, *summary, s, mp, d.inlet, time, state, tv);
+#endif
 }
 
 #ifndef __CUDACC__
@@ -906,18 +1000,25 @@ inline int solve(const Options& o) {
     cp.initialize(s);
 #ifdef __CUDACC__
     const size_t largest_grid = std::max(m.ncells, ov.fg.ncells);
+    const auto bg_snapshot = snapshot_mesh(mem, d, m, s);
+    const auto fg_snapshot = o.ov.enabled ? snapshot_mesh(mem, fg, ov.fg, s) : SnapshotMesh3D{};
+    const int initial_axes = s.write_fields() && s.full_out ? 0 : 3;
     const size_t initial_bytes = s.run.load.empty() ?
-        initial_cuda::Regions::bytes(s.initial_boxes.size(), largest_grid, 3) : 0;
+        initial_cuda::Regions::bytes(s.initial_boxes.size(), largest_grid, initial_axes) : 0;
 #endif
     if (!s.initial_boxes.empty()) {
         InitialField field(s.initial_boxes, mp, base_inflow(s), s.is_neq, s.theta_deg, 3);
         const bool check_only = mem.plan || !s.run.load.empty();
 #ifdef __CUDACC__
         if (!check_only) {
-            initial_cuda::Regions regions(field, s.initial_boxes, largest_grid, 3);
+            initial_cuda::Regions regions(field, s.initial_boxes, largest_grid, initial_axes);
             auto assign = [&](const Mesh3D& grid, const Step& state, bool foreground) {
-                regions.irregular({grid.xc.data(), grid.yc.data(), grid.zc.data()}, grid.ncells, foreground,
-                                  Initial3D{state.base, state.tv, state.peak, kw, rho});
+                const Initial3D dest{state.base, state.tv, state.peak, kw, rho};
+                const auto& g = foreground ? fg_snapshot : bg_snapshot;
+                if (g.xc)
+                    regions.resident(initial_cuda::Coordinates{g.xc, g.yc, g.zc}, grid.ncells, foreground, dest);
+                else
+                    regions.irregular({grid.xc.data(), grid.yc.data(), grid.zc.data()}, grid.ncells, foreground, dest);
             };
             assign(m, d, false);
             if (o.ov.enabled) assign(ov.fg, fg, true);
@@ -1008,9 +1109,12 @@ inline int solve(const Options& o) {
     const int first = step;
     size_t cells = size_t(m.ncells) + ov.fg.ncells;
 #ifdef __CUDACC__
+    output::SnapshotBuffer<true> snapshots;
+    const auto snapshot_bytes = s.write_fields() ? snapshots.bytes(largest_grid, s.full_out) : 0;
+    if (!mem.plan && snapshot_bytes) snapshots.open(largest_grid, s.full_out);
     gpu::Runner runner(mem, o, d, fg, to_fg, to_bg, nfg, nbg, time, step);
     reliability::Performance perf("odw3d_gpu", cells,
-                                  initial_bytes +
+                                  initial_bytes + snapshot_bytes +
                                   reliability::heat_cuda::History::bytes(s.run, largest_grid) +
                                   reliability::chem_preview::bytes(s.run.chem_preview_dt, largest_grid) +
                                   mem.bytes + points.bytes() + reliability::History::bytes(s.run, m.ncells));
@@ -1053,12 +1157,14 @@ inline int solve(const Options& o) {
         output::Tecplot dat(s.tecplot, s.out_prefix + suffix, time);
         auto zone = [&](const Mesh3D& mesh, const Step& state, bool foreground) {
             const auto* mask = o.ov.enabled ? (foreground ? &ov.fg_iblank : &ov.bg_iblank) : nullptr;
-            vector<double> heat_values;
 #ifdef __CUDACC__
-            heat_values = heat.field(mesh.ncells, point_view(), heat_grid(state, foreground));
-#endif
+            snapshot(mesh, s, state, time, step, s.out_prefix + (foreground ? "_fg" : "") + suffix,
+                     dat, mask, foreground, heat.field(mesh.ncells, point_view(), heat_grid(state, foreground)),
+                     foreground ? fg_snapshot : bg_snapshot, snapshots, perf.snapshots);
+#else
             snapshot(mesh, mp, s, mem, state, time, step, s.out_prefix + (foreground ? "_fg" : "") + suffix,
-                     dat, mask, foreground, !foreground && summary ? &layout : nullptr, std::move(heat_values));
+                     dat, mask, foreground, !foreground && summary ? &layout : nullptr);
+#endif
         };
         zone(m, d, false);
         if (o.ov.enabled) zone(ov.fg, fg, true);
@@ -1111,6 +1217,7 @@ inline int solve(const Options& o) {
         surfaces.sample(layout, mp, d, step, time);
         surfaces.report(show_patches);
     }
+#ifndef __CUDACC__
     else if ((step == first || !s.write_fields()) && show_patches) {
         vector<State> state(m.ncells);
         vector<double> hints(m.ncells);
@@ -1118,6 +1225,7 @@ inline int solve(const Options& o) {
         mem.download(hints.data(), d.tv, m.ncells);
         patch_summary(m, layout, s, mp, d.inlet, time, state, hints);
     }
+#endif
     const double wall_s = std::chrono::duration<double>(Clock::now() - wall_start).count();
     if (s.run.conservation || (!surfaces.enabled() && (o.forces || !o.probes.empty())))
         diagnostics3d(o, m, mp, mem, d, step, time, true);

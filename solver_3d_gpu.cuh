@@ -7,6 +7,7 @@
 #include "cuda_sources.cuh"
 #include "cuda_run_resources.cuh"
 #include "cuda_initial.cuh"
+#include "cuda_snapshot.cuh"
 #include "diffusion_fick.cuh"
 #include "cuda_volume.cuh"
 // CUDA implementation included by solver_3d_unstruct.hpp after the shared state helpers.

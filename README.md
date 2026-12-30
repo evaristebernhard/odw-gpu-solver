@@ -154,6 +154,12 @@ The 2D and 3D CUDA solvers also accept named species in each box. Use `--init_bo
 
 ## Offline reports
 
+GPU snapshots recover the requested fields on the device. 2D VTK-only output
+transfers preformatted binary columns. The other paths transfer double-precision
+rows once per grid even when writing both formats. See the
+[snapshot fields and transfer counters](INFLOW_OUTPUT.md#snapshot-formats)
+for details on `--full_out 0` and `snapshot_transfers` in `--perf_json`.
+
 ```bash
 python3 tools/odw_case.py init examples/initial_regions.json --out-dir runs/regions
 python3 tools/odw_report.py runs/regions -o regions.html --title "2D initial regions"
