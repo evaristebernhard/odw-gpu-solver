@@ -71,6 +71,7 @@ inline Options parse(int argc, char** argv) {
             return x != 0;
         };
         // 先解析共享参数，再选择内置网格或外部网格路径。
+        if (key == "--Ma1") initial_mach = true;
         if (s.parse_shared(key, value)) continue;
         if (key == "--wall_forces") {
             if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
@@ -88,12 +89,7 @@ inline Options parse(int argc, char** argv) {
         else if (key == "--patch_stats") {
             if (value != "0" && value != "1") throw std::invalid_argument("--patch_stats expects 0 or 1");
             o.patch_stats = value == "1";
-        } else if (key == "--Ma1") {
-            s.Ma1 = number();
-            initial_mach = true;
-        } else if (key == "--p1")
-            s.p1 = number();
-        else if (key == "--msh")
+        } else if (key == "--msh")
             o.msh = value;
         else if (key == "--polymesh")
             o.foam = value;
@@ -813,6 +809,16 @@ inline int solve(const Options& o) {
     int step = 0, retries = 0, snap = 0;
     restart::Checkpoint cp(layout3d(o, m, ov, mp));
     cp.initialize(s);
+    reliability::History log;
+    log.open(s.run, m.ncells);
+    auto sample = [&] {
+#ifdef __CUDACC__
+        const double* volume = d.g.volume;
+#else
+        const double* volume = m.V.data();
+#endif
+        log.sample(step, time, History3D{d.base.u, d.tv, volume, &mp, d.neq});
+    };
     auto transfer = [&](restart::Frame& f, bool load, bool history = false) {
         transfer3d(f, cp.layout.count(), load, history, d, fg, m, ov, time, step);
     };
@@ -821,18 +827,19 @@ inline int solve(const Options& o) {
             transfer(cp.current, true);
         }
         if (!s.run.load.empty() || s.run.conservation) diagnostics3d(o, m, mp, mem, d, step, time, false);
+        sample();
         if (!s.run.load.empty() && cp.resume(s.t_end, s.max_steps)) transfer(cp.previous, true);
     }
     const int first = step;
     size_t cells = size_t(m.ncells) + ov.fg.ncells;
 #ifdef __CUDACC__
     gpu::Runner runner(mem, o, d, fg, to_fg, to_bg, nfg, nbg, time, step);
-    reliability::Performance perf("odw3d_gpu", cells, mem.bytes);
-    std::cout << "CUDA solver buffers (bytes)=" << mem.bytes << std::endl;
+    reliability::Performance perf("odw3d_gpu", cells, mem.bytes + reliability::History::bytes(s.run, m.ncells));
+    std::cout << "CUDA solver buffers (bytes)=" << perf.bytes << std::endl;
 #else
     size_t bytes = mem.bytes + host_bytes3d(m, ov, layout, s, vt);
     if (!s.run.load.empty() || !s.run.save.empty()) bytes += 2 * cp.layout.count() * sizeof(double);
-    reliability::Performance perf("odw3d_cpu", cells, bytes);
+    reliability::Performance perf("odw3d_cpu", cells, bytes + reliability::History::bytes(s.run, m.ncells));
     std::cout << "OpenMP threads=" << omp_get_max_threads() << std::endl;
 #endif
     if (mem.plan) {
@@ -885,6 +892,7 @@ inline int solve(const Options& o) {
 #endif
         ms += std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
         bool final_step = time >= s.t_end || step == s.max_steps;
+        if (final_step || s.run.sample_due(step)) sample();
         if (!final_step && cp.due(s.run, step)) checkpoint();
         // 背景与前景共用同一快照时间，VTK 分开写，Tecplot 追加区域。
         if (time >= next_snap || time >= s.t_end || step == s.max_steps) {
@@ -921,7 +929,7 @@ inline int solve(const Options& o) {
 #ifdef __CUDACC__
     size_t free, total;
     checked(cudaMemGetInfo(&free, &total));
-    std::cout << " VRAM_buffers_MiB=" << mem.bytes / 1048576.
+    std::cout << " VRAM_buffers_MiB=" << perf.bytes / 1048576.
               << " device_used_MiB=" << (total - free) / 1048576.;
 #endif
     std::cout << std::endl;

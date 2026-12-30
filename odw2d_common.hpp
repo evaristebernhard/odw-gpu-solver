@@ -30,7 +30,6 @@ inline int print_help(const char* program, bool three_d) {
                      "  --mesh_type gmsh --mesh_file 文件   Gmsh 4.1 ASCII\n"
                      "  --bc patch:type[:k=v,...] --bc_file 文件 --patch_stats 0|1\n"
                      "  --wall_forces 0|1 --plane_probe name:x=coord\n"
-                     "  --Ma1 M --p1 Pa       初始马赫数和静压\n"
                      "  --msh 文件            Gmsh 2.2 ASCII\n"
                      "  --polymesh 目录       OpenFOAM 串行 ASCII polyMesh\n"
                      "  --order 1|2           一阶常值或二阶受限重构（默认 2）\n"
@@ -58,6 +57,7 @@ inline int print_help(const char* program, bool three_d) {
 #endif
     }
     std::cout << "\n物理模型与时间推进\n"
+                 "  --Ma1 M --p1 Pa       初始和来流马赫数、静压（基准值 7、101325 Pa）\n"
                  "  --T1 K                初始和来流温度（默认 300 K）\n"
 #ifdef ODW_CUSTOM_MECH
                  "  --inflow_Y CSV        按机理顺序指定组分质量分数\n"
@@ -91,6 +91,7 @@ inline int print_help(const char* program, bool three_d) {
                  "\n结果输出\n"
                  "  --restart_load 文件 --restart_save 文件 --check_conservation 0|1\n"
                  "  --restart_every N     每 N 个累计步原子替换检查点，结束时也保存\n"
+                 "  --history_csv 文件 --history_every N   运行历史，默认每 100 步采样\n"
                  "  --dry_run 0|1 --perf_json 文件\n"
                  "  --out 前缀 --snap S   文件名前缀和快照间隔\n"
                  "  --out_fmt vtk|tecplot|both   VTK（默认）、Tecplot 或两者都写\n"
@@ -140,6 +141,12 @@ struct SimConfig {
             const double x = finite_number(key, value);
             if (x <= 0) throw std::invalid_argument(key + " must be positive");
             (key == "--tend" ? t_end : cfl) = x;
+        } else if (key == "--Ma1") {
+            Ma1 = finite_number(key, value);
+            if (Ma1 < 0) throw std::invalid_argument("--Ma1 must be nonnegative");
+        } else if (key == "--p1") {
+            p1 = finite_number(key, value);
+            if (p1 <= 0) throw std::invalid_argument("--p1 must be positive");
         } else if (key == "--T1") {
             T1 = finite_number(key, value);
             if (T1 <= 0) throw std::invalid_argument("--T1 must be positive");

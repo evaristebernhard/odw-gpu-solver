@@ -1,0 +1,90 @@
+"""Check diagnostic sampling against uniform flow and binary restart state."""
+import argparse
+import csv
+import math
+from pathlib import Path
+import re
+import tempfile
+
+from restart_checks import BACKGROUNDS, run
+
+
+def rows(tmp, file, steps):
+    with (tmp / file).open(newline='') as f:
+        data = [{k: float(v) for k, v in row.items()} for row in csv.DictReader(f)]
+    assert [r['step'] for r in data] == steps, data
+    assert all(math.isfinite(v) for row in data for v in row.values())
+    assert all(b['time_s'] > a['time_s'] for a, b in zip(data, data[1:]))
+    assert data[0]['rho_rel_l2'] == data[0]['p_rel_l2'] == 0
+    return data
+
+
+def uniform(tmp, exe, dim):
+    base = (BACKGROUNDS[dim] + ' --chem 0 --snap 0 --theta 0 --phi 0.7 --T1 340'
+            ' --p1 135000 --Ma1 0.45 --max_steps 23 --tend 1e-5')
+    opts = ' --history_csv uniform.csv --history_every 7'
+    for bad, error in [('--history_every 2', 'requires --history_csv'),
+                       ('--history_csv data --history_every 0', 'positive integer'),
+                       ('--history_csv data --history_every 2.5', 'positive integer'),
+                       ('--history_csv data --perf_json ./data', 'conflicting'),
+                       ('--history_csv data --restart_save ./data', 'conflicting'),
+                       ('--Ma1 -1', '--Ma1'), ('--p1 0', '--p1')]:
+        run(tmp, exe, base + ' --dry_run 1 ' + bad, error)
+    if dim == 2:
+        run(tmp, exe, base + ' --dry_run 1 --out trial --history_csv trial_neq_probes.csv', 'conflicting')
+    sizes = []
+    for extra in ('', opts):
+        out = run(tmp, exe, base + ' --dry_run 1' + extra)
+        sizes.append(int(re.search(r'est_mem_bytes=(\d+)', out)[1]))
+    assert sizes[1] > sizes[0] and not (tmp / 'uniform.csv').exists()
+    run(tmp, exe, base + opts)
+    data = rows(tmp, 'uniform.csv', [0, 7, 14, 21, 23])
+    # The specified equivalence ratio gives 1.4 H2 + O2 + 3.76 N2 by mole.
+    mw = (1.4 * 2.01588 + 31.9988 + 3.76 * 28.0134) / (1.4 + 1 + 3.76)
+    rho = 135000 * mw / (8314.462618 * 340)
+    mass = rho * 0.006 * 0.003 * (0.0004 if dim == 3 else 1)
+    assert math.isclose(data[0]['mass_kg'], mass, rel_tol=1e-11), data[0]
+    for row in data:
+        for field, value in [('mass_kg', mass), ('p_min_Pa', 135000), ('p_max_Pa', 135000),
+                             ('Ma_max', 0.45), ('T_min_K', 340), ('T_max_K', 340)]:
+            assert math.isclose(row[field], value, rel_tol=2e-5), (exe, field, row)
+        assert max(row['rho_rel_l2'], row['p_rel_l2']) < 2e-5, row
+    print(exe, 'uniform flow, SI units, CLI and storage passed', flush=True)
+
+
+def transient(tmp, exe, dim):
+    base = (BACKGROUNDS[dim] + ' --snap 0 --tend 1e-5 --mode eq --max_steps 33'
+            ' --turb 2 --pasr 1 --noslip 1 --inflow_unsteady sin --inflow_T_amp 0.025')
+    run(tmp, exe, base + ' --restart_save baseline')
+    opts = ' --history_every 6 --restart_every 7'
+    log = run(tmp, exe, base + opts + ' --history_csv log.csv --restart_save monitored --check_conservation 1')
+    data = rows(tmp, 'log.csv', [0, 6, 12, 18, 24, 30, 33])
+    assert data[-1]['rho_rel_l2'] > 0 and data[-1]['p_rel_l2'] > 0
+    assert all(r['max_abs_T_Tv_K'] == 0 for r in data)
+    for idx, phase in [(0, 'initial'), (-1, 'final')]:
+        line, = [x for x in log.splitlines() if x.startswith('conservation=' + phase)]
+        values = dict(s.split('=') for s in line.split())
+        for col, name in [('mass_kg', 'mass'), ('E_tot_J', 'E_tot'), ('Px_kg_m_s', 'Px')]:
+            assert math.isclose(data[idx][col], float(values[name]), rel_tol=5e-11), (data[idx], line)
+    assert (tmp / 'baseline').read_bytes() == (tmp / 'monitored').read_bytes()
+    run(tmp, exe, base + ' --max_steps 17 --restart_save mid')
+    run(tmp, exe, base + opts + ' --restart_load mid --restart_save resumed --history_csv resumed.csv')
+    resumed = rows(tmp, 'resumed.csv', [17, 18, 24, 30, 33])
+    assert resumed[-1] == data[-1]
+    assert (tmp / 'baseline').read_bytes() == (tmp / 'resumed').read_bytes()
+    # A continuation whose step limit was already met emits only its loaded state.
+    run(tmp, exe, base + ' --restart_load baseline --history_csv noop.csv')
+    rows(tmp, 'noop.csv', [33])
+    print(exe, 'sampling, conservation, replay and bitwise invariance passed', flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--gpu', action='store_true')
+    args = parser.parse_args()
+    for backend in (['cpu', 'gpu'] if args.gpu else ['cpu']):
+        for dim in BACKGROUNDS:
+            with tempfile.TemporaryDirectory() as tmp:
+                binary = f'odw{dim}d_{backend}'
+                uniform(Path(tmp), binary, dim)
+                transient(Path(tmp), binary, dim)

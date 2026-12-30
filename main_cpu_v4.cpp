@@ -1116,7 +1116,7 @@ int main(int argc, char** argv) try {
     if (cfg.use_lts) bytes += n * sizeof(double);
     restart::Checkpoint cp(layout2d(options, mesh.nx, mesh.ny, ov.grid.nx, ov.grid.ny, mesh.grid, mp));
     if (!cfg.run.load.empty() || !cfg.run.save.empty()) bytes += 2 * cp.layout.count() * sizeof(double);
-    reliability::Performance perf("odw2d_cpu", n + nf, bytes);
+    reliability::Performance perf("odw2d_cpu", n + nf, bytes + reliability::History::bytes(cfg.run, n));
     cp.initialize(cfg);
     if (cfg.run.dry) {
         perf.preflight();
@@ -1143,9 +1143,6 @@ int main(int argc, char** argv) try {
     const std::string prefix=cfg.out_prefix+(cfg.is_neq ? "_neq":"_eq");
     std::ofstream probes;
     if (!mesh.curved()) {
-        cfg.run.distinct(cfg.run.load, prefix+"_probes.csv");
-        cfg.run.distinct(cfg.run.save, prefix+"_probes.csv");
-        cfg.run.distinct(cfg.run.perf, prefix+"_probes.csv");
         probes.open(prefix+"_probes.csv");
         if (!probes) throw std::runtime_error("Cannot open probe output");
         output::probe_header(probes);
@@ -1184,6 +1181,13 @@ int main(int argc, char** argv) try {
         transfer(cp.current, true);
     }
     validate(U, Tv, sst);
+    reliability::History log;
+    log.open(cfg.run, n);
+    auto sample = [&] {
+        log.sample(step, t, History2D{&mp, U.data(), Tv.data(), mesh.curved() ? mesh.grid.area.data() : nullptr,
+                                     n, cfg.dx, cfg.is_neq});
+    };
+    sample();
     if (cfg.run.conservation) totals2d("initial", U.data(), n, cfg.dx, mesh.grid);
     if (!cfg.run.load.empty() && cp.resume(cfg.t_end, cfg.max_steps)) transfer(cp.previous, true);
     if (cfg.snap_interval > 0) next_snap = (std::floor(t / cfg.snap_interval) + 1) * cfg.snap_interval;
@@ -1254,6 +1258,7 @@ int main(int argc, char** argv) try {
         const bool done=!running(), output=done || t>=next_snap;
         // 只在写快照前补齐背景洞区，避免输出被遮盖的旧状态。
         if (output && cfg.use_overset) ov.exchange(ov.holes,ov.U,ov.Tv,U,Tv,ov.sst,sst);
+        if (done || cfg.run.sample_due(step)) sample();
         if (step%200==0 || output) {
             report(mp,cfg.is_neq,U,Tv,pmax,sst,tau_m,sources,step,t,global,y_wall,start);
             if (!mesh.curved()) {

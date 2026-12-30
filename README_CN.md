@@ -41,6 +41,21 @@ done
 
 编译四个默认目标后，运行 `python3 tests/v03_reliability_probes_checks.py` 验证。
 
+## 运行历史与统一来流参数
+
+二维和三维 CPU、GPU 程序均支持 `--Ma1`（非负马赫数）、`--p1`（静压，Pa）、`--T1` 和 `--theta`。长算例可减少全场快照，另存一份可实时读取的 CSV。
+
+```bash
+./odw2d_gpu --dx 64e-6 --Ma1 7 --p1 101325 --T1 300 --mode neq \
+  --tend 5e-6 --snap 0 --out first --history_csv first.csv --history_every 50 \
+  --restart_save flow.odwrst --restart_every 250 --perf_json first.json
+```
+
+- 首行对应初始状态，此后每到 `--history_every` 的整数倍（默认 100 步）和末步各写一行，立即刷新。续算从载入状态开始记录，跳过内部重算的旧步。每次运行使用新的文件名，以免覆盖原记录。
+- 历史记录包含背景域质量、动量、总能量、温压极值、最大马赫数、最大绝对温差 |T−Tv|。二维取 1 m 厚度。重叠网格只统计整个背景域，包含重叠区，不叠加前景。LTS 的时间为伪时间。
+- `rho_rel_l2` 和 `p_rel_l2` 分别表示密度和压力相邻两次采样的体积加权相对变化。计算式为 `sqrt(Σ V (q−q_old)² / Σ V q_old²)`，首行取 0。数值取决于采样间隔，不能当作离散方程残差。
+- CUDA 在显卡上完成分块统计，每个背景单元保留上次的密度和压力。未启用 `--history_csv` 时不分配这些数组。
+
 ## 自定义气相反应机理
 
 任选一种输入格式。Cantera 的 `.yaml` 和 `.yml` 文件需要 PyYAML。CHEMKIN 仅依赖 Python 标准库，若已内嵌热力学数据，可省略 `--therm`。

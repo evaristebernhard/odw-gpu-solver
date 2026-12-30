@@ -60,6 +60,20 @@ Checkpoint format v2 checks species and reactions, parsed inlet profiles, grid c
 
 Run `python3 tests/v03_reliability_probes_checks.py` after building all four default targets.
 
+## Run history and uniform initial conditions
+
+All four flow binaries accept `--Ma1` (nonnegative Mach number) and `--p1` (positive static pressure in Pa) in addition to `--T1`, `--theta` and mixture controls. To monitor a run without writing a flow snapshot every few steps, use
+
+```bash
+./odw2d_gpu --dx 64e-6 --Ma1 7 --p1 101325 --T1 300 --mode neq \
+  --tend 5e-6 --snap 0 --out first --history_csv first.csv --history_every 50 \
+  --restart_save flow.odwrst --restart_every 250 --perf_json first.json
+```
+
+The CSV contains the starting state, multiples of `--history_every` (default 100) and the final state. Each row is flushed immediately. On restart, the first row is the loaded state and replay steps are suppressed. Use a different CSV for each invocation. The history reports background-domain mass, momentum and total energy, temperature and pressure extrema, maximum Mach and maximum absolute temperature split. The 2D thickness is one metre. Overset results include the background overlap and exclude the foreground.
+
+`rho_rel_l2` and `p_rel_l2` are volume-weighted relative L² changes from the preceding sample, zero for the first row. They depend on sample spacing and do not measure the discrete equation residual. Local time stepping uses pseudo-time. CUDA keeps two previous values per cell and reduces statistics on device. Without `--history_csv` these buffers and reductions are disabled.
+
 ## Custom gas mechanisms
 
 Choose either input format. Cantera `.yaml` and `.yml` require PyYAML. CHEMKIN uses the Python standard library. Omit `--therm` for an inline thermo section.

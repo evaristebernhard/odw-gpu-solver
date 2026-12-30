@@ -1,7 +1,27 @@
 #pragma once
 // Included after the host or CUDA Step definition in solver_3d_unstruct.hpp.
 #include "restart_io.hpp"
+#include "run_history.hpp"
 namespace odw3d {
+struct History3D {
+    const State* state;
+    const double *hint, *volume;
+    const MechParams* mp;
+    bool neq;
+    ODW_HD reliability::HistoryCell operator()(size_t i) const {
+        double tv = hint[i], a;
+#ifdef __CUDA_ARCH__
+        const auto& mechanism = gpu::mech;
+#else
+        const auto& mechanism = *mp;
+#endif
+        const auto& v = state[i];
+        auto q = decode(mechanism, v, {}, neq, tv, a);
+        return {volume[i], q.q[Rho], v.u[IDX3_RHOU], v.u[IDX3_RHOV], v.u[IDX3_RHOW],
+                v.u[IDX3_RHOE], q.q[P], q.q[Temp], tv, norm(q.velocity()) / a};
+    }
+};
+
 inline restart::Layout layout3d(const Options& o, const Mesh3D& m, const Overset3D& ov,
                                 const MechParams& mp) {
     const auto& s = o.sim;

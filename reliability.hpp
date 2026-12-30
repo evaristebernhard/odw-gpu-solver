@@ -18,9 +18,9 @@
 
 namespace reliability {
 struct Options {
-    std::string save, load, perf;
+    std::string save, load, perf, history;
     bool dry = false, conservation = false;
-    int restart_every = 0;
+    int restart_every = 0, history_every = 0;
 
     static int interval(const std::string& key, const std::string& value) {
         int n = 0;
@@ -31,11 +31,14 @@ struct Options {
         return n;
     }
     bool checkpoint_due(int step) const { return restart_every && step % restart_every == 0; }
+    int sample_interval() const { return history.empty() ? 0 : (history_every ? history_every : 100); }
+    bool sample_due(int step) const { return !history.empty() && step % sample_interval() == 0; }
     // A step boundary can stop a graph batch without modifying the numerical dt.
     int next_event(int step) const {
-        if (!restart_every) return INT_MAX;
-        int distance = restart_every - step % restart_every;
-        return step + std::min(INT_MAX - step, distance);
+        int distance = INT_MAX - step;
+        for (int n : {restart_every, sample_interval()})
+            if (n) distance = std::min(distance, n - step % n);
+        return step + distance;
     }
 
     static void distinct(const std::string& a, const std::string& b) {
@@ -46,11 +49,19 @@ struct Options {
             fs::equivalent(a, b, ec))
             throw std::invalid_argument("conflicting file paths: " + a + " and " + b);
     }
+    void separate_output(const std::string& path) const {
+        for (const auto* file : {&load, &save, &perf, &history}) distinct(*file, path);
+    }
     void validate() const {
         if (restart_every && save.empty())
             throw std::invalid_argument("--restart_every requires --restart_save");
+        if (history_every && history.empty())
+            throw std::invalid_argument("--history_every requires --history_csv");
         distinct(perf, load);
         distinct(perf, save);
+        distinct(history, load);
+        distinct(history, save);
+        distinct(history, perf);
     }
 
     bool parse(const std::string& key, const std::string& value) {
@@ -62,6 +73,10 @@ struct Options {
             load = value;
         else if (key == "--perf_json")
             perf = value;
+        else if (key == "--history_csv")
+            history = value;
+        else if (key == "--history_every")
+            history_every = interval(key, value);
         else if (key == "--dry_run" || key == "--check_conservation") {
             if (value != "0" && value != "1") throw std::invalid_argument(key + " expects 0 or 1");
             (key == "--dry_run" ? dry : conservation) = value == "1";

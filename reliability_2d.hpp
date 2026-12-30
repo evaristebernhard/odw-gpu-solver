@@ -1,9 +1,25 @@
 #pragma once
 #include "restart_io.hpp"
+#include "run_history.hpp"
 #include "curvilinear_grid.cuh"
 #include "options_2d.hpp"
 
 namespace odw2d {
+struct History2D {
+    const MechParams* mp;
+    const double *state, *hint, *area;
+    size_t n;
+    double dx;
+    bool neq;
+    ODW_HD reliability::HistoryCell operator()(size_t i) const {
+        double q[NVAR], y[NS], rho, u, v, p, t = 0., tv = hint[i], a;
+        for (int k = 0; k < NVAR; ++k) q[k] = state[k * n + i];
+        conserved_to_primitive(*mp, q, neq, rho, y, u, v, p, t, tv, a);
+        return {area ? area[i] : dx * dx, rho, q[IDX_RHOU], q[IDX_RHOV], 0., q[IDX_RHOE],
+                p, t, tv, sqrt(u * u + v * v) / a};
+    }
+};
+
 inline restart::Layout layout2d(const Options2D& o, int nx, int ny, int fx, int fy,
                                 const CurvilinearGridHost& g, const MechParams& mp) {
     restart::Checksum hash;

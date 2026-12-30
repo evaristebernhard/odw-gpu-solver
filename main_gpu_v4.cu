@@ -771,7 +771,8 @@ int main(int argc, char** argv) try {
     cp.initialize(cfg);
     const size_t history_bytes = cfg.run.save.empty() ? 0 : cp.layout.count() * sizeof(double);
     reliability::Performance perf("odw2d_gpu", n + nf,
-                                  history_bytes + device_bytes2d(options, nx, ny, nf, vt.bytes(), curv_host));
+                                  history_bytes + reliability::History::bytes(cfg.run, n) +
+                                  device_bytes2d(options, nx, ny, nf, vt.bytes(), curv_host));
     if (cfg.run.dry) {
         perf.preflight();
         return 0;
@@ -939,6 +940,12 @@ int main(int argc, char** argv) try {
     CK(cudaMemcpy(failure, &status, sizeof(status), cudaMemcpyHostToDevice));
     validate();
     check_state();
+    reliability::History log;
+    log.open(cfg.run, n);
+    auto sample = [&](int accepted, double time) {
+        log.sample(accepted, time, History2D{d_mp_dev, d_U, d_Tv, curv_dev.d_area, n, cfg.dx, cfg.is_neq});
+    };
+    sample(step, h_time);
     if (cfg.run.conservation) totals2d("initial", d_U, n, cfg.dx, curv_host);
     if (!cfg.run.load.empty() && cp.resume(cfg.t_end, cfg.max_steps)) transfer(cp.previous, true);
     const int first = step;
@@ -996,9 +1003,6 @@ int main(int argc, char** argv) try {
     std::ofstream fprobe;
     if (!use_curv) {
         auto probes = cfg.out_prefix + (cfg.is_neq ? "_neq" : "_eq") + "_probes.csv";
-        cfg.run.distinct(cfg.run.load, probes);
-        cfg.run.distinct(cfg.run.save, probes);
-        cfg.run.distinct(cfg.run.perf, probes);
         fprobe.open(probes);
         if (!fprobe) throw std::runtime_error("Cannot open probe output");
         output::probe_header(fprobe);
@@ -1225,22 +1229,25 @@ int main(int argc, char** argv) try {
             CK(cudaGraphLaunch(step10_exec, stream));
         else {
             // Keep the ten-step CFL cadence and pointer parity. Only batches with
-            // an interior checkpoint need individual launches and a partial readback.
+            // an interior event need individual launches and a partial readback.
             double time = prev_time;
             for (int b = 1; b <= batch; ++b) {
                 enqueue_one_step(static_cast<float>(wy_now));
                 time += std::min(dt, cfg.t_end - time);
-                if (b < batch && cp.due(cfg.run, step + b)) {
+                if (b < batch && (cp.due(cfg.run, step + b) || cfg.run.sample_due(step + b))) {
                     check_state();
-                    checkpoint(step + b, time, y_wall + wy_now * (time - prev_time));
+                    if (cfg.run.sample_due(step + b)) sample(step + b, time);
+                    if (cp.due(cfg.run, step + b))
+                        checkpoint(step + b, time, y_wall + wy_now * (time - prev_time));
                 }
             }
         }
         step += batch;
         y_wall += wy_now * (h_time - prev_time);
-        if (should_continue() && cp.due(cfg.run, step)) {
+        if (should_continue() && (cp.due(cfg.run, step) || cfg.run.sample_due(step))) {
             check_state();
-            checkpoint(step, h_time, y_wall);
+            if (cfg.run.sample_due(step)) sample(step, h_time);
+            if (cp.due(cfg.run, step)) checkpoint(step, h_time, y_wall);
         }
         if (should_continue() && step % sync_batch && h_time < next_snap) continue;
 
@@ -1328,6 +1335,7 @@ int main(int argc, char** argv) try {
         }
     }
 
+    sample(step, h_time);
     const double seconds = std::chrono::duration<double>(reliability::Clock::now() - wall0).count();
     perf.write(cfg.run.perf, step - first, h_time, seconds, double(step - first) * (n + nf * ov_substeps));
     if (cfg.run.conservation) totals2d("final", d_U, n, cfg.dx, curv_host);

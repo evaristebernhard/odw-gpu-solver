@@ -127,6 +127,8 @@ struct Checkpoint {
     void initialize(const odw2d::SimConfig& cfg) {
         const auto& opts = cfg.run;
         opts.validate();
+        if (layout.dimension == 2 && cfg.grid_file.empty())
+            opts.separate_output(cfg.out_prefix + (cfg.is_neq ? "_neq" : "_eq") + "_probes.csv");
         if (!opts.load.empty()) {
             load(opts.load, cfg.t_end);
             loaded_step = current.step;
