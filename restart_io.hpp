@@ -61,8 +61,10 @@ struct Inputs {
         model.fields(c.chem, c.cfl, c.move_vy, c.move_amp, c.move_freq);
 #ifdef __CUDACC__
         if (c.vt_only) model.name("vt_only");
-        else if (c.chem && c.is_neq && odw2d::ODW_USE_REDUCED_H2_SOLVER && !c.independent_tv())
-            model.name("vt_all_active");
+        else if (c.chem && c.is_neq && ODW_USE_REDUCED_H2_SOLVER) {
+            if (!c.independent_tv()) model.name("vt_all_active");
+            model.name("h2_cvcv_shi_eq5");
+        }
 #endif
         if (c.dt_max < std::numeric_limits<double>::max()) {
             model.name("dt_max");

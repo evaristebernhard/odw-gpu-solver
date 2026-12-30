@@ -53,7 +53,7 @@ The default build writes to the source directory. Use a separate `BUILD_DIR` for
 | `make check-gpu-build` | CUDA-only compilation, GPU unit checks, preflight and zero-step previews |
 | `make check-quick` | CPU setup checks plus inert flow tests of up to 12 steps each |
 | `make check-quick-gpu` | GPU setup plus nonreacting tests of at most 12 steps each, including V-T relaxation |
-| `make check-rates-gpu` | Compare static CUDA progress and production rates with Cantera and NumPy |
+| `make check-rates-gpu` | Check 4 EQ and 48 NEQ states, including reaction heat release. Requires Cantera and NumPy |
 | `make check-sources-gpu` | GPU reactor checks and one stationary source update in 0D, 2D and 3D for each condition |
 | `make check` | Also run small CPU reactor, restart and history tests |
 | `make check-gpu` | GPU-only suite including reactive restart and history checks |
@@ -345,13 +345,21 @@ The [four synthetic mixtures](examples/rates_gpu.csv) include radicals so that b
 
 Use `--rates 1` with enabled chemistry to record instantaneous net species production `omega_<species>_kmol_m3_s` and net reaction progress `rop_<index>_kmol_m3_s` in kmol/(m³ s). The one-based reaction index follows mechanism order. Positive progress indicates net forward reaction. These are the source rates before the implicit update. The built-in mechanism returns zero chemistry below the solver's 450 K cutoff.
 
-`--export_yaml` alone exports the built-in EQ rates, NASA7 data and mode metadata. Two-temperature corrections and V-T dynamics are outside that export. With Cantera and NumPy installed, `make check-rates-gpu` compares static EQ rates without integrating any reactor. The comparison uses the sum of forward and reverse rates to scale errors near cancellation.
+`--export_yaml` alone exports the built-in EQ rates, NASA7 data and mode metadata. Two-temperature corrections and V-T dynamics are outside that export.
+
+### Two-temperature rates and restart compatibility
+
+The built-in CVCV efficiency uses the temperature arguments in [Shi et al. (2017), Eq. (5)](https://ira.lib.polyu.edu.hk/bitstream/10397/106528/1/Zhang_Assessment_Vibrational_Non-Equilibrium.pdf#page=5). The implementation keeps the repository's reaction directions, first controlling vibrational mode, α = 0.5, U = 50000 K, E_d/R = 55000 K and efficiency bounds [0.05, 5]. Nonpositive activation temperatures leave the CVCV correction at one. As Tv approaches T, the efficiency tends continuously to one. The zero inverse-temperature limit of the truncated partition function is evaluated analytically.
+
+**Start a fresh built-in reactive NEQ run after upgrading from `deff406` or earlier.** The previous formula could jump to the upper bound across a 1 K difference. Both CUDA flow solvers reject those reactive NEQ checkpoints. This correction leaves EQ, frozen chemistry and V-T-only checkpoint compatibility unchanged.
+
+`make check-gpu-build` checks the ratios of R5, R10 and R18 against the formula using only the GPU reactor and Python's standard library. With Cantera and NumPy, `make check-rates-gpu` checks all 19 reactions at 4 EQ and 48 NEQ states. [The test](tests/rate_gpu_checks.py) applies independent double-precision QCT-Park and CVCV expressions to Cantera's forward and reverse EQ rates. It scales progress errors by the sum of both directions to account for cancellation. These static tests verify the implementation without integrating a reactor or validating its parameters against experiments.
 
 ### Heat release by reaction
 
 Both `--rates 1` and `--point_rates 1` append `heat_release_W_m3` and `heat_release_<index>_W_m3`. Positive values release heat and negative values absorb it. In the offline report, select **Heat release** to rank the final contributions by magnitude for any reactor or probe.
 
-Each contribution is `-ΔH × rop`. The GPU sums species molar enthalpies weighted by net stoichiometric coefficients to obtain ΔH. It uses the same caloric model as the energy flux, with `h = W × [(cv_tr + R) T + hf0 + ev(Tv)]` and `Tv = T` in EQ. This model anchors enthalpies to NASA7 at 298.15 K. The static check uses Cantera rates and independently reconstructs the model enthalpies. For split temperatures it checks only enthalpies and the sum of contributions.
+Each contribution is `-ΔH × rop`. The GPU sums species molar enthalpies weighted by net stoichiometric coefficients to obtain ΔH. It uses the same caloric model as the energy flux, with `h = W × [(cv_tr + R) T + hf0 + ev(Tv)]` and `Tv = T` in EQ. This model anchors enthalpies to NASA7 at 298.15 K. The static check reconstructs the model enthalpies independently and checks individual contributions and their sum in both modes.
 
 The diagnostic excludes V-T relaxation, wall heat transfer and transport. Total energy already contains formation energy, so the solver never adds this term to the update. A constant-volume temperature derivative also depends on the mixture caloric model.
 

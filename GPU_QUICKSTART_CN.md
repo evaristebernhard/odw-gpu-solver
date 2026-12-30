@@ -83,12 +83,14 @@ python3 tools/odw_report.py "$out/probes" -o "$out/probes.html" --view points --
 | 命令 | 做什么 |
 | --- | --- |
 | `make -j2 BUILD_DIR=build/cuda check-gpu-build` | CUDA 核函数检查、算例预检和零步初场 |
-| `make BUILD_DIR=build/cuda check-rates-gpu` | 用 Cantera 读取内置单温机理，比较 4 组状态的瞬时速率。需 Cantera 和 NumPy，不推进时间 |
+| `make BUILD_DIR=build/cuda check-rates-gpu` | 对照 4 个单温和 48 个双温初态的速率与放热率。单温基准用 Cantera，双温修正另用双精度公式。需 Cantera 和 NumPy，不推进时间 |
 | `make -j2 BUILD_DIR=build/cuda check-quick-gpu` | 含上面的构建检查，每次最多 12 步，关闭化学反应，含独立 V-T 弛豫 |
 | `make BUILD_DIR=build/cuda check-sources-gpu` | 小规模 GPU 化学源项检查，包含零维、二维、三维相同初态下的单步对照 |
 | `make -j2 check-sod-gpu` | 在独立目录构建单组分空气机理，用解析解检查二维和三维无反应激波管。需 PyYAML |
 
 这些检查用于找出代码回归。短步、低分辨率数据不能判定点火、爆轰稳定性、网格收敛性或实际性能。
+
+**旧双温反应算例需重新初始化。** `deff406` 及更早版本的内置机理在温差跨过 1 K 时可能出现速率跳变。修复版会拒绝这些双温反应断点。未装 Cantera 时，`check-gpu-build` 也会核对 3 个反应的双温速率比。详见[模型与检查范围](README_CN.md#双温反应速率与断点兼容性)。
 
 ## 4. 需要推进时
 

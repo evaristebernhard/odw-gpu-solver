@@ -85,36 +85,37 @@ ODW_HD void fast_thermo_chem_f32(
     p_out = rho * R_mix * T_out;
 }
 
-// 用控制分子的振动特征温度和 T、Tv 计算 CVCV 速率修正因子。
+// exp(weight) Q(1/b, width), with energies divided by R (kelvin).
+// Fold a negative inverse temperature into the weight before exponentiating.
+ODW_HD float cvcv_weighted_q_f32(float theta, float b, float width, float weight = 0.0f) {
+    if (b < 0.0f) {
+        weight -= (width - theta) * b;
+        b = -b;
+    }
+    const float q = b == 0.0f ? width / theta : expm1f(-width * b) / expm1f(-theta * b);
+    return fast_expf(weight) * q;
+}
+
+// Shi et al. (2017), doi:10.1080/00102202.2016.1260561, Eq. (5).
+// Keep the built-in mechanism's parameters, reaction directions and bounds.
 ODW_HD float cvcv_efficiency_f32(float T, float Tv, float theta, float alpha, float U, float Ed, float Ta) {
-    if (Ta <= 0.0f || theta <= 0.0f || fabsf(T - Tv) < 1.0f) return 1.0f;
-    float Ea = alpha * Ta;
-    if (Ea > Ed) Ea = Ed;
-    float inv_T = 1.0f / T, inv_Tv = 1.0f / Tv, inv_U = 1.0f / U;
-    float inv_Tm = inv_Tv - inv_T - inv_U;
-    float inv_T0 = inv_T - inv_U;
+    if (Ta <= 0.0f || theta <= 0.0f || T == Tv) return 1.0f;
+    const float Ea = fminf(alpha * Ta, Ed);
+    const float inv_T = 1.0f / T, inv_Tv = 1.0f / Tv, inv_U = 1.0f / U;
+    const float inv_gamma = (T - Tv) * inv_T * inv_Tv - inv_U;
+    const float inv_T0 = inv_Tv - inv_U, inv_Tstar = inv_T - inv_U;
 
-    auto Q_pos = [&](float inv_t, float E_lim) -> float {
-        float a = theta * inv_t, b = E_lim * inv_t;
-        if (fabsf(a) < 1e-5f) return E_lim / theta;
-        if (a > 0.0f) return (1.0f - fast_expf(-b)) / (1.0f - fast_expf(-a));
-        return (fast_expf(-b) - 1.0f) / (fast_expf(-a) - 1.0f);
-    };
-
-    float Q_T_Ed  = Q_pos(inv_T,  Ed), Q_Tv_Ed = Q_pos(inv_Tv, Ed);
-    float Q_T_Ea  = Q_pos(inv_T,  Ea), Q_Tv_Ea = Q_pos(inv_Tv, Ea);
-    float Q_T0_Ed = Q_pos(inv_T0, Ed), Q_T0_Ea = Q_pos(inv_T0, Ea);
-    float Q_Tm_Ed = Q_pos(inv_Tm, Ed), Q_Tm_Ea = Q_pos(inv_Tm, Ea);
-
-    float exp_ea = fast_expf(-Ea * inv_T);
-    float num = Q_T_Ed  * (exp_ea * Q_Tv_Ea + (Q_Tm_Ed - Q_Tm_Ea));
-    float den = Q_Tv_Ed * (exp_ea * Q_T_Ea  + (Q_T0_Ed - Q_T0_Ea));
+    // Q(t, Ed) - Q(t, Ea) = exp(-Ea/t) Q(t, Ed-Ea). Avoid subtracting
+    // nearly equal sums. At Tv=T the two bands coincide term by term.
+    const float vib = cvcv_weighted_q_f32(theta, inv_gamma, Ea, -Ea * inv_T)
+                    + cvcv_weighted_q_f32(theta, inv_T0, Ed - Ea, -Ea * inv_T0);
+    const float eq  = cvcv_weighted_q_f32(theta, -inv_U, Ea, -Ea * inv_T)
+                    + cvcv_weighted_q_f32(theta, inv_Tstar, Ed - Ea, -Ea * inv_Tstar);
+    const float num = cvcv_weighted_q_f32(theta, inv_T, Ed) * vib;
+    const float den = cvcv_weighted_q_f32(theta, inv_Tv, Ed) * eq;
     if (den <= 1e-30f) return 1.0f;
-    float phi = num / den;
-    if (!ODW_ISFINITE(phi)) return 1.0f;
-    if (phi < 0.05f) phi = 0.05f;
-    if (phi > 5.0f)  phi = 5.0f;
-    return phi;
+    const float phi = num / den;
+    return ODW_ISFINITE(phi) ? fminf(5.0f, fmaxf(0.05f, phi)) : 1.0f;
 }
 
 ODW_HD float species_g_over_RT_f32(const SpeciesData& sp, float T, float logT) {

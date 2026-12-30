@@ -1,5 +1,6 @@
 """Check CUDA production and reaction progress rates without integrating a flow."""
 import argparse
+import csv
 import math
 from pathlib import Path
 import tempfile
@@ -17,6 +18,35 @@ def sample(tmp):
     (tmp/'samples.csv').write_bytes((ROOT/'examples/rates_gpu.csv').read_bytes())
     run(tmp, BIN, ARGS+'--init_only 1')
     return read(tmp/'rates.csv')
+
+
+def split_samples(tmp):
+    base = read(ROOT/'examples/rates_gpu.csv')
+    columns = list(base[0])
+    columns.insert(3, 'Tv_K')
+    expected = []
+    with (tmp/'samples.csv').open('w', newline='') as stream:
+        writer = csv.DictWriter(stream, columns)
+        writer.writeheader()
+        for row in base:
+            t = float(row['T_K'])
+            # Check both signs and the removable 1/Gamma = 0 singularity,
+            # plus large temperature splits including the upper limiter.
+            zero = 1/(1/t + 1/50000)
+            temps = [t-1.1, t-.9, t, t+.9, t+1.1, zero-.01, zero, zero+.01,
+                     510., 1200., 3000., 5000.]
+            for i, tv in enumerate(temps):
+                name = row['id']+'_'+str(i)
+                writer.writerow(dict(row, id=name, Tv_K=tv))
+                expected.append((name, t, tv))
+    run(tmp, BIN, ARGS+'--mode neq --init_only 1')
+    data = read(tmp/'rates.csv')
+    assert len(data) == len(expected)
+    for row, (name, t, tv) in zip(data, expected):
+        assert row['id'] == name and row['step'] == '0'
+        assert math.isclose(float(row['T_K']), t, abs_tol=1.e-5)
+        assert math.isclose(float(row['Tv_K']), tv, abs_tol=1.e-5)
+    return data
 
 
 def omega(row):
@@ -77,7 +107,59 @@ def setup(tmp):
     assert progress(a) != progress(b)
     assert heat(a) != heat(b)
     assert not any(omega(cold)+progress(cold)+heat(cold))
+    # R5, R10 and R18 have the same CVCV factor in both directions, so
+    # the ratio to a same-T baseline needs no external chemistry library.
+    # A former 1 K switch produced ratios [5, 1, 1, 1, 5] close to equilibrium.
+    baselines = {row['id']: progress(row) for row in data}
+    for row in split_samples(tmp):
+        baseline = baselines[row['id'].rsplit('_', 1)[0]]
+        current = progress(row)
+        t, tv = float(row['T_K']), float(row['Tv_K'])
+        for i, theta, ta in [(5, 5370, 548.51), (10, 1580, 543.48), (18, 1250, 22896.49)]:
+            ratio = current[i-1]/baseline[i-1]
+            expected = cvcv(t, tv, theta, ta)
+            assert math.isclose(ratio, expected, rel_tol=5.e-5), (row['id'], i, ratio, expected)
     print(BIN, 'per-condition mixture, atom balances and EQ/NEQ rate diagnostics passed', flush=True)
+
+
+def cvcv(t, tv, theta, ta):
+    # Direct double-precision evaluation of Shi et al. (2017), Eq. (5),
+    # doi:10.1080/00102202.2016.1260561. Use the repository's parameters.
+    u, ed, ea = 50000., 55000., min(.5*ta, 55000.)
+
+    def q(b, energy):
+        return math.expm1(-energy*b)/math.expm1(-theta*b) if b else energy/theta
+
+    a = math.exp(-ea/t)
+    gamma = 1/tv-1/t-1/u
+    b0, star = 1/tv-1/u, 1/t-1/u
+    num = math.fsum([a*q(gamma, ea), q(b0, ed), -q(b0, ea)])
+    den = math.fsum([a*q(-1/u, ea), q(star, ed), -q(star, ea)])
+    phi = q(1/t, ed)/q(1/tv, ed)*num/den
+    return max(.05, min(phi, 5.))
+
+
+def split_progress(gas, tv, gas_constant):
+    # Cantera supplies equilibrium rates in both directions at T. Apply
+    # the built-in model independently, using 1-based reaction numbers.
+    t = gas.T
+    fwd, rev = gas.forward_rates_of_progress, gas.reverse_rates_of_progress
+    for i, xi in [(2, .31), (3, .25), (4, .29)]:
+        rate = gas.reaction(i-1).rate
+        te = t*(tv/t)**(xi/(1+xi))
+        ta = rate.activation_energy/gas_constant
+        fwd[i-1] *= (te/t)**rate.temperature_exponent*math.exp(ta*(1/t-1/te))
+    # CVCV channels with nonpositive activation temperatures stay thermal.
+    for i, name in [(1, 'H2'), (5, 'OH'), (10, 'HO2'), (11, 'HO2'), (12, 'HO2'),
+                    (15, 'H2O2'), (16, 'H2O2'), (18, 'H2O2')]:
+        theta = gas.species(name).input_data['vibrational-temperatures'][0]
+        ta = gas.reaction(i-1).rate.activation_energy/gas_constant
+        phi = cvcv(t, tv, theta, ta)
+        if i != 1:
+            fwd[i-1] *= phi
+        if i in (1, 5, 10, 18):
+            rev[i-1] *= phi
+    return fwd-rev, fwd+rev
 
 
 def compare(tmp):
@@ -114,38 +196,32 @@ def compare(tmp):
         assert err.max() < 5.e-9, (row['id'], err)
         return delta, terms
 
-    errors = []
-    for row in sample(tmp):
+    def check(row, neq):
         gas.TPY = float(row['T_K']), float(row['p_Pa']), [float(row['Y_'+k]) for k in NAMES]
         w, r = np.array(omega(row)), np.array(progress(row))
-        scale = gas.forward_rates_of_progress + gas.reverse_rates_of_progress
-        reaction_error = abs(r-gas.net_rates_of_progress)/np.maximum(scale, 1.e-30)
-        species_error = abs(w-gas.net_production_rates)/np.maximum(abs(nu)@scale, 1.e-30)
+        if neq:
+            net, scale = split_progress(gas, float(row['Tv_K']), ct.gas_constant)
+            source = nu@net
+        else:
+            net = gas.net_rates_of_progress
+            scale = gas.forward_rates_of_progress + gas.reverse_rates_of_progress
+            source = gas.net_production_rates
+        reaction_error = abs(r-net)/np.maximum(scale, 1.e-30)
+        species_error = abs(w-source)/np.maximum(abs(nu)@scale, 1.e-30)
         reconstruction = abs(w-nu@r)/np.maximum(abs(nu)@abs(r), 1.e-30)
         delta, terms = components(row)
-        heat_error = abs(terms + delta*gas.net_rates_of_progress)/np.maximum(abs(delta)*scale, 1.e-30)
+        heat_error = abs(terms + delta*net)/np.maximum(abs(delta)*scale, 1.e-30)
         error = [float(x.max()) for x in (reaction_error, species_error, reconstruction, heat_error)]
-        errors.append(error)
         assert error[0] < 5.e-5, (row['id'], gas.reaction(int(reaction_error.argmax())).equation, error)
         assert error[1] < 5.e-5, (row['id'], NAMES[species_error.argmax()], error)
         assert error[2] < 2.e-6, (row['id'], error)
         assert error[3] < 5.e-5, (row['id'], error)
-    # At split temperatures test only enthalpy bookkeeping with the measured
-    # local rates. The exported Cantera mechanism has no NEQ correction.
-    split = []
-    for i, line in enumerate((tmp/'samples.csv').read_text().splitlines()):
-        fields = line.split(',')
-        fields.insert(3, 'Tv_K' if i == 0 else '510')
-        split.append(','.join(fields))
-    (tmp/'samples.csv').write_text('\n'.join(split)+'\n')
-    run(tmp, BIN, ARGS+'--mode neq --init_only 1')
-    neq_rows = read(tmp/'rates.csv')
-    assert len(neq_rows) == 4
-    for row in neq_rows:
-        assert math.isclose(float(row['Tv_K']), 510., abs_tol=1.e-5)
-        components(row)
-    print(BIN, 'Cantera', ct.__version__, 'max scaled EQ errors (progress, species, reconstruction, heat)',
-          np.max(errors, axis=0), flush=True)
+        return error
+
+    for mode, data in [('EQ', sample(tmp)), ('NEQ', split_samples(tmp))]:
+        errors = [check(row, mode == 'NEQ') for row in data]
+        print(BIN, 'Cantera', ct.__version__, mode, len(data), 'states, max scaled errors',
+              '(progress, species, reconstruction, heat)', np.max(errors, axis=0), flush=True)
 
 
 def unchanged(tmp):
